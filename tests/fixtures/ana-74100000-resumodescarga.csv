@@ -1,0 +1,19 @@
+Agência Nacional de Águas - ANA
+Superintendência de Gestão da Rede Hidrometeorológica-SGH
+Sistema de Informações Hidrológicas - Versão WEB
+Fone: (61) 2109-5242
+E-mail: hidro@ana.gov.br
+
+NivelConsistencia: 1 = Bruto, 2 = Consistido
+MedidorVazao: 1 = ADCP (outros modelos), 2 = ADCP RiverPro de 1200 kHz, 3 = ADCP RiverPro de 600 kHz, 4 = ADCP RiverRay de 600 kHz, 5 = ADCP StreamPro, 6 = ADCP Workhorse Rio Grande de 1200 kHz, 7 = ADCP Workhorse Rio Grande de 300 kHz,
+8 = ADCP Workhorse Rio Grande de 600 kHz, 9 = Barco em movimento (moving boat ou smoot), 10 = FlowTracker;11 = Flutuador, 12 = MF Pro;13 = Micromolinete, 14 = Molinete de eixo horizontal, 15 = Molinete de eixo vertical,
+16 = RiverSurveyor = M9, 17 = RiverSurveyor = S5, 18 = Volumétrico, 19 = Outros, 20 = Não especificado
+
+Restrições da consulta:
+Código da Estação:74100000
+
+
+EstacaoCodigo;NivelConsistencia;Data;Hora;NumMedicao;Cota;Vazao;AreaMolhada;Largura;VelMedia;Profundidade;tecnico;medidorvazao
+74100000;1;18/03/2026;01/01/1900 15:23;270;175,0;675,0;1446,0;562,6;0,467;2,5702;Cezar e Marcos Aurelio;4
+74100000;2;23/02/2018;01/01/1900 10:53;233;"254,0";"1630,0";"1920,0";"567,0";"0,853";"3,38";Heber e Matias;4
+74100000;2;23/02/2018;01/01/1900 10:53;234;"268,0";"1780,0";"2010,0";"567,0";"0,884";"3,54";Heber e Matias;4

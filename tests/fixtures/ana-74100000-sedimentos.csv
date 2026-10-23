@@ -1,0 +1,18 @@
+Agência Nacional de Águas - ANA
+Superintendência de Gestão da Rede Hidrometeorológica-SGH
+Sistema de Informações Hidrológicas - Versão WEB
+Fone: (61) 2109-5242
+E-mail: hidro@ana.gov.br
+
+NivelConsistencia: 1 = Bruto, 2 = Consistido
+
+Restrições da consulta:
+Código da Estação:74100000
+
+
+EstacaoCodigo;NivelConsistencia;Data;Hora;NumMedicao;DataLiq;HoraLiq;NumMedicaoLiq;Cota;Vazao;AreaMolhada;Largura;VelMedia;ConcentracaoMatSuspensao;CotaDeMedicao;TemperaturaDaAgua;ConcentracaoDaAmostraExtra;CondutividadeEletrica;Observacoes
+74100000;1;18/03/2026;01/01/1900 16:35;1;18/03/2026;01/01/1900 15:23;270;175;675,0;1446,0;562,6;0,467;6,96;169;0,0;5,19;63,4;
+74100000;1;23/08/2022;01/01/1900 11:32;2;23/08/2022;01/01/1900 09:51;256;301;2130,0;2150,0;572,12;0,99;11,6;309;;10,4;40,2;
+74100000;1;23/08/2022;01/01/1900 11:32;2;23/08/2022;01/01/1900 09:51;256;301;2130,0;2150,0;572,12;0,99;11,6;309;0,0;10,4;40,2;
+74100000;1;22/07/1998;01/01/1900 07:00;3;22/07/1998;01/01/1900 07:00;2;302;"2319,0";"2343,0";"580,0";"0,99";"15,49";;;;;
+74100000;1;22/07/1998;01/01/1900 07:00;14;22/07/1998;01/01/1900 07:00;14;302;"2319,0";"2343,0";"580,0";"0,99";"15,49";;;;;

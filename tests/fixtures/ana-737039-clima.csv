@@ -1,0 +1,48 @@
+Agência Nacional de Águas - ANA
+Superintendência de Gestão da Rede Hidrometeorológica-SGH
+Sistema de Informações Hidrológicas - Versão WEB
+Fone: (61) 2109-5242
+E-mail: hidro@ana.gov.br
+
+NivelConsistencia: 1 = Bruto, 2 = Consistido
+ParametroClima:
+10 - Temperatura do Ar - Média (°C)
+11 - Temperatura do Ar - Máxima (°C)
+12 - Temperatura do Ar - Mínima (°C)
+20 - Temperatura da Água - Média (°C)
+21 - Temperatura da Água - Máxima (°C)
+22 - Temperatura da Água - Mínima (°C)
+30 - Temperatura do Solo - Média (°C)
+31 - Temperatura do Solo - Máxima (°C)
+32 - Temperatura do Solo - Mínima (°C)
+40 - Anemômetro do Tanque (km/h)
+41 - Anemômetro do Tanque - Leitura
+42 - Anemômetro Elevado (km/h)
+43 - Anemômetro Elevado - Leitura
+50 - Evaporação - Piche (mm)
+51 - Evaporímetro de Piche - Leitura
+52 - Evaporímetro de Piche - Complemento
+60 - Evaporação - Tanque (mm)
+61 - Tanque Evaporimétrico - Leitura
+62 - Tanque Evaporimétrico - Complemento
+70 - Chuva - Pluviômetro (mm)
+71 - Chuva - Pluviógrafo (mm)
+80 - Insolação - Horas e Décimos
+90 - Umidade Relativa do Ar (%)
+91 - Termômetro Seco - Leitura (°C)
+92 - Termômetro Úmido - Leitura (°C)
+100 - Pressão Atmosférica (mb)
+Status: 0 = Branco, 1 = Real, 2 = Estimado, 3 = Duvidoso
+
+Restrições da consulta:
+Código da Estação:737039
+
+
+EstacaoCodigo;NivelConsistencia;Data;Hora;ParametroClima;Maxima;Minima;Media;Total;DiaMaxima;DiaMinima;NumDiasDeChuva;MaximaStatus;MinimaStatus;MediaStatus;TotalStatus;NumDiasDeChuvaStatus;Clima01;Clima02;Clima03;Clima04;Clima05;Clima06;Clima07;Clima08;Clima09;Clima10;Clima11;Clima12;Clima13;Clima14;Clima15;Clima16;Clima17;Clima18;Clima19;Clima20;Clima21;Clima22;Clima23;Clima24;Clima25;Clima26;Clima27;Clima28;Clima29;Clima30;Clima31;Clima01Status;Clima02Status;Clima03Status;Clima04Status;Clima05Status;Clima06Status;Clima07Status;Clima08Status;Clima09Status;Clima10Status;Clima11Status;Clima12Status;Clima13Status;Clima14Status;Clima15Status;Clima16Status;Clima17Status;Clima18Status;Clima19Status;Clima20Status;Clima21Status;Clima22Status;Clima23Status;Clima24Status;Clima25Status;Clima26Status;Clima27Status;Clima28Status;Clima29Status;Clima30Status;Clima31Status
+737039;1;01/12/1978;07:00;11;"36,3";"32,1";"34,93226";;15;5;;0;0;0;0;0;"35,5";"34,5";"34,2";"32,9";"32,1";"34,1";"34,0";"34,8";"35,1";"35,1";"35,7";"34,9";"35,5";"35,1";"36,3";"35,7";"35,6";"34,9";"32,5";"35,2";"35,7";"35,5";"35,6";"34,2";"35,2";"36,3";"33,9";"35,8";"35,7";"35,4";"35,9";0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0
+737039;1;01/12/1978;07:00;70;"5,8";;;"8,5";10;;2;0;0;0;0;0;"0,0";"0,0";"0,0";"0,0";"2,7";"0,0";"0,0";"0,0";"0,0";"5,8";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";"0,0";0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0
+737039;1;01/12/1978;07:00;80;"11,2";"2,1";;"252,1";15;4;;0;0;0;0;0;"10,3";"7,3";"7,8";"2,1";"6,0";"3,4";"5,5";"6,1";"9,4";"9,0";"11,1";"7,3";"8,9";"8,6";"11,2";"10,5";"11,1";"10,9";"2,3";"7,4";"9,9";"10,9";"9,6";"7,9";"9,2";"10,1";"2,2";"10,7";"9,1";"8,9";"7,4";0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0
+737039;1;01/12/1978;18:00;90;"52,0";"24,0";"32,870968";;5;26;;0;0;0;0;0;"35,0";"32,0";"37,0";"40,0";"52,0";"37,0";"37,0";"35,0";"28,0";"34,0";"35,0";"33,0";"30,0";"33,0";"26,0";"29,0";"30,0";"35,0";"42,0";"31,0";"33,0";"25,0";"28,0";"32,0";"25,0";"24,0";"38,0";"30,0";"31,0";"32,0";"30,0";0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0
+737039;1;01/12/1978;18:00;100;"980,2";"976,3";"978,7129";;24;18;;0;0;0;0;0;"978,2";"979,5";"979,5";"979,6";"979,6";"979,7";"978,4";"977,7";"978,7";"979,6";"979,3";"978,5";"979,1";"979,8";"979,8";"977,8";"976,6";"976,3";"978,9";"978,0";"977,7";"979,1";"979,3";"980,2";"979,7";"978,7";"978,8";"978,4";"978,0";"978,1";"977,5";0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0
+737039;1;01/09/1978;07:00;60;;;;;;;;0;0;0;0;0;"12,3";"14,6";"15,8";"13,2";"7,2";"10,9";"11,6";"13,7";"6,0";"10,9";"15,7";"15,4";"14,9";"15,1";"12,3";"15,3";"12,1";"9,0";"15,6";;;;;;;;;;;;;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0
+737039;1;01/08/1978;07:00;12;;;;;;;;0;0;0;0;0;"18,8";"21,4";"17,7";"19,7";"19,1";"18,8";"19,0";"19,8";"19,9";"20,8";"20,0";"19,7";"20,6";"22,0";"19,4";"19,1";"21,2";"21,8";"20,3";"20,2";"17,8";"19,6";"21,7";;;;;;;;;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0

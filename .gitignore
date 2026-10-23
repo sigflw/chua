@@ -1,0 +1,12 @@
+/target/
+/scratch/
+/observations.sqlite
+/observations.sqlite-wal
+/observations.sqlite-shm
+/observations.sqlite.downloads/
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite.downloads/
+*.run.lock
+
+/runs/

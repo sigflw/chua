@@ -1,0 +1,18 @@
+Agência Nacional de Águas - ANA
+Superintendência de Gestão da Rede Hidrometeorológica-SGH
+Sistema de Informações Hidrológicas - Versão WEB
+Fone: (61) 2109-5242
+E-mail: hidro@ana.gov.br
+
+NivelConsistencia: 1 = Bruto, 2 = Consistido
+MediaDiaria: Indica se a medição é média diaria ou instantânea.  0 = Não, 1 = Sim
+MetodoObtencaoVazoes: 1 = Curva de descarga, 2 = Transferência de vazões, 3 = Soma de vazões, 4 = ADCP
+Status: 0 = Branco, 1 = Real, 2 = Estimado, 3 = Duvidoso, 4 = Régua Seca
+
+Restrições da consulta:
+Código da Estação:74100000
+
+
+EstacaoCodigo;NivelConsistencia;Data;Hora;MediaDiaria;MetodoObtencaoVazoes;Maxima;Minima;Media;DiaMaxima;DiaMinima;MaximaStatus;MinimaStatus;MediaStatus;MediaAnual;MediaAnualStatus;Vazao01;Vazao02;Vazao03;Vazao04;Vazao05;Vazao06;Vazao07;Vazao08;Vazao09;Vazao10;Vazao11;Vazao12;Vazao13;Vazao14;Vazao15;Vazao16;Vazao17;Vazao18;Vazao19;Vazao20;Vazao21;Vazao22;Vazao23;Vazao24;Vazao25;Vazao26;Vazao27;Vazao28;Vazao29;Vazao30;Vazao31;Vazao01Status;Vazao02Status;Vazao03Status;Vazao04Status;Vazao05Status;Vazao06Status;Vazao07Status;Vazao08Status;Vazao09Status;Vazao10Status;Vazao11Status;Vazao12Status;Vazao13Status;Vazao14Status;Vazao15Status;Vazao16Status;Vazao17Status;Vazao18Status;Vazao19Status;Vazao20Status;Vazao21Status;Vazao22Status;Vazao23Status;Vazao24Status;Vazao25Status;Vazao26Status;Vazao27Status;Vazao28Status;Vazao29Status;Vazao30Status;Vazao31Status
+74100000;1;01/05/2026;;1;1;"809,5287";"273,3125";"445,2812";6;24;1;1;1;"0,0";0;"296,57";"339,5809";"406,1321";"372,1048";"525,137";"809,5287";"456,2984";"517,247";"517,247";"365,4798";"365,4798";"434,4372";"413,1181";"493,939";"385,5353";"378,79";"427,2706";"365,4798";"314,6431";"320,7874";"358,9149";"406,1321";"314,6431";"273,3125";"314,6431";"378,79";"686,5231";"441,664";"742,023";"677,485";"704,7809";1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1
+74100000;2;01/12/2023;;1;1;"5803,23";"1742,25";"3107,69";8;31;1;1;1;;;"4988,552";"3919,5835";"2403,011";"3807,8865";"4745,91";"4493,3926";"4508,9844";"5803,227";"5236,893";"3573,4373";"4761,909";"3587,117";"2907,8523";"2576,7612";"2489,4797";"2366,2048";"1948,3932";"2439,9688";"2317,3677";"2415,3132";"2415,3132";"2390,7253";"2101,0344";"1902,0532";"3276,0654";"2378,4565";"2329,5515";"2390,7253";"2172,5127";"1948,3932";"1742,2529";1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1

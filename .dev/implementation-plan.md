@@ -1,12 +1,22 @@
 # Implementation plan
 
-Scope agreed and sources investigated on 2026-10-22. This is a documentation
-bootstrap; creating the Rust application is the next phase.
+Scope agreed on 2026-10-22; implementation state updated on 2026-10-23.
+Milestones 1 and 2 are
+implemented for INMET automatic annual archives. ANA conventional retrieval
+now parses the seven verified observation products in the representative
+archives; compatibility beyond those source samples and nationwide coverage
+remain unverified. ANA telemetry is unsupported because no compliant public
+frontend download path was verified. See [milestone 1–2 evidence](milestones-1-2.md)
+and [milestone 3–4 evidence](milestones-3-4.md).
+
+The user selected **public HTTP only** for ANA. Do not use personal credentials
+or an authenticated-service fallback for this task. A different source requires
+an explicit scope change; the API documented below is background only.
 
 ## Agreed behavior
 
 - Cover ANA conventional and telemetry stations and INMET automatic and
-  conventional stations. Prefer bulk historical exports and direct HTTP.
+  conventional stations. Prefer public bulk historical exports and direct HTTP.
 - Support nationwide retrieval across all available years, with station and
   date filters. Implement coverage in stages, without dropping any station type
   from the plan.
@@ -30,6 +40,11 @@ bootstrap; creating the Rust application is the next phase.
 - Keep logs and a manifest, but do not retain downloaded source archives or
   complete source rows permanently. Temporary partial downloads may remain
   until resumed; remove completed source files after successful import.
+- For ANA in this task, use only public HidroWeb frontend HTTP routes, including
+  its runtime-generated short-lived public request token. Do not use personal
+  credentials, authenticated HidroWebService endpoints, browser automation, or
+  CAPTCHA workarounds. Any authenticated-service fallback is a future option
+  requiring an explicit scope change.
 - Initially accept manually requested INMET conventional BDMEP exports. Do not
   automate email or introduce browser automation.
 - Use a fresh SQLite database. Leave `scratch/history.sqlite` unchanged.
@@ -40,74 +55,124 @@ bootstrap; creating the Rust application is the next phase.
 not a complete compatibility or coverage test. No personal API credentials were
 used and no BDMEP export request was submitted.
 
-### ANA conventional: HidroWeb ZIP exports
+### ANA conventional: public HidroWeb ZIP exports
 
 The [HidroWeb historical-series page](https://www.snirh.gov.br/hidroweb/serieshistoricas)
-offers station archives in CSV, TXT, and MDB formats. Prefer CSV inside ZIP.
-
-The [deployed frontend](https://www.snirh.gov.br/hidroweb/14.4f66dc6358238087b30e.js)
-currently uses these routes below `https://www.snirh.gov.br/hidroweb/rest/api/`:
+provides public station exports. The implemented public routes are:
 
 ```text
-GET dadosHistoricos?id={station}&page={page}&size={size}
-GET documento/download/files?codigoestacao={station}&tipodocumento=csv&forcenewfiles=N
-GET documento/download/selectedfiles?listaestacao={station}&listaestacao={station}&tipodocumento=csv
+GET /rest/api/dadosHistoricos?page={page}&size={size}
+GET /rest/api/dadosHistoricos?id={station}&page={page}&size={size}
+GET /rest/api/documento/download/files?codigoestacao={station}&tipodocumento=csv&forcenewfiles=N
 ```
 
-- Verified station metadata retrieval and a 28,907-byte ZIP download for station
-  `737039`, containing `737039_Chuvas.csv` and `737039_Clima.csv`.
-- The frontend limits selected-station batches to ten; respect that limit.
-  Multi-station archive retrieval itself remains untested.
-- Requests without portal authentication returned HTTP 401. Reproducing the
-  public frontend's short-lived request-token mechanism returned HTTP 200.
-  This is separate from personal HidroWebService credentials. Keep this logic
-  isolated and reverify it before implementation; it is an internal portal
-  mechanism, not a documented stable API contract. Never persist signing
-  material or request tokens in source, logs, or manifests.
-- The inspected rainfall file has a descriptive preamble, semicolon-delimited
-  monthly rows, daily columns, decimal commas, consistency levels, and daily
-  status flags. Climate rows additionally distinguish parameter and hour.
-  Preserve meaningful distinctions while expanding monthly rows into observations.
-- Inspect other station exports for level/discharge and additional observation
-  variables before declaring parser coverage complete. Validate encoding rather
-  than assuming UTF-8.
-- Byte-level resume support was not established for this route. Resume completed
-  logical units even when a single interrupted ZIP must restart.
+The catalog returned HTTP 200 with 40,807 entries during verification. A live
+size-100 first page returned 100 items and reported 409 total pages; the full
+live catalog was not fetched. A station filter returned one entry. The
+implementation validates page numbers, totals, page size, last flags, unique
+IDs, and completion before selecting `--stations all`; an offline two-page mock
+verifies traversal. Catalog
+metadata includes station name, municipality, state name, latitude, longitude,
+and altitude. The code stores the verified name, municipality, state
+abbreviation, and numeric coordinates/elevation when supplied. No nationwide
+import was run.
 
-### ANA telemetry: generated HidroWeb archives
+Token-free metadata and archive requests returned HTTP 401. The current public
+frontend's short-lived request-token flow returned HTTP 200 for the catalog and
+for the direct single-station archive route. The runtime implementation reads
+current signing configuration from the served frontend and keeps the generated
+token in memory. It uses the verified `Authorization`, `Content-Type`, and
+`HidroWeb-Front` headers, disables redirects, and never stores signing material
+or tokens in the repository, fixtures, manifests, or logs. This undocumented
+portal mechanism is not a personal authenticated-service API.
 
-The [deployed document service](https://www.snirh.gov.br/hidroweb/3.3ae7a43ed7b9406d512b.js)
-and historical-series frontend use:
+For station `737039`, a direct CSV ZIP download measured 28,907 bytes and
+contained `737039_Chuvas.csv` and `737039_Clima.csv`. These files have a
+semicolon-delimited header after a metadata preamble, decimal-comma numbers,
+monthly rows, and provider status/consistency fields. Rainfall expands to daily
+millimetres plus monthly total, maximum daily rainfall, rainy-day count, and the
+reported annual total. The annual total is defined in mm by the ANA dictionary
+(p. 35) and retains its aggregation year and source reporting month. Climate
+expands to daily values and monthly max/min/mean/total/rain-day count, with
+parameter and source hour as distinct series dimensions. Blank annual totals
+remain null; numeric zero and source status are preserved.
+
+For station `74100000`, a 230,276-byte archive contained `Cotas.csv` (2,585
+monthly rows), `Vazoes.csv` (752 rows), and five other files. Live parsing
+verified level and discharge products, consistency 1 and 2, level measurement
+types 1 and 3, daily modes, source-hour variants, and monthly/daily fields.
+The [ANA export manual](https://www.ana.gov.br/arquivos/infohidrologicas/cadastro/OrientacoesParaEnvioDosDadosHidrologicosColetadosDuranteaResolucaoANEEL_396_1998.pdf),
+pp. 25–27 and 29–31, specifies level in cm, discharge in m3/s, the daily/monthly
+fields, methods, source time, and annual mean. Annual values are retained with
+the source reporting month and aggregation year; conflicting annual reports
+within a year are not collapsed. Hourless series remain date-only and source
+hours remain local wall times without a fabricated UTC offset. Ten nonempty
+level daily cells fell outside their calendar month and were counted as rejected
+with a warning.
+
+The implementation parses seven observation CSV products:
+`Chuvas.csv`, `Clima.csv`, `Cotas.csv`, `Vazoes.csv`, `ResumoDescarga.csv`,
+`Sedimentos.csv`, and `QualAgua.csv`. The 74100000 archive also contains
+`CurvaDescarga.csv` and `PerfilTransversal.csv`, which remain excluded from
+observation-series import by the agreed scope. Unknown files and archives with
+no supported observation product fail rather than produce a successful import.
+The full retained-source comparisons and current limits are recorded in
+`.dev/milestones-3-4.md`.
+
+The event products preserve measurement identity in schema version 2's
+`source_record_key`, allowing multiple measurements at one series timestamp
+while repeat imports update the matching source record. Sedimentos uses the
+linked liquid-discharge timestamp for `Cota`, `Vazao`, `AreaMolhada`,
+`Largura`, and `VelMedia`; other fields retain sample time. QualAgua retains
+the 147-slot status vector and marks dictionary units that remain unverified
+instead of guessing. The official dictionary and field-specific details are
+summarized in [`docs/ana-status.md`](../docs/ana-status.md).
+QualAgua's identity key canonicalizes finite numeric depth while preserving
+the source spelling in observation metadata. Existing v2 databases created
+before that key correction need a fresh import; their raw-spelling keys are not
+rewritten automatically.
+
+The selected-file route is a separate frontend batch action limited to ten
+stations and gated by an invisible reCAPTCHA callback. Its one-station probe
+returned HTTP 504; it is not used by the CLI. The CLI paginates the verified
+catalog and requests each station's direct single-file route serially. The
+single-file route had early 25- and 30-second timeouts before a later successful
+bounded request; don't generalize the selected-route challenge to this route.
+No nationwide live run was requested or performed.
+
+A public live import of 74100000 produced 112,931 normalized source cells. An
+independent source-to-SQLite comparison matched all numeric/null values, raw
+values, flags, and time bases with zero missing, extra, or mismatched identities.
+A `--start latest` refresh inserted zero rows and updated 45 boundary values.
+The final evidence and artifact paths are in `.dev/milestones-3-4.md`.
+
+### ANA telemetry: generated public HidroWeb archives
+
+The public frontend generation and download actions use these routes:
 
 ```text
-GET documento/gerarTelemetricas?codigosEstacoes={codes}&tipoArquivo={format}&periodoInicial={timestamp}&periodoFinal={timestamp}
-GET documento/baixarTelemetricas?codigosEstacoes={codes}
+GET /rest/api/documento/gerarTelemetricas?codigosEstacoes={codes}&tipoArquivo={format}&periodoInicial={timestamp}&periodoFinal={timestamp}
+GET /rest/api/documento/baixarTelemetricas?codigosEstacoes={codes}
 ```
 
-Archive generation parameters, supported formats, interval limits, completion
-behavior, expiry, and response contents still need a small live probe. The
-frontend includes reCAPTCHA components; do not assume the verified conventional
-request flow establishes telemetry behavior. Check whether simultaneous generation
-requests for the same stations interfere before enabling parallel generation.
+On 2026-10-22, `estacaotelemetrica?size=10&page=0` returned HTTP 200 with
+6,582 stations. The frontend offers text format 2 and CSV format 3 and serializes
+dates as ISO timestamps. One one-day CSV generation request for station
+`15455300` returned HTTP 200 with `application/json`, no declared content
+length, and a response larger than a 16 KiB inspection cap. Its body was not
+parsed; HTTP 200 does not establish semantic success or generation completion.
+The frontend does not establish a maximum window or expose a completion poll.
+Generation was not repeated. The separate download action runs through an
+invisible reCAPTCHA callback. No challenge was solved, emulated, or bypassed.
+Milestone 4 is incomplete; no telemetry data or parser is implemented.
 
-ANA's [Hidro-Telemetria guidance](https://www.snirh.gov.br/hidrotelemetria/Default.html)
-recommends HidroWeb for historical downloads on performance grounds.
-
-### ANA authenticated API: alternative and incremental route
+### Authenticated API background (not authorized for this task)
 
 The [HidroWebService Swagger](https://www.ana.gov.br/hidrowebservice/swagger-ui/index.html)
-documents conventional rainfall, level, and discharge series with windows limited
-to 366 days, and adopted/detailed telemetry series with windows limited to 30 days.
-Use those limits for these API routes, not as assumed HidroWeb ZIP limits.
-
-The [2026-02-20 manual](https://www.gov.br/ana/pt-br/assuntos/monitoramento-e-eventos-criticos/monitoramento-hidrologico/orientacoes-manuais/manuais/manual-hidrowebservice_publica.pdf/@@download/file)
-documents 60-minute authentication tokens and warns against frequent authentication.
-Reuse tokens and refresh centrally rather than independently in every worker.
-The user has API credentials; authenticated retrieval remains untested.
-
-The [legacy-service notice](https://telemetriaws1.ana.gov.br/EstacoesTelemetricas.aspx)
-advertises retirement on 2026-06-30 and a delayed secondary database. Do not use
-the legacy ASMX service as the foundation even if an endpoint still responds.
+documents separate API routes and window limits. They are not a fallback in the
+current public-HTTP-only scope. Any future use requires an explicit scope change
+and separate review of credentials, permissions, and provenance. The legacy
+service notice advertises retirement; it is not used as the foundation.
 
 ### INMET automatic: annual nationwide ZIPs
 
@@ -219,7 +284,14 @@ Normalization rules:
 - Store useful provider metadata and source identifiers, not complete raw CSV
   rows or responses. Reprocessing after a parser change requires re-downloading.
 
-## Small Rust architecture
+## Proposed broader Rust architecture
+
+The implementation is a single binary with `src/main.rs`, `src/cli.rs`,
+`src/db.rs`, `src/inmet.rs`, and `src/ana.rs`, using blocking `reqwest` and a
+schema-version migration in code. INMET automatic annual retrieval and ANA
+conventional CSV retrieval for the seven verified observation products are
+implemented. Other modules and dependencies below remain proposals, not a
+description of current code.
 
 Start with one Cargo package and a binary calling ordinary library functions:
 
@@ -272,7 +344,9 @@ Rust, one reusable HTTP client, and a serialized SQLite writer with transactions
 <cli> status --db observations.sqlite
 ```
 
-These examples describe the target interface, not commands currently available.
+INMET automatic `fetch` and `status`, plus ANA conventional `fetch`, are
+implemented. ANA telemetry and local INMET conventional import remain planned;
+their presence in this target contract does not mean they are available.
 Support `--station-type all`, provider-wide station selection, and explicit
 variable lists. Reject invalid provider/type combinations and unknown requested
 variables. Inspect records and validated export metadata to identify stations
@@ -286,7 +360,14 @@ source, report publication lag rather than claiming an update through `now`.
 Check start/end validity after resolving each stream, before data transfers.
 Do not make missing synchronization state a reason to silently omit a station.
 
-## Retrieval, recovery, and persistence
+## Target retrieval, recovery, and persistence behavior
+
+The initial INMET automatic workflow implements annual artifacts, bounded
+streaming import, attempt and manifest recording, retries, serial rate limiting,
+validator-based resume, transactional observation/checkpoint commits, and
+re-import recovery. The source-specific limits are documented in
+`docs/inmet-automatic.md`. The general rules below remain requirements for
+provider implementations still planned.
 
 1. Validate arguments, resolve catalog/variables and dates, and record the logical
    request before observation transfers. Register catalog/authentication HTTP
@@ -330,6 +411,15 @@ request status and a nonzero exit code; partial national runs must be visible.
 
 ## Implementation milestones and acceptance
 
+Milestones 1 and 2 are implemented for INMET automatic archives. Verified
+evidence, exact counts, and known limits are recorded in
+`.dev/milestones-1-2.md`. Milestone 3 is implemented for the seven verified
+observation products in representative ANA conventional archives; broader
+station and historical-format compatibility remains unverified. Milestone 4 is
+incomplete because telemetry archive download and completion are unverified.
+Both are recorded in `.dev/milestones-3-4.md`; milestones 5 and 6 remain
+planned.
+
 1. **Foundation and one station end to end:** create the Rust package, minimal
    schema, request/attempt/manifest records, downloader, and INMET annual parser.
    Fetch the verified small 2000 archive and import station A001, with variable
@@ -341,22 +431,24 @@ request status and a nonzero exit code; partial national runs must be visible.
    coverage, bounded concurrency, retry/rate limiting, interrupted download and
    import recovery, and revised-value upserts. Implement mode/date behavior and
    the 60-day warning as part of this usable milestone.
-3. **ANA conventional historical retrieval:** reverify portal authentication and
-   current routes; add CSV parsers with daily expansion and quality/consistency
-   separation. Verify level/discharge as well as rainfall, multiple climate
-   parameters, and station batches before scaling nationwide.
-4. **ANA telemetry historical retrieval:** probe small generated exports, establish
-   safe windows and generation/download semantics, then implement the same
-   normalized import, request ledger, and recovery behavior. If portal retrieval
-   cannot be made reliable over HTTP, document that result and use the explicit
-   authenticated API with its documented windows and provenance.
+3. **ANA conventional historical retrieval:** implemented for seven verified
+   observation CSV schemas and public direct single-station downloads. The
+   selected-file UI route remains unused because it is gated by invisible
+   reCAPTCHA. `CurvaDescarga.csv` and `PerfilTransversal.csv` remain outside
+   observation-series scope. Broader station coverage and historical source
+   formats have not been verified.
+4. **ANA telemetry historical retrieval:** incomplete. A small generation call
+   returned HTTP 200 but its JSON body was not parsed, so semantic success is
+   unknown. The UI download action is gated by invisible reCAPTCHA. Do not repeat
+   uncertain generation or bypass the challenge. An alternative authenticated
+   API is outside current scope and requires an explicit scope change.
 5. **INMET conventional imports:** obtain a real BDMEP export, implement local
    import with metadata/time/variable validation, and register import requests.
    The upstream export request and confirmation remain manual.
-6. **Incremental source completion:** validate ANA authenticated methods and
-   BNDMET/INMET API access for recent observations, catalog coverage, and limits.
-   Add supported routes explicitly. Demonstrate `latest`/`now` per stream,
-   boundary refresh, revised values, publication lag, and recovery of failures.
+6. **Incremental source completion:** validate public routes for supported
+   providers, catalog coverage, and limits. Any authenticated ANA service
+   requires an explicit scope change. Demonstrate `latest`/`now` per stream,
+   boundary refresh, revised values, publication lag, and failure recovery.
 
 The full foundation includes all station types; milestones keep implementation
 reviewable and make unverified sources visible. No feature is considered complete
@@ -381,12 +473,17 @@ bootstrap does not add a Cargo package, migrations, dependencies, or tests.
 
 ## Remaining verification, not scope decisions
 
-- ANA telemetry generation, format, temporal limits, concurrency, and expiry.
-- ANA level/discharge and additional observation export variations; station-code
-  relationships across conventional and telemetry products.
+- ANA station-wide coverage and compatibility with historical format changes.
+  The seven parsed schemas are verified against representative retained
+  archives, not every station or year. `CurvaDescarga` and `PerfilTransversal`
+  remain excluded from observation-series import.
+- ANA telemetry archive contents, supported date windows, completion and expiry,
+  time semantics, and a compliant public download path that does not bypass
+  reCAPTCHA.
 - A real INMET conventional BDMEP export and its measurement-time semantics.
-- Authenticated API documentation/permissions, quotas, recent coverage, and
-  BNDMET's mapping to INMET stations/variables.
+- If the scope changes: authenticated API permissions/quotas and recent
+  coverage. Also verify BNDMET's mapping to INMET stations/variables before any
+  explicit source selection.
 - Historical format changes and publication coverage of mutable archives.
 
 Retain these as explicit implementation tasks. Do not promise unattended access
