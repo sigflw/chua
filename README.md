@@ -1,12 +1,11 @@
 # Hydrological observations CLI
 
 This Rust CLI imports public historical observations into a fresh SQLite
-database from **INMET automatic annual archives** (2000 onward) and **ANA
-HidroWeb conventional station CSV archives**. ANA currently parses seven
-verified observation products: rainfall, climate, water level, discharge,
-discharge summaries, sediment measurements, and water-quality samples. The
-rating-curve and cross-section products remain outside observation-series
-import. See the
+database from **INMET automatic annual archives** (2000 onward), **ANA HidroWeb
+conventional station CSV archives**, and **ANA telemetry JSON**. ANA currently
+parses seven verified conventional observation products and the telemetry
+rainfall, water-level, and discharge fields. Rating curves and cross-sections
+remain outside observation-series import. See the
 [ANA source and coverage status](docs/ana-status.md) for exact limits.
 
 Example ANA retrieval:
@@ -22,8 +21,27 @@ cargo run -- fetch --provider ana --station-type conventional \
 downloads individual station archives serially. It is available but has not
 been run nationwide. `--variables all` covers the seven parsed observation
 products found in the verified samples; source-format changes and wider station
-coverage remain unverified. ANA telemetry and INMET conventional BDMEP exports
-are not implemented.
+coverage remain unverified.
+
+Example ANA telemetry retrieval:
+
+```sh
+cargo run -- fetch --provider ana --station-type telemetry \
+  --stations 65310001 --mode historical \
+  --start 2026-10-20 --end 2026-10-20 \
+  --variables all --db observations.sqlite
+```
+
+Telemetry resolves public station codes through the catalog, retains source
+timestamps and quality-control fields, and filters padded requests to the exact
+UTC dates selected. Remote requests span at most 90 days; the assigned UTC
+windows span at most 88 days to allow one calendar day of padding at each end.
+Cadence and statistic remain `as_published` because the payload does not
+establish them. `--start latest` rereads the latest stored boundary date; older
+revisions require an explicit historical refresh. Nationwide telemetry coverage
+and other source variants remain unverified. INMET conventional BDMEP imports
+and separate ANA/INMET API adapters remain planned. See
+[application architecture](docs/architecture.md).
 
 See [INMET automatic archive behavior](docs/inmet-automatic.md) for its command,
 variables, coverage semantics, and recovery limits. The reference database at

@@ -1,8 +1,8 @@
 # ANA HidroWeb retrieval status
 
-The CLI retrieves public **HidroWeb conventional CSV archives** for selected
-stations and from the paginated conventional-station catalog. It parses seven
-verified observation products: `Chuvas.csv`, `Clima.csv`, `Cotas.csv`,
+The CLI retrieves public **HidroWeb conventional CSV archives** and **telemetry
+JSON** for selected stations. Conventional retrieval parses seven verified
+observation products: `Chuvas.csv`, `Clima.csv`, `Cotas.csv`,
 `Vazoes.csv`, `ResumoDescarga.csv`, `Sedimentos.csv`, and `QualAgua.csv`.
 `CurvaDescarga.csv` and `PerfilTransversal.csv` remain outside observation-series
 import. `--stations all` is available but has not been run nationwide; archive
@@ -147,15 +147,62 @@ rather than being reported as successful imports.
 
 ### Telemetry
 
-ANA telemetry retrieval is unsupported. One one-day CSV generation request for
-station `15455300` returned HTTP 200 with an `application/json` body larger than
-the 16 KiB inspection cap. The body was not parsed; semantic success,
-completion, and returned data remain unknown. The separate UI download action
-uses an invisible reCAPTCHA callback. The request was not repeated, and no
-challenge was solved, emulated, or bypassed. No compliant public frontend
-HTTP download path has been verified, so no telemetry parser or importer is
-implemented. Other public services are outside the agreed scope.
+The CLI reads the public telemetry catalog at `/rest/api/estacaotelemetrica`
+and maps each public `codigoEstacao` to its separate internal `id`. It requests
+measurements directly from `/rest/api/documento/gerarTelemetricas` with
+`tipoArquivo=3`; the verified endpoint returns `medicoes` JSON inline, so the
+CLI does not download the optional ZIP. Requests use the public frontend's
+runtime-generated short-lived token and shared bounded GET, retry, and rate
+limiting behavior. No personal credentials or CAPTCHA tokens are used.
 
-Current route evidence, source artifacts, and completion status are recorded in
-the [milestone 3–4 evidence](../.dev/milestones-3-4.md) and the
-[ANA completion note](../.dev/ana-completion.md).
+The importer supports `ana_telemetry_rainfall` (mm), `ana_telemetry_level`
+(cm), and `ana_telemetry_discharge` (m3/s). Their interval and statistic are
+recorded as `as_published`: the response does not establish cadence or whether
+the values are instantaneous readings, aggregates, or another statistic. The
+importer retains source timestamps including their original offset, normalizes
+`observed_at` to UTC, and stores each original quality-control value in
+`quality_flags`. Numeric zero remains zero, null remains missing, and the
+importer does not fill gaps or infer an accumulation duration.
+
+It retrieves one station at a time. To cover UTC calendar dates despite ANA's
+calendar-based handling of request bounds, each assigned UTC window spans at
+most 88 days and its remote request is padded by one calendar day at both ends;
+the remote interval remains at most 90 elapsed days. Returned values are
+filtered to each assigned UTC window and that series' resolved start, so the
+padding does not duplicate observations between windows or assume a station
+timezone. A completed station reports selected series with no observations and
+series whose latest UTC observation date precedes the requested end date.
+Empty windows do not create observations or advance a checkpoint.
+
+`--start latest` re-reads each selected series' latest successfully imported UTC
+boundary date and requires a local checkpoint for every selected
+station/series. The catalog's `ultimaAtualizacao` is station metadata, not a
+measurement update cursor; the retained sample says 2022-05-26 even though the
+measurement payload includes 2026 observations. The telemetry response supplies
+no per-measurement correction cursor, so `latest` cannot detect revisions to
+older dates. Re-import an explicit historical range to refresh older records.
+Incremental ranges longer than 60 days warn and continue.
+
+Example:
+
+```sh
+cargo run -- fetch --provider ana --station-type telemetry \
+  --stations 65310001 --mode historical \
+  --start 2026-10-20 --end 2026-10-20 --variables all \
+  --db observations.sqlite
+```
+
+For stations `65310001` and `65260001` (internal IDs `261451040` and
+`263550450`), a 90-day generation sample for 2026-07-23 through 2026-10-21
+matched 12,945 JSON and ZIP measurement values across 4,315 timestamps,
+including four null values. JSON retains quality-control fields and source
+offsets; CSV omits quality-control fields and renders UTC-03 timestamps. The
+application's parser and database path are fixture-tested, including the
+padded UTC-day boundary. No nationwide telemetry run has been performed. Other
+source variants and coverage outside the verified window remain unverified.
+
+The older selected-file UI route for conventional station archives remains
+separate, limited to ten stations, and gated by an invisible reCAPTCHA callback;
+it returned HTTP 504 and is not used by the CLI. Separate ANA HidroWebService
+and INMET API adapters are scoped follow-up work and are not implemented here;
+this implementation does not use personal API credentials.

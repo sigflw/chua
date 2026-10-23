@@ -2,7 +2,7 @@
 name = "inmet-observations"
 version = "0.1.0"
 edition = "2024"
-description = "Retrieve ANA conventional and INMET automatic historical observations into SQLite"
+description = "Retrieve ANA conventional, ANA telemetry, and INMET automatic observations into SQLite"
 
 [dependencies]
 anyhow = "1"

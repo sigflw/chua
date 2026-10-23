@@ -105,6 +105,7 @@ export. It has not been run across the nationwide archive set or all historical
 format variants. ANA HidroWeb conventional CSV imports support seven verified
 observation products: rainfall, climate, level, discharge, discharge summaries,
 sediments, and water quality. Rating curves and cross-sections remain outside
-observation-series import. Conventional INMET/BDMEP and ANA telemetry are not
-implemented. Current ANA behavior and its verified limits are summarized in
-[ANA source status](ana-status.md).
+observation-series import. Conventional INMET/BDMEP imports are not implemented.
+ANA telemetry retrieval and import are implemented, with unknown cadence kept
+as `as_published`, padded UTC-date windows, and older-revision refresh limits
+summarized in [ANA source status](ana-status.md).
