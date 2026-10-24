@@ -117,7 +117,7 @@ observation-series import by the agreed scope. Unknown files and archives with
 no supported observation product fail rather than produce a successful import.
 The verified limits are summarized in [`docs/ana-status.md`](../docs/ana-status.md).
 
-The event products preserve measurement identity in schema version 2's
+The event products preserve measurement identity with
 `source_record_key`, allowing multiple measurements at one series timestamp
 while repeat imports update the matching source record. Sedimentos uses the
 linked liquid-discharge timestamp for `Cota`, `Vazao`, `AreaMolhada`,
@@ -126,9 +126,8 @@ the 147-slot status vector and marks dictionary units that remain unverified
 instead of guessing. The official dictionary and field-specific details are
 summarized in [`docs/ana-status.md`](../docs/ana-status.md).
 QualAgua's identity key canonicalizes finite numeric depth while preserving
-the source spelling in observation metadata. Existing v2 databases created
-before that key correction need a fresh import; their raw-spelling keys are not
-rewritten automatically.
+the source spelling in observation metadata. Application schema changes require
+a fresh database and re-import; no migration or compatibility layer is retained.
 
 The selected-file route is a separate frontend batch action limited to ten
 stations and gated by an invisible reCAPTCHA callback. Its one-station probe
@@ -150,6 +149,7 @@ The public frontend generation and download actions use these routes:
 
 ```text
 GET /rest/api/estacaotelemetrica
+GET /rest/api/estacaotelemetrica?id={publicStationCode}&page={page}&size={size}
 GET /rest/api/documento/gerarTelemetricas?codigosEstacoes={internalIDs}&tipoArquivo={format}&periodoInicial={timestamp}&periodoFinal={timestamp}
 GET /rest/api/documento/baixarTelemetricas?codigosEstacoes={internalIDs}
 ```
@@ -168,9 +168,10 @@ tokens.
 The implemented importer consumes the JSON response directly, retains the
 source timestamp and quality-control values, and does not impute missing values
 or infer cadence. Interval and statistic remain `as_published`. It maps
-`codigoEstacao` through the catalog's internal `id`, requests one station at a
-time in remote windows of at most 90 elapsed days (88 assigned UTC days plus
-one calendar day of padding on each bound), and commits observations and
+`codigoEstacao` through a station-filtered catalog query to its internal `id`;
+only `--stations all` loads the entire catalog. It requests one station at a
+time with `--request-window-days` defaulting to 3650 remote elapsed days,
+including one calendar day of padding on each bound, and commits observations and
 successful checkpoints per window. The catalog's `ultimaAtualizacao` is
 station metadata, not a measurement cursor; refreshes of older revisions require
 an explicit historical range. The supported
@@ -248,21 +249,25 @@ automatic annual archives.
   Report the failure and record it; any alternative source must remain explicit
   in provenance and series identity.
 
-## Reference database and proposed model
+## Reference database and application model
 
 Read-only inspection found 389 ANA stations, 51 INMET stations, 1,217,620 values,
 and three variables: `rain` (mm), `level` (cm), and `flow` (m3/s). Existing concepts
 are useful: `provider`, `station`, `variable`, `observed_series`, and
 `observed_value`. Foreign-key checks found no violations.
 
-The current series uniqueness is `(station_id, variable_code, state)`, where
+The reference's series uniqueness is `(station_id, variable_code, state)`, where
 state is `raw`, `curated`, or `approved`. It cannot distinguish products,
 acquisition types, intervals, statistics, or provider consistency levels.
 Observation timestamps have no explicit timezone. There is no request ledger,
 per-observation provenance, or synchronization state. The database also has
 forecast-asset and flood-reference tables outside this CLI's initial scope.
 
-Create a new schema with migrations, rather than migrating the reference file:
+The application uses a fresh prototype schema aligned with these core entities,
+with extra source dimensions and request provenance. It has no migrations or
+backward compatibility, and never modifies the reference file. Current SQL names
+and constraints are documented in [`docs/database.md`](../docs/database.md).
+The responsibilities below also guide the remaining planned workflows:
 
 | Concept | Minimum responsibility |
 | --- | --- |
@@ -275,8 +280,7 @@ Create a new schema with migrations, rather than migrating the reference file:
 | Manifest entry | Logical artifact identity, requested/actual coverage, filename, response validators, SHA-256, import status/counts, and request linkage. No retained archive payload. |
 | Synchronization state | Successful coverage per station/series, associated request, and resumable logical-unit progress. Never derive this solely from the largest observation timestamp. |
 
-Finalize SQL names and indexes when implementing the first workflow. A SQLite
-manifest is sufficient; do not introduce a second authoritative manifest file.
+A SQLite manifest is sufficient; do not introduce a second authoritative manifest file.
 Keep request/attempt/manifest history when values are updated, but do not retain
 an observation-revision table. Register local import attempts even though no
 HTTP request occurred. Provider ownership and publishing source are separate:

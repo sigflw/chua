@@ -754,7 +754,8 @@ fn catalog_stations(
             stations.push(Station {
                 code: station,
                 name: catalog_text(object.get("nome")),
-                region: catalog_text(object.get("nomeMunicipio")),
+                municipality: catalog_text(object.get("nomeMunicipio")),
+                region: None,
                 uf: catalog_text(object.get("nomeEstado"))
                     .and_then(|name| state_abbreviation(&name)),
                 latitude: catalog_number(object.get("latitude")),
@@ -1041,6 +1042,7 @@ fn parse_archive(
     let mut station = station_metadata.cloned().unwrap_or_else(|| Station {
         code: station_code.to_owned(),
         name: None,
+        municipality: None,
         region: None,
         uf: None,
         latitude: None,
@@ -3790,7 +3792,7 @@ mod tests {
         let rain_row: (Option<f64>, String, String, String) = connection
             .query_row(
                 "SELECT s.value, s.time_basis, s.source_time, s.quality_flags
-                 FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code='ana_rain_type1_daily' AND s.observed_at='1984-05-01'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -3805,7 +3807,7 @@ mod tests {
 
         let rain_month: f64 = connection
             .query_row(
-                "SELECT s.value FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                "SELECT s.value FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code='ana_rain_type1_monthly_total' AND s.observed_at='1984-05-01'",
                 [],
                 |row| row.get(0),
@@ -3816,7 +3818,7 @@ mod tests {
         let climate_row: (Option<f64>, String, String, String) = connection
             .query_row(
                 "SELECT s.value, s.time_basis, s.source_time, s.quality_flags
-                 FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code='ana_climate_p11_h0700_daily'
                    AND s.observed_at='1978-12-01T07:00'",
                 [],
@@ -3831,7 +3833,7 @@ mod tests {
 
         let climate_month: f64 = connection
             .query_row(
-                "SELECT s.value FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                "SELECT s.value FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code='ana_climate_p11_h0700_monthly_maximum'
                    AND s.observed_at='1978-12-01T07:00'",
                 [],
@@ -3842,7 +3844,7 @@ mod tests {
 
         let climate_series: u64 = connection
             .query_row(
-                "SELECT count(DISTINCT variable_code) FROM series WHERE product=?1",
+                "SELECT count(DISTINCT variable_code) FROM observed_series WHERE product=?1",
                 [CLIMATE_PRODUCT],
                 |row| row.get(0),
             )
@@ -3887,7 +3889,7 @@ mod tests {
         let annual: Vec<(String, Option<f64>, String)> = connection
             .prepare(
                 "SELECT s.observed_at,s.value,s.quality_flags
-                 FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code=?1 ORDER BY s.observed_at",
             )
             .unwrap()
@@ -3918,7 +3920,7 @@ mod tests {
         let stage_monthly: (Option<f64>, String, String) = connection
             .query_row(
                 "SELECT s.value,r.variable_code,s.quality_flags
-                 FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code='ana_stage_type1_md1_hnone_monthly_mean'
                    AND r.consistency='1' AND s.observed_at='1965-01-01'",
                 [],
@@ -3932,7 +3934,7 @@ mod tests {
         let flow_monthly: (Option<f64>, String) = connection
             .query_row(
                 "SELECT s.value,s.quality_flags
-                 FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code='ana_discharge_method1_md1_hnone_monthly_mean'
                    AND r.consistency='2' AND s.observed_at='2023-12-01'",
                 [],
@@ -3945,7 +3947,7 @@ mod tests {
         let hourly_stage: (Option<f64>, String, String, String) = connection
             .query_row(
                 "SELECT s.value,s.time_basis,s.source_time,s.quality_flags
-                 FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code='ana_stage_type1_md0_h1700_daily'
                    AND s.observed_at='2026-05-01T17:00'",
                 [],
@@ -3960,7 +3962,7 @@ mod tests {
         let flow: (Option<f64>, String, String, String) = connection
             .query_row(
                 "SELECT s.value,s.time_basis,s.source_time,s.quality_flags
-                 FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code='ana_discharge_method1_md1_hnone_daily'
                    AND r.consistency='2' AND s.observed_at='2023-12-01'",
                 [],
@@ -4020,7 +4022,7 @@ mod tests {
         let summary_row: (String, String, Option<f64>, String, String) = connection
             .query_row(
                 "SELECT o.source_record_key,o.time_basis,o.value,o.source_unit,o.quality_flags
-                 FROM temp.staged_observation o JOIN series s ON s.series_id=o.series_id
+                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_resumodescarga_vazao'
                    AND o.source_record_key='measurement=270'",
                 [],
@@ -4046,7 +4048,7 @@ mod tests {
         let summary_same_time: Vec<String> = connection
             .prepare(
                 "SELECT o.source_record_key FROM temp.staged_observation o
-                 JOIN series s ON s.series_id=o.series_id
+                 JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_resumodescarga_vazao'
                    AND s.consistency='2' AND o.observed_at='2018-02-23T10:53'
                  ORDER BY o.source_record_key",
@@ -4061,7 +4063,7 @@ mod tests {
         let sediment_discharge: (String, Option<f64>, String, String) = connection
             .query_row(
                 "SELECT o.source_record_key,o.value,o.source_time,o.quality_flags
-                 FROM temp.staged_observation o JOIN series s ON s.series_id=o.series_id
+                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_sedimentos_cota'
                    AND o.observed_at='2026-03-18T15:23'",
                 [],
@@ -4088,7 +4090,7 @@ mod tests {
         let sediment_sample_level: (Option<f64>, String) = connection
             .query_row(
                 "SELECT o.value,o.quality_flags
-                 FROM temp.staged_observation o JOIN series s ON s.series_id=o.series_id
+                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_sedimentos_cotademedicao'
                    AND o.observed_at='2026-03-18T16:35'",
                 [],
@@ -4110,7 +4112,7 @@ mod tests {
         let sediment_same_time_count: i64 = connection
             .query_row(
                 "SELECT count(DISTINCT o.source_record_key)
-                 FROM temp.staged_observation o JOIN series s ON s.series_id=o.series_id
+                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_sedimentos_cota'
                    AND o.observed_at='1998-07-22T07:00'",
                 [],
@@ -4122,7 +4124,7 @@ mod tests {
         let sediment_row: (String, Option<f64>, String, String) = connection
             .query_row(
                 "SELECT o.source_record_key,o.value,o.source_value,o.quality_flags
-                 FROM temp.staged_observation o JOIN series s ON s.series_id=o.series_id
+                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_sedimentos_temperaturadaagua'
                    AND o.observed_at='2022-08-23T11:32'",
                 [],
@@ -4142,7 +4144,7 @@ mod tests {
         let unaffected_sediment: Vec<(String, String)> = connection
             .prepare(
                 "SELECT s.variable_code,o.quality_flags FROM temp.staged_observation o
-                 JOIN series s ON s.series_id=o.series_id
+                 JOIN observed_series s ON s.series_id=o.series_id
                  WHERE o.source_record_key='measurement=2;sample=2022-08-23T11:32'
                    AND o.observed_at='2022-08-23T11:32'
                    AND s.variable_code IN (
@@ -4165,7 +4167,7 @@ mod tests {
         let quality_row: (String, Option<f64>, String, String) = connection
             .query_row(
                 "SELECT o.source_record_key,o.value,o.source_unit,o.quality_flags
-                 FROM temp.staged_observation o JOIN series s ON s.series_id=o.series_id
+                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_qualagua_ph'
                    AND o.observed_at='2024-08-20T15:00'",
                 [],
@@ -4190,7 +4192,7 @@ mod tests {
         let status_variants: (Option<String>, String) = connection
             .query_row(
                 "SELECT json_extract(o.quality_flags,'$.source_status'),o.quality_flags
-                 FROM temp.staged_observation o JOIN series s ON s.series_id=o.series_id
+                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_qualagua_mercurio'
                    AND o.observed_at='1993-10-28T14:01'",
                 [],
@@ -4383,7 +4385,7 @@ mod tests {
         let same_time: Vec<(String, Option<f64>, String)> = connection
             .prepare(
                 "SELECT o.source_record_key,o.value,o.import_request_id
-                 FROM observed_value o JOIN series s ON s.series_id=o.series_id
+                 FROM observed_value o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_resumodescarga_vazao'
                    AND s.consistency='2' AND o.observed_at='2018-02-23T10:53'
                  ORDER BY o.source_record_key",
@@ -4559,7 +4561,7 @@ mod tests {
         let (record_key, flags): (String, String) = connection
             .query_row(
                 "SELECT o.source_record_key,o.quality_flags
-                 FROM observed_value o JOIN series s ON s.series_id=o.series_id
+                 FROM observed_value o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code='ana_qualagua_ph'
                    AND o.observed_at='2024-08-20T15:00'",
                 [],
@@ -4599,7 +4601,7 @@ mod tests {
         .unwrap();
         let series_id: i64 = connection
             .query_row(
-                "SELECT series_id FROM series WHERE variable_code=?1 AND consistency='1'",
+                "SELECT series_id FROM observed_series WHERE variable_code=?1 AND consistency='1'",
                 [code],
                 |row| row.get(0),
             )
@@ -4800,7 +4802,10 @@ mod tests {
         assert_eq!(stations.len(), 101);
         assert_eq!(stations[0].code, "00000001");
         assert_eq!(stations[0].name.as_deref(), Some("Test station"));
-        assert_eq!(stations[0].region.as_deref(), Some("Test municipality"));
+        assert_eq!(
+            stations[0].municipality.as_deref(),
+            Some("Test municipality")
+        );
         assert_eq!(stations[0].uf.as_deref(), Some("RS"));
         assert_eq!(stations[0].latitude, Some(-30.25));
         assert_eq!(stations[0].longitude, Some(-51.5));
@@ -4816,7 +4821,8 @@ mod tests {
         .unwrap();
         let stored = connection
             .query_row(
-                "SELECT name, region, uf, latitude, longitude FROM station WHERE station_id=?1",
+                "SELECT station_name, municipality, state, latitude, longitude
+                 FROM station WHERE station_id=?1",
                 [station_id],
                 |row| {
                     Ok((
@@ -4871,7 +4877,7 @@ mod tests {
         )
         .unwrap();
         let rows: u64 = connection.query_row(
-            "SELECT count(*) FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+            "SELECT count(*) FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
              WHERE r.variable_code LIKE 'ana_rain_type%_daily' AND s.observed_at='2020-02-29'",
             [],
             |row| row.get(0),
@@ -4880,7 +4886,7 @@ mod tests {
         let identities: u64 = connection
             .query_row(
                 "SELECT count(DISTINCT r.series_id) FROM temp.staged_observation s
-             JOIN series r ON r.series_id=s.series_id
+             JOIN observed_series r ON r.series_id=s.series_id
              WHERE r.variable_code LIKE 'ana_rain_type%_daily' AND s.observed_at='2020-02-29'",
                 [],
                 |row| row.get(0),
@@ -4889,7 +4895,7 @@ mod tests {
         assert_eq!(identities, 3);
         let values: Vec<f64> = connection
             .prepare(
-                "SELECT s.value FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+                "SELECT s.value FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code LIKE 'ana_rain_type%_daily' AND s.observed_at='2020-02-29'
                  ORDER BY s.value",
             )
@@ -4972,7 +4978,7 @@ mod tests {
         let (value, flags): (Option<f64>, String) = connection
             .query_row(
                 "SELECT s.value, s.quality_flags FROM temp.staged_observation s
-                 JOIN series r ON r.series_id=s.series_id
+                 JOIN observed_series r ON r.series_id=s.series_id
                  WHERE r.variable_code='ana_rain_type1_annual_total_reported'
                    AND s.observed_at='1984-05-01'",
                 [],

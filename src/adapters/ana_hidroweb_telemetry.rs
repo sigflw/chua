@@ -20,8 +20,9 @@ const CATALOG_PAGE_SIZE: usize = 100;
 const MAX_CATALOG_STATIONS: usize = 100_000;
 const MAX_CATALOG_PAGES: usize = 1_000;
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_REMOTE_WINDOW_DAYS: u64 = 90;
-const MAX_WINDOW_DAYS: u64 = MAX_REMOTE_WINDOW_DAYS - 2;
+pub const DEFAULT_REQUEST_WINDOW_DAYS: u64 = 3650;
+pub const MIN_REQUEST_WINDOW_DAYS: u64 = 3;
+pub const MAX_REQUEST_WINDOW_DAYS: u64 = i64::MAX as u64;
 const MAX_COVERAGE_EXAMPLES: usize = 5;
 
 const VARIABLES: [Variable; 3] = [
@@ -113,10 +114,19 @@ pub fn run_fetch(
     start_arg: &str,
     end_arg: &str,
     variables_arg: &str,
+    request_window_days: u64,
 ) -> Result<FetchResult> {
     ensure!(
         mode.eq_ignore_ascii_case("historical") || mode.eq_ignore_ascii_case("incremental"),
         "--mode must be historical or incremental"
+    );
+    ensure!(
+        request_window_days >= MIN_REQUEST_WINDOW_DAYS,
+        "--request-window-days must be at least {MIN_REQUEST_WINDOW_DAYS} to include the one-day padding on each end"
+    );
+    ensure!(
+        request_window_days <= MAX_REQUEST_WINDOW_DAYS,
+        "--request-window-days must not exceed {MAX_REQUEST_WINDOW_DAYS}"
     );
     let requested_stations = parse_stations(stations_arg)?;
     let all_stations = requested_stations.is_none();
@@ -168,7 +178,32 @@ pub fn run_fetch(
     let client = ana_hidroweb::portal_client()?;
     let mut limiter = RequestRateLimiter::default();
     let portal = PortalConfig::load(connection, &client, request_id, &mut limiter)?;
-    let catalog = catalog_stations(connection, &client, &portal, request_id, &mut limiter)?;
+    let catalog = match requested_stations.as_deref() {
+        Some(codes) => {
+            let mut stations = Vec::new();
+            for code in codes {
+                stations.extend(catalog_stations(
+                    connection,
+                    &client,
+                    &portal,
+                    request_id,
+                    &mut limiter,
+                    API,
+                    Some(code),
+                )?);
+            }
+            stations
+        }
+        None => catalog_stations(
+            connection,
+            &client,
+            &portal,
+            request_id,
+            &mut limiter,
+            API,
+            None,
+        )?,
+    };
     let (stations, mut failures) = select_stations(catalog, requested_stations)?;
     ensure!(
         !stations.is_empty(),
@@ -237,6 +272,7 @@ pub fn run_fetch(
             station_id,
             &starts,
             &selected_variables,
+            request_window_days,
             end_exclusive,
             &mut counts,
             &mut variables,
@@ -288,13 +324,24 @@ fn catalog_stations(
     portal: &PortalConfig,
     request_id: &str,
     limiter: &mut RequestRateLimiter,
+    api: &str,
+    public_code: Option<&str>,
 ) -> Result<Vec<CatalogStation>> {
     let mut stations = Vec::new();
     let mut ids = HashSet::new();
     let mut expected_total = None;
     let mut expected_pages = None;
     for page in 0..MAX_CATALOG_PAGES {
-        let url = format!("{API}estacaotelemetrica?page={page}&size={CATALOG_PAGE_SIZE}");
+        let mut url = Url::parse(api)?.join("estacaotelemetrica")?;
+        {
+            let mut query = url.query_pairs_mut();
+            if let Some(code) = public_code {
+                query.append_pair("id", code);
+            }
+            query
+                .append_pair("page", &page.to_string())
+                .append_pair("size", &CATALOG_PAGE_SIZE.to_string());
+        }
         let body = fetch_public_authenticated_json(
             connection,
             client,
@@ -302,7 +349,7 @@ fn catalog_stations(
             request_id,
             None,
             limiter,
-            &url,
+            url.as_str(),
             4 * 1024 * 1024,
             "loading ANA's public telemetry-station catalog",
         )?;
@@ -321,6 +368,13 @@ fn catalog_stations(
         expected_pages = Some(parsed.total_pages);
         for entry in parsed.content {
             let station = parse_catalog_station(entry)?;
+            if let Some(code) = public_code {
+                ensure!(
+                    station.code == code,
+                    "ANA telemetry station lookup for public code {code} returned public code {}",
+                    station.code
+                );
+            }
             ensure!(
                 ids.insert(station.id.clone()),
                 "ANA telemetry catalog contains a duplicate internal station ID"
@@ -335,7 +389,10 @@ fn catalog_stations(
         expected_total.is_some_and(|total| stations.len() as u64 == total),
         "ANA telemetry catalog ended before all declared stations were read"
     );
-    ensure!(!stations.is_empty(), "ANA telemetry catalog is empty");
+    ensure!(
+        public_code.is_some() || !stations.is_empty(),
+        "ANA telemetry catalog is empty"
+    );
     Ok(stations)
 }
 
@@ -378,7 +435,7 @@ fn parse_catalog_page(value: &Value, page: usize, page_size: usize) -> Result<Ca
         "ANA telemetry catalog page count is inconsistent or exceeds its limit"
     );
     ensure!(
-        last == (page as u64 + 1 == total_pages),
+        last == (total_pages == 0 || page as u64 + 1 == total_pages),
         "ANA telemetry catalog last-page flag is inconsistent"
     );
     Ok(CatalogPage {
@@ -411,7 +468,8 @@ fn parse_catalog_station(value: &Value) -> Result<CatalogStation> {
         station: Station {
             code,
             name: text_field(object, "nome"),
-            region: text_field(object, "nomeMunicipio"),
+            municipality: text_field(object, "nomeMunicipio"),
+            region: None,
             uf: text_field(object, "nomeEstado"),
             latitude,
             longitude,
@@ -604,6 +662,7 @@ fn run_station_windows(
     station_id: i64,
     starts: &BTreeMap<usize, NaiveDate>,
     selected_variables: &[usize],
+    request_window_days: u64,
     end_exclusive: NaiveDate,
     total_counts: &mut ImportCounts,
     used_variables: &mut BTreeSet<String>,
@@ -616,8 +675,9 @@ fn run_station_windows(
         .context("ANA telemetry selection contains no variables")?;
     let mut window_start = start;
     while window_start < end_exclusive {
-        let window_end = window_end(window_start, end_exclusive);
-        let (remote_start, remote_end) = request_window_bounds(window_start, window_end)?;
+        let window_end = window_end(window_start, end_exclusive, request_window_days);
+        let (remote_start, remote_end) =
+            request_window_bounds(window_start, window_end, request_window_days)?;
         let requested_start = utc_midnight(remote_start);
         let requested_end = utc_midnight(remote_end);
         let artifact_key = format!("{}/{}..{}", station.code, window_start, window_end);
@@ -993,16 +1053,25 @@ fn request_url(api: &str, internal_id: &str, start: &str, end: &str) -> Result<U
     Ok(url)
 }
 
-fn request_window_bounds(start: NaiveDate, end: NaiveDate) -> Result<(NaiveDate, NaiveDate)> {
+fn request_window_bounds(
+    start: NaiveDate,
+    end: NaiveDate,
+    max_remote_days: u64,
+) -> Result<(NaiveDate, NaiveDate)> {
+    ensure!(
+        max_remote_days >= MIN_REQUEST_WINDOW_DAYS,
+        "--request-window-days must be at least {MIN_REQUEST_WINDOW_DAYS}"
+    );
     let remote_start = start
         .checked_sub_days(Days::new(1))
         .context("ANA telemetry window start cannot be padded by one calendar day")?;
     let remote_end = end
         .checked_add_days(Days::new(1))
         .context("ANA telemetry window end cannot be padded by one calendar day")?;
+    let elapsed_days = remote_end.signed_duration_since(remote_start).num_days();
     ensure!(
-        remote_end.signed_duration_since(remote_start).num_days() <= MAX_REMOTE_WINDOW_DAYS as i64,
-        "padded ANA telemetry request window exceeds 90 elapsed days"
+        elapsed_days >= 0 && elapsed_days as u64 <= max_remote_days,
+        "padded ANA telemetry request window exceeds {max_remote_days} elapsed days"
     );
     Ok((remote_start, remote_end))
 }
@@ -1013,9 +1082,9 @@ fn utc_midnight(date: NaiveDate) -> String {
         .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn window_end(start: NaiveDate, end_exclusive: NaiveDate) -> NaiveDate {
+fn window_end(start: NaiveDate, end_exclusive: NaiveDate, max_remote_days: u64) -> NaiveDate {
     start
-        .checked_add_days(Days::new(MAX_WINDOW_DAYS))
+        .checked_add_days(Days::new(max_remote_days - 2))
         .map_or(end_exclusive, |date| date.min(end_exclusive))
 }
 
@@ -1397,6 +1466,116 @@ mod tests {
     }
 
     #[test]
+    fn explicit_catalog_lookup_filters_by_public_code_and_rejects_bad_mappings() {
+        let (connection, path, request_id) = test_db();
+        let mut matched_page = fixture(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/ana-telemetry-catalog-first-two.json"
+        ));
+        matched_page["content"] = Value::Array(vec![matched_page["content"][0].clone()]);
+        matched_page["totalPages"] = Value::from(1);
+        matched_page["totalElements"] = Value::from(1);
+        matched_page["last"] = Value::Bool(true);
+        matched_page["numberOfElements"] = Value::from(1);
+        matched_page["size"] = Value::from(CATALOG_PAGE_SIZE as u64);
+        matched_page["pageable"]["pageSize"] = Value::from(CATALOG_PAGE_SIZE as u64);
+
+        let mut wrong_page = matched_page.clone();
+        wrong_page["content"][0]["codigoEstacao"] = Value::String("65260001".to_owned());
+        let mut empty_page = matched_page.clone();
+        empty_page["content"] = Value::Array(Vec::new());
+        empty_page["numberOfElements"] = Value::from(0);
+        empty_page["totalPages"] = Value::from(0);
+        empty_page["totalElements"] = Value::from(0);
+        empty_page["last"] = Value::Bool(true);
+
+        let (api, server) = mock_server(vec![
+            (200, serde_json::to_vec(&matched_page).unwrap()),
+            (200, serde_json::to_vec(&wrong_page).unwrap()),
+            (200, serde_json::to_vec(&empty_page).unwrap()),
+            (200, serde_json::to_vec(&matched_page).unwrap()),
+        ]);
+        let client = Client::builder()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let portal = PortalConfig {
+            signing_key: b"test-only-mock-key".to_vec(),
+            issuer: "test".to_owned(),
+            permissions: vec!["public".to_owned()],
+        };
+        let mut limiter = RequestRateLimiter::default();
+
+        let stations = catalog_stations(
+            &connection,
+            &client,
+            &portal,
+            &request_id,
+            &mut limiter,
+            &api,
+            Some("65310001"),
+        )
+        .unwrap();
+        assert_eq!(stations.len(), 1);
+        assert_eq!(stations[0].code, "65310001");
+        assert_eq!(stations[0].id, "261451040");
+
+        let error = catalog_stations(
+            &connection,
+            &client,
+            &portal,
+            &request_id,
+            &mut limiter,
+            &api,
+            Some("65310001"),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("returned public code 65260001"));
+
+        let missing = catalog_stations(
+            &connection,
+            &client,
+            &portal,
+            &request_id,
+            &mut limiter,
+            &api,
+            Some("00000000"),
+        )
+        .unwrap();
+        assert!(select_stations(missing, Some(vec!["00000000".to_owned()])).is_err());
+
+        let all = catalog_stations(
+            &connection,
+            &client,
+            &portal,
+            &request_id,
+            &mut limiter,
+            &api,
+            None,
+        )
+        .unwrap();
+        assert_eq!(all.len(), 1);
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        for (request, expected_code) in
+            requests
+                .iter()
+                .zip([Some("65310001"), Some("65310001"), Some("00000000"), None])
+        {
+            let target = request.split_whitespace().nth(1).unwrap();
+            let url = Url::parse(&format!("http://localhost{target}")).unwrap();
+            let query = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+            assert_eq!(query.get("id").map(String::as_str), expected_code);
+            assert_eq!(query["page"], "0");
+            assert_eq!(query["size"], CATALOG_PAGE_SIZE.to_string());
+        }
+        drop(connection);
+        remove_db(&path);
+    }
+
+    #[test]
     fn station_coverage_warnings_are_scoped_and_report_stale_series() {
         let end = NaiveDate::from_ymd_opt(2026, 10, 21).unwrap();
         let selected = vec![0, 1, 2];
@@ -1482,9 +1661,7 @@ mod tests {
         };
         let mut limiter = RequestRateLimiter::default();
         let starts = all_starts(start);
-        let end_exclusive = start
-            .checked_add_days(Days::new(MAX_WINDOW_DAYS + 1))
-            .unwrap();
+        let end_exclusive = start.checked_add_days(Days::new(90 - 1)).unwrap();
         let mut counts = ImportCounts::default();
         let mut variables = BTreeSet::new();
         let mut available_through = BTreeMap::new();
@@ -1500,6 +1677,7 @@ mod tests {
             id,
             &starts,
             &[0, 1, 2],
+            90,
             end_exclusive,
             &mut counts,
             &mut variables,
@@ -1664,37 +1842,70 @@ mod tests {
     }
 
     #[test]
-    fn windows_are_contiguous_and_never_exceed_ninety_elapsed_days() {
+    fn windows_are_contiguous_and_respect_the_configured_remote_day_limit() {
         let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let end = NaiveDate::from_ymd_opt(2026, 4, 2).unwrap();
-        let first_end = window_end(start, end);
-        let second_end = window_end(first_end, end);
+        let first_end = window_end(start, end, 90);
+        let second_end = window_end(first_end, end, 90);
         assert_eq!(first_end, NaiveDate::from_ymd_opt(2026, 3, 30).unwrap());
         assert_eq!(second_end, end);
         assert_eq!(first_end.signed_duration_since(start).num_days(), 88);
         assert_eq!(second_end.signed_duration_since(first_end).num_days(), 3);
-        let (remote_start, remote_end) = request_window_bounds(start, first_end).unwrap();
+        let (remote_start, remote_end) = request_window_bounds(start, first_end, 90).unwrap();
         assert_eq!(remote_start, NaiveDate::from_ymd_opt(2025, 12, 31).unwrap());
         assert_eq!(remote_end, NaiveDate::from_ymd_opt(2026, 3, 31).unwrap());
         assert_eq!(
             remote_end.signed_duration_since(remote_start).num_days(),
             90
         );
+        assert!(request_window_bounds(start, first_end, 89).is_err());
+        assert!(request_window_bounds(start, first_end, 2).is_err());
+        let exact_end = start.checked_add_days(Days::new(88)).unwrap();
+        assert_eq!(window_end(start, exact_end, 90), exact_end);
+        let minimum_end = start.checked_add_days(Days::new(2)).unwrap();
+        let minimum_first_end = window_end(start, minimum_end, 3);
+        assert_eq!(
+            minimum_first_end,
+            start.checked_add_days(Days::new(1)).unwrap()
+        );
+        let (minimum_start, minimum_remote_end) =
+            request_window_bounds(start, minimum_first_end, 3).unwrap();
+        assert_eq!(
+            minimum_remote_end
+                .signed_duration_since(minimum_start)
+                .num_days(),
+            3
+        );
         assert!(
             request_window_bounds(
                 NaiveDate::MIN,
-                NaiveDate::MIN.checked_add_days(Days::new(1)).unwrap()
+                NaiveDate::MIN.checked_add_days(Days::new(1)).unwrap(),
+                90
             )
             .is_err()
         );
         assert!(
             request_window_bounds(
                 NaiveDate::MAX.checked_sub_days(Days::new(1)).unwrap(),
-                NaiveDate::MAX
+                NaiveDate::MAX,
+                90
             )
             .is_err()
         );
         assert_eq!(utc_midnight(start), "2026-01-01T00:00:00.000Z");
+
+        let long_end = start.checked_add_days(Days::new(3650)).unwrap();
+        let long_window_end = window_end(start, long_end, 3650);
+        assert_eq!(
+            long_window_end,
+            start.checked_add_days(Days::new(3648)).unwrap()
+        );
+        let (remote_start, remote_end) =
+            request_window_bounds(start, long_window_end, 3650).unwrap();
+        assert_eq!(
+            remote_end.signed_duration_since(remote_start).num_days(),
+            3650
+        );
     }
 
     #[test]
@@ -1922,7 +2133,7 @@ mod tests {
         assert_eq!(applied.updated, 9);
         let level: f64 = connection
             .query_row(
-                "SELECT o.value FROM observed_value o JOIN series s ON s.series_id=o.series_id
+                "SELECT o.value FROM observed_value o JOIN observed_series s ON s.series_id=o.series_id
                  WHERE s.variable_code=?1 AND o.observed_at=?2",
                 rusqlite::params!["ana_telemetry_level", "2026-10-20T03:00:00.000Z"],
                 |row| row.get(0),

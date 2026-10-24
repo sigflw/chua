@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -40,6 +40,11 @@ struct FetchArgs {
     end: String,
     #[arg(long)]
     variables: String,
+    #[arg(
+        long,
+        help = "Maximum elapsed ANA telemetry request-window days, including one-day padding at each end (default: 3650; telemetry only)"
+    )]
+    request_window_days: Option<u64>,
     #[arg(long, default_value = "observations.sqlite")]
     db: PathBuf,
 }
@@ -81,6 +86,7 @@ pub fn run() -> Result<()> {
 }
 
 fn run_fetch(args: FetchArgs) -> Result<()> {
+    let telemetry_request_window_days = effective_telemetry_request_window_days(&args)?;
     let _run_lock = db::acquire_run_lock(&args.db)?;
     let mut connection = db::open(&args.db)?;
     db::reconcile_abandoned(&connection)?;
@@ -96,8 +102,19 @@ fn run_fetch(args: FetchArgs) -> Result<()> {
         &args.start,
         &args.end,
     )?;
+    if let Some(days) = telemetry_request_window_days {
+        connection.execute(
+            "UPDATE request SET request_window_days=?2 WHERE request_id=?1",
+            rusqlite::params![request_id, days],
+        )?;
+    }
 
-    let result = run_fetch_inner(&args, &mut connection, &request_id);
+    let result = run_fetch_inner(
+        &args,
+        &mut connection,
+        &request_id,
+        telemetry_request_window_days,
+    );
     match result {
         Ok(results) => {
             let status = if results.failures.is_empty() {
@@ -176,6 +193,7 @@ fn run_fetch_inner(
     args: &FetchArgs,
     connection: &mut Connection,
     request_id: &str,
+    telemetry_request_window_days: Option<u64>,
 ) -> Result<RunResults> {
     let imported = if args.provider.eq_ignore_ascii_case("ana") {
         if args.station_type.eq_ignore_ascii_case("conventional") {
@@ -194,6 +212,8 @@ fn run_fetch_inner(
                 args.station_type.eq_ignore_ascii_case("telemetry"),
                 "ANA supports --station-type conventional or telemetry"
             );
+            let request_window_days = telemetry_request_window_days
+                .context("ANA telemetry request-window-days was not resolved")?;
             adapters::ana_hidroweb_telemetry::run_fetch(
                 connection,
                 request_id,
@@ -202,6 +222,7 @@ fn run_fetch_inner(
                 &args.start,
                 &args.end,
                 &args.variables,
+                request_window_days,
             )?
         }
     } else {
@@ -240,6 +261,32 @@ fn run_fetch_inner(
     })
 }
 
+fn effective_telemetry_request_window_days(args: &FetchArgs) -> Result<Option<u64>> {
+    let is_telemetry = args.provider.eq_ignore_ascii_case("ana")
+        && args.station_type.eq_ignore_ascii_case("telemetry");
+    if !is_telemetry {
+        ensure!(
+            args.request_window_days.is_none(),
+            "--request-window-days is only valid for --provider ana --station-type telemetry"
+        );
+        return Ok(None);
+    }
+    let days = args
+        .request_window_days
+        .unwrap_or(adapters::ana_hidroweb_telemetry::DEFAULT_REQUEST_WINDOW_DAYS);
+    ensure!(
+        days >= adapters::ana_hidroweb_telemetry::MIN_REQUEST_WINDOW_DAYS,
+        "--request-window-days must be at least {} to include the one-day padding on each end",
+        adapters::ana_hidroweb_telemetry::MIN_REQUEST_WINDOW_DAYS
+    );
+    ensure!(
+        days <= adapters::ana_hidroweb_telemetry::MAX_REQUEST_WINDOW_DAYS,
+        "--request-window-days must not exceed {}",
+        adapters::ana_hidroweb_telemetry::MAX_REQUEST_WINDOW_DAYS
+    );
+    Ok(Some(days))
+}
+
 fn download_directory(database: &Path) -> PathBuf {
     let mut name = database.as_os_str().to_os_string();
     name.push(".downloads");
@@ -252,4 +299,60 @@ fn join_years(years: &[i32]) -> String {
         .map(i32::to_string)
         .collect::<Vec<_>>()
         .join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fetch_args(
+        provider: &str,
+        station_type: &str,
+        request_window_days: Option<u64>,
+    ) -> FetchArgs {
+        FetchArgs {
+            provider: provider.to_owned(),
+            station_type: station_type.to_owned(),
+            stations: "all".to_owned(),
+            mode: "historical".to_owned(),
+            start: "2020-01-01".to_owned(),
+            end: "2020-01-01".to_owned(),
+            variables: "all".to_owned(),
+            request_window_days,
+            db: PathBuf::from("unused.sqlite"),
+        }
+    }
+
+    #[test]
+    fn telemetry_request_window_defaults_and_is_restricted_to_telemetry() {
+        assert_eq!(
+            effective_telemetry_request_window_days(&fetch_args("ana", "telemetry", None)).unwrap(),
+            Some(adapters::ana_hidroweb_telemetry::DEFAULT_REQUEST_WINDOW_DAYS)
+        );
+        assert_eq!(
+            effective_telemetry_request_window_days(&fetch_args("ANA", "TELEMETRY", Some(120)))
+                .unwrap(),
+            Some(120)
+        );
+        assert!(
+            effective_telemetry_request_window_days(&fetch_args("ana", "conventional", Some(120)))
+                .is_err()
+        );
+        assert!(
+            effective_telemetry_request_window_days(&fetch_args("inmet", "automatic", Some(120)))
+                .is_err()
+        );
+        assert!(
+            effective_telemetry_request_window_days(&fetch_args("ana", "telemetry", Some(2)))
+                .is_err()
+        );
+        assert!(
+            effective_telemetry_request_window_days(&fetch_args(
+                "ana",
+                "telemetry",
+                Some(i64::MAX as u64 + 1)
+            ))
+            .is_err()
+        );
+    }
 }

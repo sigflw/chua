@@ -114,18 +114,16 @@ pp. 50–52.
 
 ## Observation identity and SQLite
 
-Schema version 2 adds `source_record_key` to observation identity:
+The application retains `source_record_key` in observation identity:
 `(series_id, observed_at, source_record_key)`. This lets measurements from one
 source series and timestamp coexist while repeated imports of the same source
 record update its value and provenance. Summary records key on `NumMedicao`;
 sediment records key on `NumMedicao` plus sample timestamp; water-quality
 records key on measurement number, collection positions, and canonical numeric
-depth. Existing
-version-1 observations migrate with empty record keys, preserving their rows and
-old identity. A migration check on a 97,512-observation INMET database matched
-the digest over every legacy observation column after migration. Databases
-created with the earlier raw-spelling QA depth key are not rewritten; use a
-fresh database and re-import to avoid keeping both old and canonical keys.
+depth. Core table names follow the reference database, with additional source
+dimensions and provenance described in [SQLite schema](database.md). Schema
+changes require a fresh application database and re-import; there are no
+migrations or compatibility paths.
 
 ## Verification and limits
 
@@ -147,8 +145,11 @@ rather than being reported as successful imports.
 
 ### Telemetry
 
-The CLI reads the public telemetry catalog at `/rest/api/estacaotelemetrica`
-and maps each public `codigoEstacao` to its separate internal `id`. It requests
+For explicit station codes, the CLI searches
+`/rest/api/estacaotelemetrica?id={public_station_code}&page={page}&size={size}`
+and maps each matching public `codigoEstacao` to its separate internal `id`.
+Only `--stations all` reads the complete paginated catalog. Missing codes,
+mismatched results, and ambiguous internal-ID mappings fail explicitly. It requests
 measurements directly from `/rest/api/documento/gerarTelemetricas` with
 `tipoArquivo=3`; the verified endpoint returns `medicoes` JSON inline, so the
 CLI does not download the optional ZIP. Requests use the public frontend's
@@ -165,14 +166,26 @@ importer retains source timestamps including their original offset, normalizes
 importer does not fill gaps or infer an accumulation duration.
 
 It retrieves one station at a time. To cover UTC calendar dates despite ANA's
-calendar-based handling of request bounds, each assigned UTC window spans at
-most 88 days and its remote request is padded by one calendar day at both ends;
-the remote interval remains at most 90 elapsed days. Returned values are
+calendar-based handling of request bounds, each remote request is padded by
+one calendar day at both ends. `--request-window-days` sets the maximum remote
+elapsed interval and defaults to 3650 days (`10 * 365`), leaving up to 3648
+assigned UTC days per window. Values below three are invalid. Shorter ranges
+use one request and longer ranges are split, clipping the last assigned window
+to the requested end. The option applies only to telemetry; conventional
+archives are downloaded once per station and filtered locally. Returned values are
 filtered to each assigned UTC window and that series' resolved start, so the
 padding does not duplicate observations between windows or assume a station
 timezone. A completed station reports selected series with no observations and
 series whose latest UTC observation date precedes the requested end date.
 Empty windows do not create observations or advance a checkpoint.
+
+The public frontend UI restricts selection to 90 days, but live endpoint probes
+for station `65310001` accepted 91-day and 3650-day remote intervals with HTTP
+200. The decade response was 16,878,254 bytes. This establishes endpoint
+acceptance for that sample, not complete historical coverage or nationwide
+availability. The existing 64 MiB response limit remains; use a smaller window
+if a station exceeds it. Failed requests do not silently fall back to a smaller
+window.
 
 `--start latest` re-reads each selected series' latest successfully imported UTC
 boundary date and requires a local checkpoint for every selected
@@ -182,6 +195,16 @@ measurement payload includes 2026 observations. The telemetry response supplies
 no per-measurement correction cursor, so `latest` cannot detect revisions to
 older dates. Re-import an explicit historical range to refresh older records.
 Incremental ranges longer than 60 days warn and continue.
+
+A live CLI import for `65310001`, covering UTC dates 2016-10-24 through
+2026-10-20, stored 269,151 observations in a fresh database using two default
+windows. Re-importing 2026-10-19 through 2026-10-20 with three-day remote windows
+twice inserted zero rows and updated the same 144 values each time. Values and
+source metadata matched across window sizes; successful and failed requests
+retained their configured window, and SQLite integrity and foreign-key checks
+passed. This verifies the sample's window boundaries and repeat imports,
+without establishing complete coverage of every requested date. Diagnostic
+results remain under ignored `runs/ana-schema-review-20261024T004710/`.
 
 Example:
 

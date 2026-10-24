@@ -8,7 +8,6 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i64 = 2;
 pub const PRODUCT: &str = "inmet-automatic-annual";
 
 pub struct RunLock {
@@ -60,6 +59,7 @@ pub struct Variable {
 pub struct Station {
     pub code: String,
     pub name: Option<String>,
+    pub municipality: Option<String>,
     pub region: Option<String>,
     pub uf: Option<String>,
     pub latitude: Option<f64>,
@@ -127,7 +127,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "cache_size", -20_000)?;
     connection.pragma_update(None, "temp_store", "FILE")?;
-    migrate(&connection)?;
+    initialize_schema(&connection)?;
     Ok(connection)
 }
 
@@ -165,92 +165,62 @@ fn normalized_path(path: &Path) -> Result<std::path::PathBuf> {
         .unwrap_or(absolute))
 }
 
-fn migrate(connection: &Connection) -> Result<()> {
-    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > SCHEMA_VERSION {
-        bail!(
-            "database schema version {version} is newer than this application supports ({SCHEMA_VERSION})"
-        );
-    }
-    if version == SCHEMA_VERSION {
-        return Ok(());
-    }
-    if version == 1 {
-        connection
-            .execute_batch(
-                "BEGIN IMMEDIATE;
-                 ALTER TABLE observed_value RENAME TO observed_value_v1;
-                 DROP INDEX observed_value_time_idx;
-                 CREATE TABLE observed_value (
-                     series_id INTEGER NOT NULL REFERENCES series(series_id),
-                     observed_at TEXT NOT NULL,
-                     source_record_key TEXT NOT NULL DEFAULT '',
-                     source_time TEXT NOT NULL,
-                     time_basis TEXT NOT NULL,
-                     value REAL,
-                     source_value TEXT NOT NULL,
-                     source_unit TEXT NOT NULL,
-                     quality_flags TEXT NOT NULL DEFAULT '[]',
-                     import_request_id TEXT NOT NULL REFERENCES request(request_id),
-                     imported_at TEXT NOT NULL,
-                     PRIMARY KEY(series_id, observed_at, source_record_key)
-                 ) WITHOUT ROWID;
-                 INSERT INTO observed_value(series_id, observed_at, source_record_key,
-                     source_time, time_basis, value, source_value, source_unit,
-                     quality_flags, import_request_id, imported_at)
-                 SELECT series_id, observed_at, '', source_time, time_basis, value,
-                     source_value, source_unit, quality_flags, import_request_id, imported_at
-                 FROM observed_value_v1;
-                 DROP TABLE observed_value_v1;
-                 CREATE INDEX observed_value_time_idx ON observed_value(observed_at);
-                 PRAGMA user_version = 2;
-                 COMMIT;",
-            )
-            .context("migrating observation source-record identity")?;
-        return Ok(());
-    }
+fn initialize_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(
         "BEGIN IMMEDIATE;
-         CREATE TABLE provider (
-             code TEXT PRIMARY KEY,
-             name TEXT NOT NULL,
-             base_url TEXT NOT NULL
+         CREATE TABLE IF NOT EXISTS provider (
+             provider_code TEXT PRIMARY KEY,
+             provider_name TEXT NOT NULL,
+             provider_type TEXT NOT NULL DEFAULT 'observation',
+             is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+             base_url TEXT,
+             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
          );
-         CREATE TABLE station (
+         CREATE TABLE IF NOT EXISTS station (
              station_id INTEGER PRIMARY KEY,
-             provider_code TEXT NOT NULL REFERENCES provider(code),
+             provider_code TEXT NOT NULL REFERENCES provider(provider_code),
              station_code TEXT NOT NULL,
              station_type TEXT NOT NULL,
-             name TEXT,
+             station_name TEXT NOT NULL,
+             municipality TEXT,
              region TEXT,
-             uf TEXT,
+             state TEXT,
              latitude REAL,
              longitude REAL,
-             elevation_m REAL,
+             altitude_m REAL,
              provider_metadata_json TEXT NOT NULL DEFAULT '{}',
-             updated_at TEXT NOT NULL,
+             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
              UNIQUE(provider_code, station_type, station_code)
          );
-         CREATE TABLE variable (
-             code TEXT PRIMARY KEY,
-             unit TEXT NOT NULL,
+         CREATE TABLE IF NOT EXISTS variable (
+             variable_code TEXT PRIMARY KEY,
+             variable_name TEXT NOT NULL,
+             default_unit TEXT NOT NULL,
              interval TEXT NOT NULL,
              statistic TEXT NOT NULL,
              description TEXT NOT NULL,
              provider_mapping_json TEXT NOT NULL
          );
-         CREATE TABLE series (
+         CREATE TABLE IF NOT EXISTS station_observed_variable (
+             station_id INTEGER NOT NULL REFERENCES station(station_id) ON DELETE CASCADE,
+             variable_code TEXT NOT NULL REFERENCES variable(variable_code),
+             PRIMARY KEY(station_id, variable_code)
+         );
+         CREATE TABLE IF NOT EXISTS observed_series (
              series_id INTEGER PRIMARY KEY,
              station_id INTEGER NOT NULL REFERENCES station(station_id),
              product TEXT NOT NULL,
-             variable_code TEXT NOT NULL REFERENCES variable(code),
+             variable_code TEXT NOT NULL REFERENCES variable(variable_code),
              interval TEXT NOT NULL,
              statistic TEXT NOT NULL,
              consistency TEXT NOT NULL,
              time_basis TEXT NOT NULL,
-             UNIQUE(station_id, product, variable_code, interval, statistic, consistency, time_basis)
+             state TEXT NOT NULL DEFAULT 'raw' CHECK (state IN ('raw', 'curated', 'approved')),
+             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+             UNIQUE(station_id, product, variable_code, interval, statistic, consistency, time_basis, state)
          );
-         CREATE TABLE request (
+         CREATE TABLE IF NOT EXISTS request (
              request_id TEXT PRIMARY KEY,
              provider TEXT NOT NULL,
              station_type TEXT NOT NULL,
@@ -263,11 +233,12 @@ fn migrate(connection: &Connection) -> Result<()> {
              resolved_end TEXT,
              status TEXT NOT NULL,
              started_at TEXT NOT NULL,
+             request_window_days INTEGER CHECK (request_window_days IS NULL OR request_window_days >= 3),
              completed_at TEXT,
              results_json TEXT,
              error TEXT
          );
-         CREATE TABLE http_attempt (
+         CREATE TABLE IF NOT EXISTS http_attempt (
              attempt_id INTEGER PRIMARY KEY,
              request_id TEXT NOT NULL REFERENCES request(request_id),
              manifest_id INTEGER,
@@ -282,7 +253,7 @@ fn migrate(connection: &Connection) -> Result<()> {
              started_at TEXT NOT NULL,
              completed_at TEXT
          );
-         CREATE TABLE manifest (
+         CREATE TABLE IF NOT EXISTS manifest (
              manifest_id INTEGER PRIMARY KEY,
              request_id TEXT NOT NULL REFERENCES request(request_id),
              provider TEXT NOT NULL,
@@ -303,16 +274,16 @@ fn migrate(connection: &Connection) -> Result<()> {
              created_at TEXT NOT NULL,
              completed_at TEXT
          );
-         CREATE TABLE publication_coverage (
+         CREATE TABLE IF NOT EXISTS publication_coverage (
              manifest_id INTEGER NOT NULL REFERENCES manifest(manifest_id),
-             series_id INTEGER NOT NULL REFERENCES series(series_id),
+             series_id INTEGER NOT NULL REFERENCES observed_series(series_id),
              first_observed_at TEXT NOT NULL,
              last_observed_at TEXT NOT NULL,
              source_rows INTEGER NOT NULL,
              PRIMARY KEY(manifest_id, series_id)
          );
-         CREATE TABLE observed_value (
-             series_id INTEGER NOT NULL REFERENCES series(series_id),
+         CREATE TABLE IF NOT EXISTS observed_value (
+             series_id INTEGER NOT NULL REFERENCES observed_series(series_id),
              observed_at TEXT NOT NULL,
              source_record_key TEXT NOT NULL DEFAULT '',
              source_time TEXT NOT NULL,
@@ -325,18 +296,18 @@ fn migrate(connection: &Connection) -> Result<()> {
              imported_at TEXT NOT NULL,
              PRIMARY KEY(series_id, observed_at, source_record_key)
          ) WITHOUT ROWID;
-         CREATE TABLE sync_state (
-             series_id INTEGER PRIMARY KEY REFERENCES series(series_id),
+         CREATE TABLE IF NOT EXISTS sync_state (
+             series_id INTEGER PRIMARY KEY REFERENCES observed_series(series_id),
              last_successful_start TEXT NOT NULL,
              last_successful_end TEXT NOT NULL,
              request_id TEXT NOT NULL REFERENCES request(request_id)
          );
-         CREATE INDEX observed_value_time_idx ON observed_value(observed_at);
-         CREATE INDEX request_status_idx ON request(status, started_at);
-         CREATE INDEX manifest_artifact_idx ON manifest(provider, product, artifact_key, created_at);
-         INSERT INTO provider(code, name, base_url)
-             VALUES ('inmet', 'Instituto Nacional de Meteorologia', 'https://portal.inmet.gov.br');
-         PRAGMA user_version = 2;
+         CREATE INDEX IF NOT EXISTS observed_value_time_idx ON observed_value(observed_at);
+         CREATE INDEX IF NOT EXISTS request_status_idx ON request(status, started_at);
+         CREATE INDEX IF NOT EXISTS manifest_artifact_idx ON manifest(provider, product, artifact_key, created_at);
+         INSERT INTO provider(provider_code, provider_name, base_url)
+             VALUES ('inmet', 'Instituto Nacional de Meteorologia', 'https://portal.inmet.gov.br')
+             ON CONFLICT(provider_code) DO NOTHING;
          COMMIT;",
     )
     .context("creating SQLite schema")?;
@@ -441,9 +412,11 @@ pub fn seed_variables(connection: &Connection, variables: &[Variable]) -> Result
     let transaction = connection.unchecked_transaction()?;
     {
         let mut statement = transaction.prepare_cached(
-            "INSERT INTO variable(code, unit, interval, statistic, description, provider_mapping_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(code) DO UPDATE SET unit=excluded.unit, interval=excluded.interval,
+            "INSERT INTO variable(variable_code, variable_name, default_unit, interval, statistic,
+             description, provider_mapping_json)
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(variable_code) DO UPDATE SET default_unit=excluded.default_unit,
+             interval=excluded.interval,
              statistic=excluded.statistic, description=excluded.description,
              provider_mapping_json=excluded.provider_mapping_json",
         )?;
@@ -475,8 +448,9 @@ pub fn register_provider(
     base_url: &str,
 ) -> Result<()> {
     connection.execute(
-        "INSERT INTO provider(code, name, base_url) VALUES (?1, ?2, ?3)
-         ON CONFLICT(code) DO UPDATE SET name=excluded.name, base_url=excluded.base_url",
+        "INSERT INTO provider(provider_code, provider_name, base_url) VALUES (?1, ?2, ?3)
+         ON CONFLICT(provider_code) DO UPDATE SET
+         provider_name=excluded.provider_name, base_url=excluded.base_url",
         params![provider_code, name, base_url],
     )?;
     Ok(())
@@ -492,8 +466,10 @@ pub fn seed_variable(
     provider_mapping_json: &str,
 ) -> Result<()> {
     connection.execute(
-        "INSERT INTO variable(code, unit, interval, statistic, description, provider_mapping_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(code) DO NOTHING",
+        "INSERT INTO variable(variable_code, variable_name, default_unit, interval, statistic,
+         description, provider_mapping_json)
+         VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(variable_code) DO NOTHING",
         params![
             code,
             unit,
@@ -504,7 +480,8 @@ pub fn seed_variable(
         ],
     )?;
     let stored: (String, String, String, String) = connection.query_row(
-        "SELECT unit, interval, statistic, description FROM variable WHERE code=?1",
+        "SELECT default_unit, interval, statistic, description
+         FROM variable WHERE variable_code=?1",
         [code],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
@@ -532,21 +509,30 @@ pub fn store_station_for(
         "founded_on": station.founded_on,
         "source_product": product
     });
+    let station_name = station
+        .name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&station.code);
     connection.execute(
-        "INSERT INTO station(provider_code, station_code, station_type, name, region, uf,
-         latitude, longitude, elevation_m, provider_metadata_json, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        "INSERT INTO station(provider_code, station_code, station_type, station_name,
+         municipality, region, state, latitude, longitude, altitude_m, provider_metadata_json,
+         updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(provider_code, station_type, station_code) DO UPDATE SET
-         name=COALESCE(excluded.name, station.name), region=COALESCE(excluded.region, station.region),
-         uf=COALESCE(excluded.uf, station.uf), latitude=COALESCE(excluded.latitude, station.latitude),
+         station_name=COALESCE(NULLIF(excluded.station_name, excluded.station_code), station.station_name),
+         municipality=COALESCE(excluded.municipality, station.municipality),
+         region=COALESCE(excluded.region, station.region),
+         state=COALESCE(excluded.state, station.state), latitude=COALESCE(excluded.latitude, station.latitude),
          longitude=COALESCE(excluded.longitude, station.longitude),
-         elevation_m=COALESCE(excluded.elevation_m, station.elevation_m),
+         altitude_m=COALESCE(excluded.altitude_m, station.altitude_m),
          provider_metadata_json=excluded.provider_metadata_json, updated_at=excluded.updated_at",
         params![
             provider_code,
             station.code,
             station_type,
-            station.name,
+            station_name,
+            station.municipality,
             station.region,
             station.uf,
             station.latitude,
@@ -581,10 +567,11 @@ pub fn latest_for_series(
     let value = connection
         .query_row(
             "SELECT date(s.last_successful_end) FROM sync_state s
-             JOIN series r ON r.series_id=s.series_id
+             JOIN observed_series r ON r.series_id=s.series_id
              JOIN station t ON t.station_id=r.station_id
              WHERE t.provider_code='inmet' AND t.station_type='automatic'
-               AND t.station_code=?1 AND r.product=?2 AND r.variable_code=?3",
+               AND t.station_code=?1 AND r.product=?2 AND r.variable_code=?3
+               AND r.state='raw'",
             params![station_code, PRODUCT, variable_code],
             |row| row.get(0),
         )
@@ -608,11 +595,12 @@ pub fn latest_for_series_identity(
     Ok(connection
         .query_row(
             "SELECT s.last_successful_end FROM sync_state s
-             JOIN series r ON r.series_id=s.series_id
+             JOIN observed_series r ON r.series_id=s.series_id
              JOIN station t ON t.station_id=r.station_id
              WHERE t.provider_code=?1 AND t.station_type=?2 AND t.station_code=?3
                AND r.product=?4 AND r.variable_code=?5 AND r.interval=?6
-               AND r.statistic=?7 AND r.consistency=?8 AND r.time_basis=?9",
+               AND r.statistic=?7 AND r.consistency=?8 AND r.time_basis=?9
+               AND r.state='raw'",
             params![
                 provider_code,
                 station_type,
@@ -653,8 +641,9 @@ pub fn ensure_series_for(
     consistency: &str,
     time_basis: &str,
 ) -> Result<i64> {
-    connection.execute(
-        "INSERT OR IGNORE INTO series(station_id, product, variable_code, interval,
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute(
+        "INSERT OR IGNORE INTO observed_series(station_id, product, variable_code, interval,
          statistic, consistency, time_basis) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             station_id,
@@ -666,10 +655,11 @@ pub fn ensure_series_for(
             time_basis
         ],
     )?;
-    connection
+    let series_id = transaction
         .query_row(
-            "SELECT series_id FROM series WHERE station_id=?1 AND product=?2 AND variable_code=?3
-         AND interval=?4 AND statistic=?5 AND consistency=?6 AND time_basis=?7",
+            "SELECT series_id FROM observed_series WHERE station_id=?1 AND product=?2
+         AND variable_code=?3 AND interval=?4 AND statistic=?5 AND consistency=?6
+         AND time_basis=?7 AND state='raw'",
             params![
                 station_id,
                 product,
@@ -681,7 +671,14 @@ pub fn ensure_series_for(
             ],
             |row| row.get(0),
         )
-        .context("reading series ID")
+        .context("reading series ID")?;
+    transaction.execute(
+        "INSERT OR IGNORE INTO station_observed_variable(station_id, variable_code)
+         SELECT station_id, variable_code FROM observed_series WHERE series_id=?1",
+        [series_id],
+    )?;
+    transaction.commit()?;
+    Ok(series_id)
 }
 
 pub fn create_manifest(
@@ -1050,7 +1047,7 @@ pub fn completed_manifest_count(connection: &Connection, request_id: &str) -> Re
 
 pub fn status(connection: &Connection) -> Result<()> {
     let counts: (i64, i64, i64, i64) = connection.query_row(
-        "SELECT (SELECT count(*) FROM station), (SELECT count(*) FROM series),
+        "SELECT (SELECT count(*) FROM station), (SELECT count(*) FROM observed_series),
          (SELECT count(*) FROM observed_value), (SELECT count(*) FROM request)",
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -1119,78 +1116,62 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v1_observations_and_allows_multiple_source_records_per_timestamp() {
+    fn initializes_current_schema_repeatedly_and_stores_request_window() {
         let path = temporary_database();
-        {
-            let legacy = Connection::open(&path).unwrap();
-            legacy
-                .execute_batch(
-                    "CREATE TABLE series(series_id INTEGER PRIMARY KEY);
-                     CREATE TABLE request(request_id TEXT PRIMARY KEY);
-                     CREATE TABLE observed_value (
-                         series_id INTEGER NOT NULL REFERENCES series(series_id),
-                         observed_at TEXT NOT NULL,
-                         source_time TEXT NOT NULL,
-                         time_basis TEXT NOT NULL,
-                         value REAL,
-                         source_value TEXT NOT NULL,
-                         source_unit TEXT NOT NULL,
-                         quality_flags TEXT NOT NULL DEFAULT '[]',
-                         import_request_id TEXT NOT NULL REFERENCES request(request_id),
-                         imported_at TEXT NOT NULL,
-                         PRIMARY KEY(series_id, observed_at)
-                     ) WITHOUT ROWID;
-                     CREATE INDEX observed_value_time_idx ON observed_value(observed_at);
-                     INSERT INTO series VALUES (7);
-                     INSERT INTO request VALUES ('legacy');
-                     INSERT INTO observed_value VALUES
-                         (7, '2025-01-01T12:00:00', 'original source time', 'source_wall_time',
-                          2.5, '2,5', 'm', '{\"source_status\":\"1\"}', 'legacy', 'imported');
-                     PRAGMA user_version = 1;",
-                )
-                .unwrap();
-        }
-
-        let migrated = open(&path).unwrap();
-        let legacy: (String, Option<f64>, String) = migrated
+        let connection = open(&path).unwrap();
+        let reopened = open(&path).unwrap();
+        let tables: i64 = reopened
             .query_row(
-                "SELECT source_record_key, value, quality_flags FROM observed_value
-                 WHERE series_id=7",
+                "SELECT count(*) FROM sqlite_master WHERE type='table'
+                 AND name IN ('provider', 'station', 'variable', 'station_observed_variable',
+                     'observed_series', 'request', 'http_attempt', 'manifest',
+                     'publication_coverage', 'observed_value', 'sync_state')",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(
-            legacy,
-            (
-                String::new(),
-                Some(2.5),
-                "{\"source_status\":\"1\"}".to_owned()
+        assert_eq!(tables, 11);
+        let id = request(&reopened, "2025-01-01");
+        let days: Option<i64> = reopened
+            .query_row(
+                "SELECT request_window_days FROM request WHERE request_id=?1",
+                [&id],
+                |row| row.get(0),
             )
-        );
-        migrated
+            .unwrap();
+        assert_eq!(days, None);
+        reopened
             .execute(
-                "INSERT INTO observed_value(series_id, observed_at, source_record_key,
-                 source_time, time_basis, value, source_value, source_unit, quality_flags,
-                 import_request_id, imported_at)
-                 VALUES (7, '2025-01-01T12:00:00', 'sample=2', 'measurement time',
-                 'source_wall_time', 0.0, '0,0', 'm', '{}', 'legacy', 'imported')",
-                [],
+                "UPDATE request SET request_window_days=90 WHERE request_id=?1",
+                [&id],
             )
             .unwrap();
-        let (version, rows, foreign_key_errors): (i64, i64, i64) = migrated
+        let days: Option<i64> = reopened
             .query_row(
-                "SELECT (SELECT user_version FROM pragma_user_version),
-                        (SELECT count(*) FROM observed_value),
-                        (SELECT count(*) FROM pragma_foreign_key_check)",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                "SELECT request_window_days FROM request WHERE request_id=?1",
+                [&id],
+                |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 2);
-        assert_eq!(rows, 2);
-        assert_eq!(foreign_key_errors, 0);
-        drop(migrated);
+        assert_eq!(days, Some(90));
+        assert!(
+            reopened
+                .execute(
+                    "UPDATE request SET request_window_days=2 WHERE request_id=?1",
+                    [&id],
+                )
+                .is_err()
+        );
+        let provider_type: String = reopened
+            .query_row(
+                "SELECT provider_type FROM provider WHERE provider_code='inmet'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(provider_type, "observation");
+        drop(connection);
+        drop(reopened);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
         let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
@@ -1307,6 +1288,7 @@ mod tests {
         let station = Station {
             code: "A001".to_owned(),
             name: Some("BRASILIA".to_owned()),
+            municipality: None,
             region: None,
             uf: Some("DF".to_owned()),
             latitude: None,
@@ -1315,8 +1297,105 @@ mod tests {
             founded_on: None,
         };
         let station_id = store_station(&connection, &station).unwrap();
+        let missing_name = Station {
+            name: None,
+            ..station.clone()
+        };
+        assert_eq!(
+            store_station(&connection, &missing_name).unwrap(),
+            station_id
+        );
+        let station_name: String = connection
+            .query_row(
+                "SELECT station_name FROM station WHERE station_id=?1",
+                [station_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(station_name, "BRASILIA");
         let series_id = ensure_series(&connection, station_id, &variables[0]).unwrap();
+        assert_eq!(
+            ensure_series(&connection, station_id, &variables[0]).unwrap(),
+            series_id
+        );
+        let other_dimensions = [
+            ("another-product", "hourly", "total", "as_published", "UTC"),
+            (PRODUCT, "daily", "total", "as_published", "UTC"),
+            (PRODUCT, "hourly", "mean", "as_published", "UTC"),
+            (PRODUCT, "hourly", "total", "1", "UTC"),
+            (PRODUCT, "hourly", "total", "as_published", "local"),
+        ];
+        for (product, interval, statistic, consistency, time_basis) in other_dimensions {
+            let other_id = ensure_series_for(
+                &connection,
+                station_id,
+                product,
+                variables[0].code,
+                interval,
+                statistic,
+                consistency,
+                time_basis,
+            )
+            .unwrap();
+            assert_ne!(other_id, series_id);
+        }
+        connection
+            .execute(
+                "INSERT INTO observed_series(station_id, product, variable_code, interval,
+                 statistic, consistency, time_basis, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'curated')",
+                params![
+                    station_id,
+                    PRODUCT,
+                    variables[0].code,
+                    variables[0].interval,
+                    variables[0].statistic,
+                    "as_published",
+                    "UTC"
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            ensure_series(&connection, station_id, &variables[0]).unwrap(),
+            series_id
+        );
+        let state: String = connection
+            .query_row(
+                "SELECT state FROM observed_series WHERE series_id=?1",
+                [series_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "raw");
         ensure_series(&connection, station_id, &variables[1]).unwrap();
+        let memberships: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM station_observed_variable WHERE station_id=?1",
+                [station_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(memberships, 2);
+        let unnamed = Station {
+            code: "A002".to_owned(),
+            name: None,
+            municipality: None,
+            region: None,
+            uf: None,
+            latitude: None,
+            longitude: None,
+            elevation_m: None,
+            founded_on: None,
+        };
+        let unnamed_id = store_station(&connection, &unnamed).unwrap();
+        let fallback_name: String = connection
+            .query_row(
+                "SELECT station_name FROM station WHERE station_id=?1",
+                [unnamed_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(fallback_name, "A002");
         let first_request = request(&connection, "2025-01-01");
         let first_manifest = create_manifest(
             &connection,
@@ -1389,19 +1468,34 @@ mod tests {
         clear_staging(&connection).unwrap();
         stage_batch(
             &mut connection,
-            &[StagedObservation {
-                series_id,
-                observed_at: "2025-01-01T00:00:00Z".to_owned(),
-                source_record_key: String::new(),
-                source_time: "2025-01-01 0000 UTC".to_owned(),
-                time_basis: "UTC".to_owned(),
-                value: Some(0.4),
-                source_value: "0,4".to_owned(),
-                source_unit: "mm".to_owned(),
-                quality_flags: "[]".to_owned(),
-                request_id: second_request.clone(),
-                imported_at: now_text(),
-            }],
+            &[
+                StagedObservation {
+                    series_id,
+                    observed_at: "2025-01-01T00:00:00Z".to_owned(),
+                    source_record_key: String::new(),
+                    source_time: "2025-01-01 0000 UTC".to_owned(),
+                    time_basis: "UTC".to_owned(),
+                    value: Some(0.4),
+                    source_value: "0,4".to_owned(),
+                    source_unit: "mm".to_owned(),
+                    quality_flags: "[]".to_owned(),
+                    request_id: second_request.clone(),
+                    imported_at: now_text(),
+                },
+                StagedObservation {
+                    series_id,
+                    observed_at: "2025-01-01T00:00:00Z".to_owned(),
+                    source_record_key: "sample=2".to_owned(),
+                    source_time: "2025-01-01 0000 UTC duplicate".to_owned(),
+                    time_basis: "UTC".to_owned(),
+                    value: Some(0.5),
+                    source_value: "0,5".to_owned(),
+                    source_unit: "mm".to_owned(),
+                    quality_flags: "[]".to_owned(),
+                    request_id: second_request.clone(),
+                    imported_at: now_text(),
+                },
+            ],
         )
         .unwrap();
         let revised = apply_staged_import(
@@ -1415,18 +1509,18 @@ mod tests {
             Some("2025-01-01T00:00:00Z"),
         )
         .unwrap();
-        assert_eq!((revised.inserted, revised.updated), (0, 1));
+        assert_eq!((revised.inserted, revised.updated), (1, 1));
         let (value, provenance, observations): (f64, String, i64) = connection
             .query_row(
                 "SELECT value, import_request_id, (SELECT count(*) FROM observed_value)
-             FROM observed_value WHERE series_id=?1",
+             FROM observed_value WHERE series_id=?1 AND source_record_key=''",
                 [series_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
         assert_eq!(value, 0.4);
         assert_eq!(provenance, second_request);
-        assert_eq!(observations, 1);
+        assert_eq!(observations, 2);
 
         let failed_request = request(&connection, "2025-01-01");
         let failed_manifest = create_manifest(
@@ -1478,7 +1572,13 @@ mod tests {
         let count: i64 = connection
             .query_row("SELECT count(*) FROM observed_value", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
+        let foreign_key_errors: i64 = connection
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(foreign_key_errors, 0);
         assert_eq!(
             latest_for_series(&connection, "A001", "v1")
                 .unwrap()

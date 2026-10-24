@@ -824,6 +824,7 @@ fn read_station_metadata<R: Read>(reader: R, archive_bytes: &mut u64) -> Result<
     let mut station = Station {
         code: String::new(),
         name: None,
+        municipality: None,
         region: None,
         uf: None,
         latitude: None,
@@ -1299,6 +1300,7 @@ fn parse_station_csv<R: Read>(
     let mut station = Station {
         code: String::new(),
         name: None,
+        municipality: None,
         region: None,
         uf: None,
         latitude: None,
@@ -2654,14 +2656,14 @@ mod tests {
             .unwrap();
         assert_eq!(staged, 34);
         let precipitation: f64 = connection.query_row(
-            "SELECT value FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+            "SELECT value FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
              WHERE r.variable_code='precipitation_total_hourly' AND s.observed_at='2025-01-01T00:00:00Z'",
             [],
             |row| row.get(0),
         ).unwrap();
         assert_eq!(precipitation, 0.0);
         let pressure_source_unit: String = connection.query_row(
-            "SELECT source_unit FROM temp.staged_observation s JOIN series r ON r.series_id=s.series_id
+            "SELECT source_unit FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
              WHERE r.variable_code='station_pressure_hourly' LIMIT 1",
             [],
             |row| row.get(0),
@@ -3291,6 +3293,7 @@ mod orchestration_tests {
                 &db::Station {
                     code: code.to_owned(),
                     name: None,
+                    municipality: None,
                     region: None,
                     uf: None,
                     latitude: None,

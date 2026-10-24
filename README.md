@@ -32,10 +32,14 @@ cargo run -- fetch --provider ana --station-type telemetry \
   --variables all --db observations.sqlite
 ```
 
-Telemetry resolves public station codes through the catalog, retains source
+Telemetry searches the catalog by each requested public station code; only
+`--stations all` loads the complete catalog. It retains source
 timestamps and quality-control fields, and filters padded requests to the exact
-UTC dates selected. Remote requests span at most 90 days; the assigned UTC
-windows span at most 88 days to allow one calendar day of padding at each end.
+UTC dates selected. `--request-window-days` defaults to `3650` (`10 * 365`)
+and limits the remote elapsed interval, including one day of padding at each
+end. Assigned UTC windows therefore span at most 3648 days by default, with
+the final window clipped to the requested range. The minimum setting is three
+days; the option applies only to ANA telemetry.
 Cadence and statistic remain `as_published` because the payload does not
 establish them. `--start latest` rereads the latest stored boundary date; older
 revisions require an explicit historical refresh. Nationwide telemetry coverage
@@ -47,6 +51,11 @@ See [INMET automatic archive behavior](docs/inmet-automatic.md) for its command,
 variables, coverage semantics, and recovery limits. The reference database at
 `scratch/history.sqlite` is not an application database and is never modified
 by the CLI.
+
+The prototype uses a fresh application schema aligned with the reference's
+core observation tables, with source detail and request provenance retained.
+Use a fresh database after schema changes; no migration or compatibility layer
+is provided. See [SQLite schema](docs/database.md).
 
 Build and check the application with `cargo build`, `cargo test`, and
 `cargo clippy --all-targets -- -D warnings`.

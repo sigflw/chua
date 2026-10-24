@@ -16,6 +16,10 @@ keeps its source-specific parsing and coverage rules. `src/db.rs` owns shared
 request, manifest, coverage, and observation persistence. There is no provider
 trait or generic retrieval framework.
 
+The [SQLite schema](database.md) follows the reference's core observation
+entities while retaining source dimensions and request provenance. Schema
+changes use fresh prototype databases, without migrations or compatibility code.
+
 ANA telemetry uses the public station catalog and generation route, which
 returns measurement JSON inline. The importer stores the source offset and
 quality-control fields, filters UTC date ranges, and commits each station/window
