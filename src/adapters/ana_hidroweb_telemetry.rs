@@ -548,6 +548,13 @@ fn resolve_starts(
     let mut starts = BTreeMap::new();
     for index in selected_variables {
         let variable = VARIABLES[*index];
+        db::ensure_station_variable(
+            connection,
+            station_number,
+            variable.code,
+            variable.interval,
+            variable.statistic,
+        )?;
         let start = match start_spec {
             StartSpec::Date(date) => date,
             StartSpec::Latest => {
@@ -562,13 +569,6 @@ fn resolve_starts(
             }
         };
         let start = start.min(end_exclusive);
-        db::ensure_station_variable(
-            connection,
-            station_number,
-            variable.code,
-            variable.interval,
-            variable.statistic,
-        )?;
         starts.insert(*index, start);
     }
     Ok(starts)

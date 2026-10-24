@@ -26,13 +26,12 @@ responses, and missing source members do not. `--refresh` retrieves the
 requested interval again without deleting values omitted from the refreshed
 response. Provider imports never overwrite `local_curated` values.
 
-ANA conventional retrieval currently imports daily `rain_daily`, `level_daily`,
-and `flow_daily` fields from rainfall, level, and discharge files. Other
-recognized conventional products are skipped with a warning. ANA telemetry
-imports `rain`, `level`, and `flow` with cadence and statistic set to
-`as_published`. INMET automatic archives expose 17 measurement-specific hourly
-or previous-hour variables. See [ANA limits](ana-status.md) and [INMET
-behavior](inmet-automatic.md).
+ANA conventional retrieval imports `rain`, `level`, and `flow` with daily
+intervals. ANA telemetry uses the same codes with cadence and statistic set to
+`as_published`. INMET automatic archives expose 17 measurement codes; hourly or
+previous-hour intervals and statistics are stored on each station-variable
+registration, not in the codes. Maximum and minimum measurements keep separate
+codes. See [ANA limits](ana-status.md) and [INMET behavior](inmet-automatic.md).
 
 The application has no schema migrations. Generated databases, downloads, and
 diagnostics belong under ignored `runs/`; the reference at

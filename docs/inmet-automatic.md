@@ -7,7 +7,7 @@ onward and parses automatic-station CSV files. It uses public HTTP only.
 cargo run -- fetch --provider inmet --station-type automatic \
   --stations A001 --mode historical \
   --start 2025-01-01 --end 2025-01-02 \
-  --variables rain_hourly --db observations.sqlite
+  --variables rain --db observations.sqlite
 
 cargo run -- status --db observations.sqlite
 ```
@@ -16,25 +16,29 @@ Use comma-separated station codes or `all`; text station codes preserve leading
 zeroes. `--variables all` selects the 17 mapped variables below. Unmapped
 nonempty source columns and unknown variables fail explicitly.
 
+Variable codes identify measurements, independent of cadence. The interval and
+statistic are recorded for each station-variable pair; `rain` is hourly total
+precipitation here, while ANA may register `rain` as daily or as published.
+
 | Variable | Unit | Measurement |
 | --- | --- | --- |
-| `rain_hourly` | mm | Hourly precipitation total |
-| `station_pressure_hourly` | hPa | Station pressure reading |
-| `station_pressure_max_previous_hour` | hPa | Previous-hour maximum pressure |
-| `station_pressure_min_previous_hour` | hPa | Previous-hour minimum pressure |
-| `global_radiation_hourly` | kJ/m2 | Hourly global radiation total |
-| `air_temperature_hourly` | °C | Dry-bulb temperature reading |
-| `dew_point_temperature_hourly` | °C | Dew-point temperature reading |
-| `air_temperature_max_previous_hour` | °C | Previous-hour maximum air temperature |
-| `air_temperature_min_previous_hour` | °C | Previous-hour minimum air temperature |
-| `dew_point_max_previous_hour` | °C | Previous-hour maximum dew point |
-| `dew_point_min_previous_hour` | °C | Previous-hour minimum dew point |
-| `relative_humidity_max_previous_hour` | % | Previous-hour maximum relative humidity |
-| `relative_humidity_min_previous_hour` | % | Previous-hour minimum relative humidity |
-| `relative_humidity_hourly` | % | Relative-humidity reading |
-| `wind_direction_hourly` | degree | Wind-direction reading |
-| `wind_gust_max_hourly` | m/s | Maximum wind gust in the hour |
-| `wind_speed_hourly` | m/s | Wind-speed reading |
+| `rain` | mm | Precipitation |
+| `station_pressure` | hPa | Station pressure |
+| `station_pressure_max` | hPa | Maximum station pressure |
+| `station_pressure_min` | hPa | Minimum station pressure |
+| `global_radiation` | kJ/m2 | Global solar radiation |
+| `air_temperature` | °C | Dry-bulb air temperature |
+| `dew_point_temperature` | °C | Dew-point temperature |
+| `air_temperature_max` | °C | Maximum air temperature |
+| `air_temperature_min` | °C | Minimum air temperature |
+| `dew_point_max` | °C | Maximum dew-point temperature |
+| `dew_point_min` | °C | Minimum dew-point temperature |
+| `relative_humidity_max` | % | Maximum relative humidity |
+| `relative_humidity_min` | % | Minimum relative humidity |
+| `relative_humidity` | % | Relative humidity |
+| `wind_direction` | degree | Wind direction |
+| `wind_gust_max` | m/s | Maximum wind gust |
+| `wind_speed` | m/s | Wind speed |
 
 Both `historical` and `incremental` modes use the annual source. Start accepts
 `YYYY-MM-DD` or `latest`; end accepts `YYYY-MM-DD` or `now`. End dates are
@@ -54,13 +58,15 @@ CSV, malformed archive, or failed transfer cannot. Source-data lag warnings
 report when returned timestamps end before the inclusive requested end; they do
 not change the coverage boundary.
 
-CSV source timestamps identify UTC hours. They are converted to the fixed
-database offset and stored with nanosecond precision. Zero remains zero; blank
-and `-9999` values become `NULL`. INMET values use `provider_raw`; source flags
-do not imply provider curation. Refreshes update returned provider values but
-do not delete omitted rows or change local curation. The parser supports the
-verified legacy `YYYY-MM-DD` / `HH:MM` and modern `YYYY/MM/DD` / `HHMM UTC`
-forms. Station-variable registration rejects a changed interval or statistic.
+The registered intervals distinguish hourly observations from preceding-hour
+maximum and minimum values. CSV source timestamps identify UTC hours. They are
+converted to the fixed database offset and stored with nanosecond precision.
+Zero remains zero; blank and `-9999` values become `NULL`. INMET values use
+`provider_raw`; source flags do not imply provider curation. Refreshes update
+returned provider values but do not delete omitted rows or change local
+curation. The parser supports the verified legacy `YYYY-MM-DD` / `HH:MM` and
+modern `YYYY/MM/DD` / `HHMM UTC` forms. Station-variable registration rejects
+a changed interval or statistic.
 
 Transfers are serial, with at least one second between request starts, a
 20-second connection timeout, a 10-minute request timeout, and up to three

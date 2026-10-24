@@ -193,6 +193,25 @@ fn initialize_schema(connection: &Connection, requested_timezone: Option<&str>) 
             );
         }
     }
+    if existing.iter().any(|name| name == "variables") {
+        let obsolete_variables: i64 = connection.query_row(
+            "SELECT count(*) FROM variables WHERE variable IN (
+                'rain_daily','level_daily','flow_daily','rain_hourly',
+                'station_pressure_hourly','station_pressure_max_previous_hour','station_pressure_min_previous_hour',
+                'global_radiation_hourly','air_temperature_hourly','dew_point_temperature_hourly',
+                'air_temperature_max_previous_hour','air_temperature_min_previous_hour',
+                'dew_point_max_previous_hour','dew_point_min_previous_hour',
+                'relative_humidity_max_previous_hour','relative_humidity_min_previous_hour',
+                'relative_humidity_hourly','wind_direction_hourly','wind_gust_max_hourly','wind_speed_hourly'
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            obsolete_variables == 0,
+            "database contains retired variable codes; use a fresh database and re-import (automatic migration is not supported)"
+        );
+    }
     connection.execute_batch(
         "BEGIN IMMEDIATE;
          CREATE TABLE IF NOT EXISTS stations (
@@ -378,10 +397,9 @@ pub fn now_text() -> String {
 
 fn readable_name(code: &str) -> String {
     match code {
-        "rain" | "rain_daily" => "Precipitation".to_owned(),
-        "rain_hourly" => "Hourly precipitation".to_owned(),
-        "level" | "level_daily" => "Water level".to_owned(),
-        "flow" | "flow_daily" => "Discharge".to_owned(),
+        "rain" => "Precipitation".to_owned(),
+        "level" => "Water level".to_owned(),
+        "flow" => "Discharge".to_owned(),
         _ => code
             .split('_')
             .map(|part| {
@@ -789,8 +807,8 @@ mod tests {
             founded_on: None,
         };
         let n = store_station_for(c, "ana", "conventional", "", &s).unwrap();
-        seed_variable(c, "rain_daily", "mm", "Daily precipitation").unwrap();
-        ensure_station_variable(c, &n, "rain_daily", "daily", "total").unwrap();
+        seed_variable(c, "rain", "mm", "Precipitation").unwrap();
+        ensure_station_variable(c, &n, "rain", "daily", "total").unwrap();
         assert_eq!(n, "ana:001");
         n
     }
@@ -798,7 +816,7 @@ mod tests {
     fn coverage(station: &str, start: &str, end: &str) -> CheckedCoverage {
         CheckedCoverage {
             station_number: station.into(),
-            variable: "rain_daily".into(),
+            variable: "rain".into(),
             start: start.into(),
             end: end.into(),
         }
@@ -827,6 +845,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_database_with_retired_cadence_suffixed_codes() {
+        let p = path();
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch("CREATE TABLE variables(variable TEXT PRIMARY KEY); INSERT INTO variables VALUES('rain_hourly');")
+            .unwrap();
+        drop(c);
+        assert!(
+            open(&p)
+                .unwrap_err()
+                .to_string()
+                .contains("fresh database and re-import")
+        );
+    }
+
+    #[test]
     fn view_prefers_curated_presence_even_when_null() {
         let c = open(&path()).unwrap();
         let s = pair(&c);
@@ -836,7 +869,7 @@ mod tests {
             ("local_curated", Some(123.)),
         ] {
             c.execute(
-                "INSERT INTO observed_value_versions VALUES(?1,'rain_daily','2020-01-01',?2,?3)",
+                "INSERT INTO observed_value_versions VALUES(?1,'rain','2020-01-01',?2,?3)",
                 params![s, version, value],
             )
             .unwrap();
@@ -868,7 +901,7 @@ mod tests {
         let s = pair(&c);
         let raw = StagedObservation {
             station_number: s.clone(),
-            variable: "rain_daily".into(),
+            variable: "rain".into(),
             observed_at: "2020-01-01".into(),
             version: "provider_raw".into(),
             value: Some(1.),
@@ -886,7 +919,11 @@ mod tests {
                 .inserted,
             1
         );
-        c.execute("INSERT INTO observed_value_versions VALUES(?1,'rain_daily','2020-01-01','local_curated',9)",[&s]).unwrap();
+        c.execute(
+            "INSERT INTO observed_value_versions VALUES(?1,'rain','2020-01-01','local_curated',9)",
+            [&s],
+        )
+        .unwrap();
         clear_staging(&c).unwrap();
         stage_batch(
             &mut c,
@@ -920,7 +957,7 @@ mod tests {
             uncovered_periods(
                 &c,
                 &s,
-                "rain_daily",
+                "rain",
                 "2020-01-01T00:00:00.000000000-03:00",
                 end,
                 false
@@ -932,7 +969,7 @@ mod tests {
             uncovered_periods(
                 &c,
                 &s,
-                "rain_daily",
+                "rain",
                 "2020-01-01T00:00:00.000000000-03:00",
                 end,
                 true
@@ -952,7 +989,7 @@ mod tests {
             &mut c,
             &[StagedObservation {
                 station_number: s.clone(),
-                variable: "rain_daily".into(),
+                variable: "rain".into(),
                 observed_at: "2020-01-01".into(),
                 version: "provider_raw".into(),
                 value: Some(1.),
@@ -989,9 +1026,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            latest_coverage_end(&c, &s, "rain_daily")
-                .unwrap()
-                .as_deref(),
+            latest_coverage_end(&c, &s, "rain").unwrap().as_deref(),
             Some("2020-01-02T00:00:00.000000000-03:00")
         );
     }
@@ -1001,11 +1036,11 @@ mod tests {
         let p = path();
         let c = open_with_timezone(&p, Some("+02:00")).unwrap();
         let s = pair(&c);
-        assert!(ensure_station_variable(&c, &s, "rain_daily", "hourly", "instant").is_err());
+        assert!(ensure_station_variable(&c, &s, "rain", "hourly", "instant").is_err());
         ensure_station_variable_with_definition(
             &c,
             &s,
-            "rain_daily",
+            "rain",
             "daily",
             "total",
             "measurement-type=automatic",
@@ -1015,7 +1050,7 @@ mod tests {
             ensure_station_variable_with_definition(
                 &c,
                 &s,
-                "rain_daily",
+                "rain",
                 "daily",
                 "total",
                 "measurement-type=manual",
@@ -1036,10 +1071,82 @@ mod tests {
     }
 
     #[test]
+    fn canonical_catalog_is_shared_but_intervals_and_coverage_are_station_specific() {
+        let c = open(&path()).unwrap();
+        seed_variable(&c, "rain", "mm", "Precipitation").unwrap();
+        seed_variable(&c, "level", "cm", "Water level").unwrap();
+        seed_variable(&c, "flow", "m3/s", "Discharge").unwrap();
+        seed_variables(&c, &crate::adapters::inmet_automatic_archives::VARIABLES).unwrap();
+
+        let station = |code: &str| Station {
+            code: code.to_owned(),
+            name: None,
+            municipality: None,
+            region: None,
+            uf: None,
+            latitude: None,
+            longitude: None,
+            elevation_m: None,
+            founded_on: None,
+        };
+        let ana = store_station_for(&c, "ana", "conventional", "", &station("001")).unwrap();
+        let inmet = store_station(&c, &station("A001")).unwrap();
+        ensure_station_variable(&c, &ana, "rain", "daily", "total").unwrap();
+        ensure_station_variable(&c, &inmet, "rain", "hourly", "total").unwrap();
+
+        let start = "2020-01-01T00:00:00.000000000-03:00";
+        let end = "2020-01-02T00:00:00.000000000-03:00";
+        c.execute(
+            "INSERT INTO retrieval_coverage(station_number,variable,start,end,retrieved_at) VALUES(?1,'rain',?2,?3,?4)",
+            rusqlite::params![inmet, start, end, now_text()],
+        )
+        .unwrap();
+
+        assert!(ensure_station_variable(&c, &inmet, "rain", "daily", "total").is_err());
+        let intervals: Vec<(String, String)> = c
+            .prepare("SELECT station_number,interval FROM station_variables WHERE variable='rain' ORDER BY station_number")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            intervals,
+            vec![
+                ("ana:001".into(), "daily".into()),
+                ("inmet:A001".into(), "hourly".into())
+            ]
+        );
+        assert!(
+            uncovered_periods(&c, &inmet, "rain", start, end, false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            uncovered_periods(&c, &ana, "rain", start, end, false)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let catalog: (String, String, String) = c
+            .query_row(
+                "SELECT name,unit,description FROM variables WHERE variable='rain'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            catalog,
+            ("Precipitation".into(), "mm".into(), "Precipitation".into())
+        );
+    }
+
+    #[test]
     fn unresolved_no_data_definition_is_resolved_when_measurements_arrive() {
         let p = path();
         let c = open(&p).unwrap();
-        seed_variable(&c, "level_daily", "cm", "Daily water level").unwrap();
+        seed_variable(&c, "level", "cm", "Water level").unwrap();
         let station = store_station_for(
             &c,
             "ana",
@@ -1058,19 +1165,12 @@ mod tests {
             },
         )
         .unwrap();
+        ensure_station_variable_with_definition(&c, &station, "level", "daily", "as_published", "")
+            .unwrap();
         ensure_station_variable_with_definition(
             &c,
             &station,
-            "level_daily",
-            "daily",
-            "as_published",
-            "",
-        )
-        .unwrap();
-        ensure_station_variable_with_definition(
-            &c,
-            &station,
-            "level_daily",
+            "level",
             "daily",
             "daily_mean",
             "source_code=ana_stage_type1_md1_hnone_daily",
@@ -1078,7 +1178,7 @@ mod tests {
         .unwrap();
         let meaning: (String, String) = c
             .query_row(
-                "SELECT statistic,measurement_definition FROM station_variables WHERE station_number=?1 AND variable='level_daily'",
+                "SELECT statistic,measurement_definition FROM station_variables WHERE station_number=?1 AND variable='level'",
                 [&station],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

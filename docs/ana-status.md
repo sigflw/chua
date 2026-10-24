@@ -15,8 +15,9 @@ cargo run -- fetch --provider ana --station-type conventional \
   --db observations.sqlite
 ```
 
-The supported variables are `rain_daily`, `level_daily`, and `flow_daily`.
-`--variables all` selects those three. Daily values are read from
+The supported variables are `rain`, `level`, and `flow`.
+`--variables all` selects those three. Their station-variable registrations
+use a daily interval. Values are read from
 `Chuvas.csv`, `Cotas.csv`, and `Vazoes.csv`. The importer recognizes
 `Clima.csv`, `ResumoDescarga.csv`, `Sedimentos.csv`, `QualAgua.csv`,
 `CurvaDescarga.csv`, and `PerfilTransversal.csv`, skips them with a warning,

@@ -23,123 +23,123 @@ use crate::db::{self, CheckedCoverage, ImportCounts, StagedObservation, Station,
 
 pub const VARIABLES: [Variable; 17] = [
     Variable {
-        code: "rain_hourly",
+        code: "rain",
         unit: "mm",
         interval: "hourly",
         statistic: "total",
-        description: "Hourly total precipitation",
+        description: "Precipitation",
     },
     Variable {
-        code: "station_pressure_hourly",
+        code: "station_pressure",
         unit: "hPa",
         interval: "hourly",
         statistic: "hourly_reading",
-        description: "Hourly station pressure",
+        description: "Station pressure",
     },
     Variable {
-        code: "station_pressure_max_previous_hour",
+        code: "station_pressure_max",
         unit: "hPa",
         interval: "previous_hour",
         statistic: "maximum",
-        description: "Maximum station pressure in the previous hour",
+        description: "Maximum station pressure",
     },
     Variable {
-        code: "station_pressure_min_previous_hour",
+        code: "station_pressure_min",
         unit: "hPa",
         interval: "previous_hour",
         statistic: "minimum",
-        description: "Minimum station pressure in the previous hour",
+        description: "Minimum station pressure",
     },
     Variable {
-        code: "global_radiation_hourly",
+        code: "global_radiation",
         unit: "kJ/m2",
         interval: "hourly",
         statistic: "total",
-        description: "Hourly global solar radiation",
+        description: "Global solar radiation",
     },
     Variable {
-        code: "air_temperature_hourly",
+        code: "air_temperature",
         unit: "°C",
         interval: "hourly",
         statistic: "hourly_reading",
-        description: "Hourly dry-bulb air temperature",
+        description: "Dry-bulb air temperature",
     },
     Variable {
-        code: "dew_point_temperature_hourly",
+        code: "dew_point_temperature",
         unit: "°C",
         interval: "hourly",
         statistic: "hourly_reading",
-        description: "Hourly dew-point temperature",
+        description: "Dew-point temperature",
     },
     Variable {
-        code: "air_temperature_max_previous_hour",
+        code: "air_temperature_max",
         unit: "°C",
         interval: "previous_hour",
         statistic: "maximum",
-        description: "Maximum air temperature in the previous hour",
+        description: "Maximum air temperature",
     },
     Variable {
-        code: "air_temperature_min_previous_hour",
+        code: "air_temperature_min",
         unit: "°C",
         interval: "previous_hour",
         statistic: "minimum",
-        description: "Minimum air temperature in the previous hour",
+        description: "Minimum air temperature",
     },
     Variable {
-        code: "dew_point_max_previous_hour",
+        code: "dew_point_max",
         unit: "°C",
         interval: "previous_hour",
         statistic: "maximum",
-        description: "Maximum dew-point temperature in the previous hour",
+        description: "Maximum dew-point temperature",
     },
     Variable {
-        code: "dew_point_min_previous_hour",
+        code: "dew_point_min",
         unit: "°C",
         interval: "previous_hour",
         statistic: "minimum",
-        description: "Minimum dew-point temperature in the previous hour",
+        description: "Minimum dew-point temperature",
     },
     Variable {
-        code: "relative_humidity_max_previous_hour",
+        code: "relative_humidity_max",
         unit: "%",
         interval: "previous_hour",
         statistic: "maximum",
-        description: "Maximum relative humidity in the previous hour",
+        description: "Maximum relative humidity",
     },
     Variable {
-        code: "relative_humidity_min_previous_hour",
+        code: "relative_humidity_min",
         unit: "%",
         interval: "previous_hour",
         statistic: "minimum",
-        description: "Minimum relative humidity in the previous hour",
+        description: "Minimum relative humidity",
     },
     Variable {
-        code: "relative_humidity_hourly",
+        code: "relative_humidity",
         unit: "%",
         interval: "hourly",
         statistic: "hourly_reading",
-        description: "Hourly relative humidity",
+        description: "Relative humidity",
     },
     Variable {
-        code: "wind_direction_hourly",
+        code: "wind_direction",
         unit: "degree",
         interval: "hourly",
         statistic: "hourly_reading",
-        description: "Hourly wind direction",
+        description: "Wind direction",
     },
     Variable {
-        code: "wind_gust_max_hourly",
+        code: "wind_gust_max",
         unit: "m/s",
         interval: "hourly",
         statistic: "maximum",
-        description: "Maximum wind gust in the hour",
+        description: "Maximum wind gust",
     },
     Variable {
-        code: "wind_speed_hourly",
+        code: "wind_speed",
         unit: "m/s",
         interval: "hourly",
         statistic: "hourly_reading",
-        description: "Hourly wind speed",
+        description: "Wind speed",
     },
 ];
 
@@ -1472,14 +1472,14 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.checked_coverage.len(), 1);
         assert_eq!(parsed.checked_coverage[0].station_number, "inmet:A001");
-        assert_eq!(parsed.checked_coverage[0].variable, "rain_hourly");
+        assert_eq!(parsed.checked_coverage[0].variable, "rain");
         let observations:Vec<(String,String,String,Option<f64>)>=connection.prepare("SELECT station_number,variable,observed_at,value FROM temp.staged_observation ORDER BY observed_at").unwrap().query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(observations.len(), 2);
         assert_eq!(
             observations[0],
             (
                 "inmet:A001".into(),
-                "rain_hourly".into(),
+                "rain".into(),
                 "2024-12-31T21:00:00.000000000-03:00".into(),
                 Some(0.0)
             )
@@ -1902,6 +1902,27 @@ pub fn run_fetch(
             "INMET current archive and local database contain no automatic stations"
         );
         preloaded = Some(catalog);
+    }
+
+    for station_code in &station_codes {
+        for index in &selected_variables {
+            let variable = &VARIABLES[*index];
+            let station_number = format!("inmet:{station_code}");
+            let registered: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM station_variables WHERE station_number=?1 AND variable=?2)",
+                rusqlite::params![station_number, variable.code],
+                |row| row.get(0),
+            )?;
+            if registered {
+                db::ensure_station_variable(
+                    connection,
+                    &station_number,
+                    variable.code,
+                    variable.interval,
+                    variable.statistic,
+                )?;
+            }
+        }
     }
 
     let end_exclusive = end.succ_opt().context("end date cannot be advanced")?;
@@ -2485,7 +2506,7 @@ mod orchestration_tests {
             request_end,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("A002/rain_hourly"));
+        assert!(error.to_string().contains("A002/rain"));
         drop(connection);
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(path.with_extension("sqlite-wal")).ok();
@@ -2535,8 +2556,9 @@ mod orchestration_tests {
             HashSet::from(["A001".to_owned(), "0007".to_owned()])
         );
         assert!(parse_stations("all,A001").is_err());
-        assert_eq!(parse_variables("rain_hourly").unwrap(), vec![0]);
-        assert!(parse_variables("precipitation_total_hourly").is_err());
+        assert_eq!(parse_variables("rain").unwrap(), vec![0]);
+        assert!(parse_variables("rain_hourly").is_err());
+        assert!(parse_variables("precipitation_total").is_err());
     }
 }
 

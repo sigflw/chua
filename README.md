@@ -21,7 +21,7 @@ cargo run -- fetch --provider ana --station-type telemetry \
 
 cargo run -- fetch --provider inmet --station-type automatic \
   --stations A001 --mode historical \
-  --start 2025-01-01 --end 2025-01-02 --variables rain_hourly \
+  --start 2025-01-01 --end 2025-01-02 --variables rain \
   --db observations.sqlite
 
 cargo run -- status --db observations.sqlite
@@ -32,9 +32,10 @@ Dates are inclusive; `--end now` resolves once to the current date in the
 database timezone. `--start latest` resumes from the end of successful
 station-variable coverage and does not reread covered dates. Use `--refresh` to
 retrieve the requested period again. Unsupported variables fail explicitly.
-The canonical ANA variables are `rain_daily`, `level_daily`, `flow_daily` for
-conventional stations and `rain`, `level`, `flow` for telemetry. INMET automatic
-variables are measurement-specific; precipitation is `rain_hourly`.
+ANA conventional and telemetry share `rain`, `level`, and `flow`; INMET
+precipitation also uses `rain`. Cadence and statistic belong to each
+station-variable registration. Other INMET codes identify measurements, with
+maximum and minimum measurements kept distinct.
 
 New databases use the fixed `-03:00` offset. Choose another fixed offset with
 `--timezone +02:00` when creating a database. A later explicit mismatch is
@@ -49,8 +50,9 @@ pairs, preferred observations, stored versions, checked coverage, and timezone.
 
 Downloads and generated diagnostic files belong under the ignored `runs/`
 directory. The reference database at `scratch/history.sqlite` is read-only for
-this application. The application schema has no migrations; use a fresh
-database after schema changes. See [SQLite schema](docs/database.md),
+this application. The application has no migrations or legacy variable aliases;
+use a fresh database and re-import after variable-code changes. See
+[SQLite schema](docs/database.md),
 [architecture](docs/architecture.md), and [INMET archive behavior](docs/inmet-automatic.md).
 
 Planned provider routes are tracked under `.dev/`; they are not implemented

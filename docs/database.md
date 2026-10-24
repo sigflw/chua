@@ -18,10 +18,17 @@ never an application database.
 | `database_config` | Fixed database timezone offset. |
 
 Station keys include the provider, for example `ana:74100000` and `inmet:A001`.
-`station_variables` has one row per station and variable. Conventional ANA
-source definitions are recorded there so measurement type, method, daily mode,
-and source hour cannot silently change the meaning of `level_daily` or
-`flow_daily`. Incompatible definitions for a registered pair are rejected.
+`station_variables` has one row per station and variable, so the same code can
+have a daily interval at one station and an hourly interval at another.
+Conventional ANA source definitions are recorded there so measurement type,
+method, daily mode, and source hour cannot silently change the meaning of
+`level` or `flow`. Incompatible definitions for a registered pair are rejected
+before coverage is reused.
+
+Codes identify measurements independently of provider and cadence. The ANA
+routes share `rain`, `level`, and `flow`; INMET precipitation also uses `rain`.
+This release does not migrate databases containing former cadence-suffixed
+codes; re-import into a fresh database.
 
 `observed_value_versions` has the primary key
 `(station_number, variable, observed_at, version)` and a foreign key to

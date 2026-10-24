@@ -284,13 +284,30 @@ fn station_has_gaps(
 ) -> Result<bool> {
     let station_number = format!("ana:{station_code}");
     let variables = variable_filter.cloned().unwrap_or_else(|| {
-        ["rain_daily", "level_daily", "flow_daily"]
+        ["rain", "level", "flow"]
             .into_iter()
             .map(str::to_owned)
             .collect()
     });
     let mut variables = variables.into_iter().collect::<Vec<_>>();
     variables.sort();
+    for variable in &variables {
+        let registered: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM station_variables WHERE station_number=?1 AND variable=?2)",
+            rusqlite::params![station_number, variable],
+            |row| row.get(0),
+        )?;
+        if registered {
+            db::ensure_station_variable_with_definition(
+                connection,
+                &station_number,
+                variable,
+                "daily",
+                "as_published",
+                "",
+            )?;
+        }
+    }
     let end_boundary = db::midnight_boundary(
         connection,
         end.succ_opt().context("end date cannot be advanced")?,
@@ -392,7 +409,7 @@ fn parse_start(value: &str) -> Result<StartSpec> {
 fn parse_variables(value: &str) -> Result<Option<HashSet<String>>> {
     if value.eq_ignore_ascii_case("all") {
         return Ok(Some(
-            ["rain_daily", "level_daily", "flow_daily"]
+            ["rain", "level", "flow"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
@@ -412,8 +429,8 @@ fn parse_variables(value: &str) -> Result<Option<HashSet<String>>> {
             "duplicate ANA variable {variable}"
         );
         ensure!(
-            ["rain_daily", "level_daily", "flow_daily"].contains(&variable),
-            "ANA conventional supports only rain_daily, level_daily, and flow_daily; {variable:?} is unsupported"
+            ["rain", "level", "flow"].contains(&variable),
+            "ANA conventional supports only rain, level, and flow; {variable:?} is unsupported"
         );
     }
     ensure!(
@@ -1017,9 +1034,9 @@ fn parse_csv_file(
 
 fn register_product_gaps(state: &mut ParseState<'_>, product: &str) -> Result<()> {
     let (variable, unit, description) = match product {
-        RAIN_PRODUCT => ("rain_daily", "mm", "Daily precipitation"),
-        STAGE_PRODUCT => ("level_daily", "cm", "Daily water level"),
-        DISCHARGE_PRODUCT => ("flow_daily", "m3/s", "Daily discharge"),
+        RAIN_PRODUCT => ("rain", "mm", "Precipitation"),
+        STAGE_PRODUCT => ("level", "cm", "Water level"),
+        DISCHARGE_PRODUCT => ("flow", "m3/s", "Discharge"),
         _ => return Ok(()),
     };
     if state
@@ -1028,6 +1045,15 @@ fn register_product_gaps(state: &mut ParseState<'_>, product: &str) -> Result<()
     {
         return Ok(());
     }
+    db::seed_variable(state.connection, variable, unit, description)?;
+    db::ensure_station_variable_with_definition(
+        state.connection,
+        &state.station_number,
+        variable,
+        "daily",
+        "as_published",
+        "",
+    )?;
     let end_exclusive = state
         .end
         .succ_opt()
@@ -1051,15 +1077,6 @@ fn register_product_gaps(state: &mut ParseState<'_>, product: &str) -> Result<()
     if start >= end {
         return Ok(());
     }
-    db::seed_variable(state.connection, variable, unit, description)?;
-    db::ensure_station_variable_with_definition(
-        state.connection,
-        &state.station_number,
-        variable,
-        "daily",
-        "as_published",
-        "",
-    )?;
     let gaps = db::uncovered_periods(
         state.connection,
         &state.station_number,
@@ -1492,16 +1509,16 @@ fn emit_value(
         info.code, info.time_basis, info.source_column
     );
     info.code = match info.product.as_str() {
-        RAIN_PRODUCT => "rain_daily".to_owned(),
-        STAGE_PRODUCT => "level_daily".to_owned(),
-        DISCHARGE_PRODUCT => "flow_daily".to_owned(),
+        RAIN_PRODUCT => "rain".to_owned(),
+        STAGE_PRODUCT => "level".to_owned(),
+        DISCHARGE_PRODUCT => "flow".to_owned(),
         _ => bail!("unsupported ANA daily product"),
     };
     info.interval = "daily".to_owned();
     info.description = match info.code.as_str() {
-        "rain_daily" => "Daily precipitation".to_owned(),
-        "level_daily" => "Daily water level".to_owned(),
-        "flow_daily" => "Daily discharge".to_owned(),
+        "rain" => "Precipitation".to_owned(),
+        "level" => "Water level".to_owned(),
+        "flow" => "Discharge".to_owned(),
         _ => unreachable!(),
     };
     if state
@@ -1510,6 +1527,15 @@ fn emit_value(
     {
         return Ok(());
     }
+    db::seed_variable(state.connection, &info.code, &info.unit, &info.description)?;
+    db::ensure_station_variable_with_definition(
+        state.connection,
+        &state.station_number,
+        &info.code,
+        &info.interval,
+        "as_published",
+        "",
+    )?;
     let requested_start = match state.start_spec {
         StartSpec::Date(date) => date,
         StartSpec::Latest => {
@@ -1568,7 +1594,6 @@ fn emit_value(
         info.code, consistency, info.interval, info.statistic, measurement_definition
     );
     if !state.series.contains_key(&cache_key) {
-        db::seed_variable(state.connection, &info.code, &info.unit, &info.description)?;
         db::ensure_station_variable_with_definition(
             state.connection,
             &state.station_number,
@@ -1834,7 +1859,7 @@ mod tests {
                 include_bytes!("../../tests/fixtures/ana-737039-clima.csv"),
             ),
         ]);
-        let filter = HashSet::from(["level_daily".to_owned()]);
+        let filter = HashSet::from(["level".to_owned()]);
         let size = fs::metadata(&archive).unwrap().len();
         let parsed = parse_archive(
             &mut connection,
@@ -1848,7 +1873,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(parsed.variables.contains("level_daily"));
+        assert!(parsed.variables.contains("level"));
         assert!(
             parsed
                 .warnings
@@ -1860,7 +1885,7 @@ mod tests {
             [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
         ).unwrap();
         assert_eq!(row.0, "ana:74100000");
-        assert_eq!(row.1, "level_daily");
+        assert_eq!(row.1, "level");
         assert_eq!(row.2, "2026-05-01T17:00:00.000000000-03:00");
         assert_eq!(row.3, "provider_raw");
 
@@ -1929,7 +1954,7 @@ mod tests {
         let db_path = path("sqlite");
         let mut connection = db::open(&db_path).unwrap();
         db::clear_staging(&connection).unwrap();
-        let filter = HashSet::from(["level_daily".to_owned()]);
+        let filter = HashSet::from(["level".to_owned()]);
         let parsed = parse_archive(
             &mut connection,
             &archive,
@@ -1942,11 +1967,11 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(parsed.variables.contains("level_daily"));
+        assert!(parsed.variables.contains("level"));
         assert!(
             connection
                 .query_row(
-                    "SELECT count(*) FROM temp.staged_observation WHERE variable='level_daily'",
+                    "SELECT count(*) FROM temp.staged_observation WHERE variable='level'",
                     [],
                     |row| row.get::<_, i64>(0)
                 )
@@ -1981,11 +2006,11 @@ mod tests {
             &station,
         )
         .unwrap();
-        db::seed_variable(&connection, "level_daily", "cm", "Daily water level").unwrap();
+        db::seed_variable(&connection, "level", "cm", "Water level").unwrap();
         db::ensure_station_variable_with_definition(
             &connection,
             &station_number,
-            "level_daily",
+            "level",
             "daily",
             "daily_mean",
             "",
@@ -2002,13 +2027,13 @@ mod tests {
             &ImportCounts::default(),
             &[CheckedCoverage {
                 station_number,
-                variable: "level_daily".to_owned(),
+                variable: "level".to_owned(),
                 start,
                 end,
             }],
         )
         .unwrap();
-        let filter = HashSet::from(["level_daily".to_owned()]);
+        let filter = HashSet::from(["level".to_owned()]);
         assert!(
             !station_has_gaps(
                 &connection,
@@ -2036,6 +2061,56 @@ mod tests {
     }
 
     #[test]
+    fn rejects_incompatible_interval_before_covered_scope_can_skip_retrieval() {
+        let db_path = path("sqlite");
+        let connection = db::open(&db_path).unwrap();
+        let station = db::store_station_for(
+            &connection,
+            PROVIDER,
+            STATION_TYPE,
+            "",
+            &Station {
+                code: "74100001".to_owned(),
+                name: None,
+                municipality: None,
+                region: None,
+                uf: None,
+                latitude: None,
+                longitude: None,
+                elevation_m: None,
+                founded_on: None,
+            },
+        )
+        .unwrap();
+        db::seed_variable(&connection, "rain", "mm", "Precipitation").unwrap();
+        db::ensure_station_variable(&connection, &station, "rain", "hourly", "total").unwrap();
+        connection
+            .execute(
+                "INSERT INTO retrieval_coverage(station_number,variable,start,end,retrieved_at) VALUES(?1,'rain','2026-05-01T00:00:00.000000000-03:00','2026-06-01T00:00:00.000000000-03:00',?2)",
+                rusqlite::params![station, db::now_text()],
+            )
+            .unwrap();
+        let selected = HashSet::from(["rain".to_owned()]);
+
+        let error = station_has_gaps(
+            &connection,
+            "74100001",
+            StartSpec::Date(NaiveDate::from_ymd_opt(2026, 5, 1).unwrap()),
+            NaiveDate::from_ymd_opt(2026, 5, 31).unwrap(),
+            Some(&selected),
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("already registered with interval hourly")
+        );
+        drop(connection);
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
     fn latest_mixed_progress_skips_empty_variable_scopes_with_and_without_refresh() {
         let db_path = path("sqlite");
         let mut connection = db::open(&db_path).unwrap();
@@ -2050,7 +2125,7 @@ mod tests {
                 include_bytes!("../../tests/fixtures/ana-74100000-vazoes.csv"),
             ),
         ]);
-        let filter = HashSet::from(["level_daily".to_owned(), "flow_daily".to_owned()]);
+        let filter = HashSet::from(["level".to_owned(), "flow".to_owned()]);
         let _parsed = parse_archive(
             &mut connection,
             &archive,
@@ -2066,8 +2141,8 @@ mod tests {
         db::clear_staging(&connection).unwrap();
         let station_number = "ana:74100000".to_owned();
         let coverage = [
-            ("level_daily", "2026-05-01", "2026-05-02"),
-            ("flow_daily", "2026-04-01", "2026-05-01"),
+            ("level", "2026-05-01", "2026-05-02"),
+            ("flow", "2026-04-01", "2026-05-01"),
         ]
         .into_iter()
         .map(|(variable, start, end)| CheckedCoverage {
@@ -2115,12 +2190,12 @@ mod tests {
             assert!(
                 parsed
                     .checked
-                    .contains_key(&(station_number.clone(), "flow_daily".to_owned()))
+                    .contains_key(&(station_number.clone(), "flow".to_owned()))
             );
             assert!(
                 !parsed
                     .checked
-                    .contains_key(&(station_number.clone(), "level_daily".to_owned()))
+                    .contains_key(&(station_number.clone(), "level".to_owned()))
             );
         }
         drop(connection);
@@ -2150,11 +2225,11 @@ mod tests {
             },
         )
         .unwrap();
-        db::seed_variable(&connection, "level_daily", "cm", "Daily water level").unwrap();
+        db::seed_variable(&connection, "level", "cm", "Water level").unwrap();
         db::ensure_station_variable_with_definition(
             &connection,
             &station_number,
-            "level_daily",
+            "level",
             "daily",
             "daily_mean",
             "fixture",
@@ -2171,13 +2246,13 @@ mod tests {
             &ImportCounts::default(),
             &[CheckedCoverage {
                 station_number,
-                variable: "level_daily".to_owned(),
+                variable: "level".to_owned(),
                 start,
                 end,
             }],
         )
         .unwrap();
-        let filter = HashSet::from(["level_daily".to_owned(), "rain_daily".to_owned()]);
+        let filter = HashSet::from(["level".to_owned(), "rain".to_owned()]);
         let error = station_has_gaps(
             &connection,
             "74100000",
@@ -2187,7 +2262,7 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert!(format!("{error:#}").contains("74100000/rain_daily"));
+        assert!(format!("{error:#}").contains("74100000/rain"));
 
         let mut failures = Vec::new();
         assert_eq!(
@@ -2195,7 +2270,7 @@ mod tests {
             None
         );
         assert_eq!(failures.len(), 1);
-        assert!(failures[0].contains("74100000/rain_daily"));
+        assert!(failures[0].contains("74100000/rain"));
         assert!(
             station_gap_result(
                 "74100000",
@@ -2211,18 +2286,15 @@ mod tests {
 
     #[test]
     fn canonical_selection_accepts_supported_variables_and_rejects_unsupported_ones() {
-        assert!(parse_variables("rain_daily,ana_climate_p11_h0700_monthly_maximum").is_err());
+        assert!(parse_variables("rain,ana_climate_p11_h0700_monthly_maximum").is_err());
+        assert!(parse_variables("rain_daily").is_err());
         assert_eq!(
-            parse_variables("level_daily").unwrap().unwrap(),
-            HashSet::from(["level_daily".to_owned()])
+            parse_variables("level").unwrap().unwrap(),
+            HashSet::from(["level".to_owned()])
         );
         assert_eq!(
             parse_variables("all").unwrap().unwrap(),
-            HashSet::from([
-                "rain_daily".to_owned(),
-                "level_daily".to_owned(),
-                "flow_daily".to_owned()
-            ])
+            HashSet::from(["rain".to_owned(), "level".to_owned(), "flow".to_owned()])
         );
     }
 
