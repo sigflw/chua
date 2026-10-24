@@ -3,12 +3,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail};
-use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, FixedOffset, NaiveDate, SecondsFormat, TimeZone, Utc};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 
-pub const PRODUCT: &str = "inmet-automatic-annual";
+const DEFAULT_TIMEZONE: &str = "-03:00";
+const VERSIONS: [&str; 3] = ["provider_raw", "provider_curated", "local_curated"];
 
 pub struct RunLock {
     _file: File,
@@ -16,12 +17,8 @@ pub struct RunLock {
 
 pub fn acquire_run_lock(database: &Path) -> Result<RunLock> {
     ensure_not_reference_database(database)?;
-    let canonical_database = normalized_path(database)?;
-    let lock_path = run_lock_path(&canonical_database);
-    if let Some(parent) = lock_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
+    let path = run_lock_path(&normalized_path(database)?);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
     let file = OpenOptions::new()
@@ -29,12 +26,12 @@ pub fn acquire_run_lock(database: &Path) -> Result<RunLock> {
         .truncate(false)
         .read(true)
         .write(true)
-        .open(&lock_path)
-        .with_context(|| format!("opening run lock {}", lock_path.display()))?;
+        .open(&path)
+        .with_context(|| format!("opening run lock {}", path.display()))?;
     file.try_lock().with_context(|| {
         format!(
             "another retrieval is already using this database (lock {})",
-            lock_path.display()
+            path.display()
         )
     })?;
     Ok(RunLock { _file: file })
@@ -70,32 +67,19 @@ pub struct Station {
 
 #[derive(Clone, Debug)]
 pub struct StagedObservation {
-    pub series_id: i64,
+    pub station_number: String,
+    pub variable: String,
     pub observed_at: String,
-    pub source_record_key: String,
-    pub source_time: String,
-    pub time_basis: String,
+    pub version: String,
     pub value: Option<f64>,
-    pub source_value: String,
-    pub source_unit: String,
-    pub quality_flags: String,
-    pub request_id: String,
-    pub imported_at: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct Coverage {
-    pub series_id: i64,
-    pub first_at: String,
-    pub last_at: String,
-    pub rows: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct CheckedCoverage {
-    pub series_id: i64,
-    pub requested_start: String,
-    pub checked_through: String,
+    pub station_number: String,
+    pub variable: String,
+    pub start: String,
+    pub end: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -108,7 +92,7 @@ pub struct ImportCounts {
     pub fetched_bytes: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ResumeInfo {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
@@ -116,7 +100,12 @@ pub struct ResumeInfo {
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
+    open_with_timezone(path, None)
+}
+
+pub fn open_with_timezone(path: &Path, requested_timezone: Option<&str>) -> Result<Connection> {
     ensure_not_reference_database(path)?;
+    let requested_timezone = requested_timezone.map(validate_timezone).transpose()?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating database directory {}", parent.display()))?;
@@ -127,15 +116,13 @@ pub fn open(path: &Path) -> Result<Connection> {
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "cache_size", -20_000)?;
     connection.pragma_update(None, "temp_store", "FILE")?;
-    initialize_schema(&connection)?;
+    initialize_schema(&connection, requested_timezone.as_deref())?;
     Ok(connection)
 }
 
 fn ensure_not_reference_database(path: &Path) -> Result<()> {
     let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("scratch/history.sqlite");
-    let candidate = normalized_path(path)?;
-    let reference = normalized_path(&reference)?;
-    if candidate == reference {
+    if normalized_path(path)? == normalized_path(&reference)? {
         bail!(
             "refusing to modify the reference database {}; choose a fresh application database",
             path.display()
@@ -144,9 +131,9 @@ fn ensure_not_reference_database(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn normalized_path(path: &Path) -> Result<std::path::PathBuf> {
-    if let Ok(canonical) = path.canonicalize() {
-        return Ok(canonical);
+fn normalized_path(path: &Path) -> Result<PathBuf> {
+    if let Ok(path) = path.canonicalize() {
+        return Ok(path);
     }
     let absolute = if path.is_absolute() {
         path.to_owned()
@@ -156,303 +143,267 @@ fn normalized_path(path: &Path) -> Result<std::path::PathBuf> {
     let Some(parent) = absolute.parent() else {
         return Ok(absolute);
     };
-    let Some(file_name) = absolute.file_name() else {
+    let Some(name) = absolute.file_name() else {
         return Ok(absolute);
     };
     Ok(parent
         .canonicalize()
-        .map(|parent| parent.join(file_name))
+        .map(|p| p.join(name))
         .unwrap_or(absolute))
 }
 
-fn initialize_schema(connection: &Connection) -> Result<()> {
+fn initialize_schema(connection: &Connection, requested_timezone: Option<&str>) -> Result<()> {
+    let existing: Vec<String> = {
+        let mut statement = connection.prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        )?;
+        statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    if existing.iter().any(|name| {
+        [
+            "provider",
+            "station",
+            "variable",
+            "observed_series",
+            "observed_value",
+            "request",
+            "manifest",
+        ]
+        .contains(&name.as_str())
+    }) {
+        bail!(
+            "database uses an incompatible schema; choose a fresh application database (automatic migration is not supported)"
+        );
+    }
+    if existing.iter().any(|name| name == "station_variables") {
+        let columns = {
+            let mut statement = connection.prepare("PRAGMA table_info(station_variables)")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !columns
+            .iter()
+            .any(|column| column == "measurement_definition")
+        {
+            bail!(
+                "database uses an incompatible schema; choose a fresh application database (automatic migration is not supported)"
+            );
+        }
+    }
     connection.execute_batch(
         "BEGIN IMMEDIATE;
-         CREATE TABLE IF NOT EXISTS provider (
-             provider_code TEXT PRIMARY KEY,
-             provider_name TEXT NOT NULL,
-             provider_type TEXT NOT NULL DEFAULT 'observation',
-             is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-             base_url TEXT,
-             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-         );
-         CREATE TABLE IF NOT EXISTS station (
-             station_id INTEGER PRIMARY KEY,
-             provider_code TEXT NOT NULL REFERENCES provider(provider_code),
-             station_code TEXT NOT NULL,
-             station_type TEXT NOT NULL,
-             station_name TEXT NOT NULL,
+         CREATE TABLE IF NOT EXISTS stations (
+             station_number TEXT PRIMARY KEY,
+             provider TEXT NOT NULL,
+             original_station_number TEXT NOT NULL,
+             name TEXT,
              municipality TEXT,
              region TEXT,
-             state TEXT,
+             uf TEXT,
              latitude REAL,
              longitude REAL,
-             altitude_m REAL,
-             provider_metadata_json TEXT NOT NULL DEFAULT '{}',
-             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-             UNIQUE(provider_code, station_type, station_code)
+             elevation_m REAL,
+             founded_on TEXT
          );
-         CREATE TABLE IF NOT EXISTS variable (
-             variable_code TEXT PRIMARY KEY,
-             variable_name TEXT NOT NULL,
-             default_unit TEXT NOT NULL,
+         CREATE TABLE IF NOT EXISTS variables (
+             variable TEXT PRIMARY KEY,
+             name TEXT NOT NULL,
+             unit TEXT NOT NULL,
+             description TEXT
+         );
+         CREATE TABLE IF NOT EXISTS station_variables (
+             station_number TEXT NOT NULL REFERENCES stations(station_number),
+             variable TEXT NOT NULL REFERENCES variables(variable),
              interval TEXT NOT NULL,
              statistic TEXT NOT NULL,
-             description TEXT NOT NULL,
-             provider_mapping_json TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS station_observed_variable (
-             station_id INTEGER NOT NULL REFERENCES station(station_id) ON DELETE CASCADE,
-             variable_code TEXT NOT NULL REFERENCES variable(variable_code),
-             PRIMARY KEY(station_id, variable_code)
-         );
-         CREATE TABLE IF NOT EXISTS observed_series (
-             series_id INTEGER PRIMARY KEY,
-             station_id INTEGER NOT NULL REFERENCES station(station_id),
-             product TEXT NOT NULL,
-             variable_code TEXT NOT NULL REFERENCES variable(variable_code),
-             interval TEXT NOT NULL,
-             statistic TEXT NOT NULL,
-             consistency TEXT NOT NULL,
-             time_basis TEXT NOT NULL,
-             state TEXT NOT NULL DEFAULT 'raw' CHECK (state IN ('raw', 'curated', 'approved')),
-             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-             UNIQUE(station_id, product, variable_code, interval, statistic, consistency, time_basis, state)
-         );
-         CREATE TABLE IF NOT EXISTS request (
-             request_id TEXT PRIMARY KEY,
-             provider TEXT NOT NULL,
-             station_type TEXT NOT NULL,
-             stations_json TEXT NOT NULL,
-             variables_json TEXT NOT NULL,
-             mode TEXT NOT NULL,
-             original_start TEXT NOT NULL,
-             original_end TEXT NOT NULL,
-             resolved_start_json TEXT,
-             resolved_end TEXT,
-             status TEXT NOT NULL,
-             started_at TEXT NOT NULL,
-             request_window_days INTEGER CHECK (request_window_days IS NULL OR request_window_days >= 3),
-             completed_at TEXT,
-             results_json TEXT,
-             error TEXT
-         );
-         CREATE TABLE IF NOT EXISTS http_attempt (
-             attempt_id INTEGER PRIMARY KEY,
-             request_id TEXT NOT NULL REFERENCES request(request_id),
-             manifest_id INTEGER,
-             method TEXT NOT NULL,
-             url TEXT NOT NULL,
-             attempt_number INTEGER NOT NULL,
-             range_start INTEGER,
-             range_end INTEGER,
-             status_code INTEGER,
-             error TEXT,
-             response_bytes INTEGER NOT NULL DEFAULT 0,
-             started_at TEXT NOT NULL,
-             completed_at TEXT
-         );
-         CREATE TABLE IF NOT EXISTS manifest (
-             manifest_id INTEGER PRIMARY KEY,
-             request_id TEXT NOT NULL REFERENCES request(request_id),
-             provider TEXT NOT NULL,
-             product TEXT NOT NULL,
-             artifact_key TEXT NOT NULL,
-             requested_start TEXT NOT NULL,
-             requested_end TEXT NOT NULL,
-             actual_start TEXT,
-             actual_end TEXT,
-             local_path TEXT NOT NULL,
-             etag TEXT,
-             last_modified TEXT,
-             expected_size INTEGER,
-             sha256 TEXT,
-             status TEXT NOT NULL,
-             counts_json TEXT,
-             error TEXT,
-             created_at TEXT NOT NULL,
-             completed_at TEXT
-         );
-         CREATE TABLE IF NOT EXISTS publication_coverage (
-             manifest_id INTEGER NOT NULL REFERENCES manifest(manifest_id),
-             series_id INTEGER NOT NULL REFERENCES observed_series(series_id),
-             first_observed_at TEXT NOT NULL,
-             last_observed_at TEXT NOT NULL,
-             source_rows INTEGER NOT NULL,
-             PRIMARY KEY(manifest_id, series_id)
-         );
-         CREATE TABLE IF NOT EXISTS observed_value (
-             series_id INTEGER NOT NULL REFERENCES observed_series(series_id),
-             observed_at TEXT NOT NULL,
-             source_record_key TEXT NOT NULL DEFAULT '',
-             source_time TEXT NOT NULL,
-             time_basis TEXT NOT NULL,
-             value REAL,
-             source_value TEXT NOT NULL,
-             source_unit TEXT NOT NULL,
-             quality_flags TEXT NOT NULL DEFAULT '[]',
-             import_request_id TEXT NOT NULL REFERENCES request(request_id),
-             imported_at TEXT NOT NULL,
-             PRIMARY KEY(series_id, observed_at, source_record_key)
+             measurement_definition TEXT NOT NULL,
+             PRIMARY KEY(station_number, variable)
          ) WITHOUT ROWID;
-         CREATE TABLE IF NOT EXISTS sync_state (
-             series_id INTEGER PRIMARY KEY REFERENCES observed_series(series_id),
-             last_successful_start TEXT NOT NULL,
-             last_successful_end TEXT NOT NULL,
-             request_id TEXT NOT NULL REFERENCES request(request_id)
+         CREATE TABLE IF NOT EXISTS observed_value_versions (
+             station_number TEXT NOT NULL,
+             variable TEXT NOT NULL,
+             observed_at TEXT NOT NULL,
+             version TEXT NOT NULL CHECK(version IN ('provider_raw','provider_curated','local_curated')),
+             value REAL,
+             PRIMARY KEY(station_number, variable, observed_at, version),
+             FOREIGN KEY(station_number, variable) REFERENCES station_variables(station_number, variable)
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS retrieval_coverage (
+             station_number TEXT NOT NULL,
+             variable TEXT NOT NULL,
+             start TEXT NOT NULL,
+             end TEXT NOT NULL,
+             retrieved_at TEXT NOT NULL,
+             CHECK(start < end),
+             FOREIGN KEY(station_number, variable) REFERENCES station_variables(station_number, variable)
          );
-         CREATE INDEX IF NOT EXISTS observed_value_time_idx ON observed_value(observed_at);
-         CREATE INDEX IF NOT EXISTS request_status_idx ON request(status, started_at);
-         CREATE INDEX IF NOT EXISTS manifest_artifact_idx ON manifest(provider, product, artifact_key, created_at);
-         INSERT INTO provider(provider_code, provider_name, base_url)
-             VALUES ('inmet', 'Instituto Nacional de Meteorologia', 'https://portal.inmet.gov.br')
-             ON CONFLICT(provider_code) DO NOTHING;
-         COMMIT;",
-    )
-    .context("creating SQLite schema")?;
+         CREATE INDEX IF NOT EXISTS retrieval_coverage_lookup ON retrieval_coverage(station_number, variable, start, end);
+         CREATE TABLE IF NOT EXISTS database_config (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
+         CREATE VIEW IF NOT EXISTS observed_values AS
+         SELECT station_number, variable, observed_at, value FROM (
+             SELECT station_number, variable, observed_at, value,
+                    row_number() OVER (PARTITION BY station_number, variable, observed_at
+                                      ORDER BY CASE version WHEN 'local_curated' THEN 0
+                                                            WHEN 'provider_curated' THEN 1 ELSE 2 END) AS rank
+             FROM observed_value_versions
+         ) WHERE rank=1;
+         CREATE INDEX IF NOT EXISTS observed_values_time ON observed_value_versions(observed_at);
+         COMMIT;"
+    ).context("creating observed-data schema")?;
+    let configured: Option<String> = connection
+        .query_row(
+            "SELECT value FROM database_config WHERE key='timezone'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match configured {
+        Some(timezone) => {
+            if let Some(requested) = requested_timezone {
+                ensure!(
+                    timezone == requested,
+                    "database timezone is {timezone}; changing it requires converting existing observations and coverage"
+                );
+            }
+        }
+        None => {
+            connection.execute(
+                "INSERT INTO database_config(key,value) VALUES('timezone',?1)",
+                [requested_timezone.unwrap_or(DEFAULT_TIMEZONE)],
+            )?;
+        }
+    }
     Ok(())
 }
 
-pub fn reconcile_abandoned(connection: &Connection) -> Result<()> {
-    let now = now_text();
-    connection.execute(
-        "UPDATE http_attempt SET error=COALESCE(error, 'interrupted: process ended before attempt completion'),
-         completed_at=?1 WHERE completed_at IS NULL AND request_id IN
-         (SELECT request_id FROM request WHERE status IN ('resolving', 'running'))",
-        [&now],
-    )?;
-    connection.execute(
-        "UPDATE manifest SET status='failed',
-         error=COALESCE(error, 'interrupted: process ended during download or import')
-         WHERE status IN ('downloading', 'importing') AND request_id IN
-         (SELECT request_id FROM request WHERE status IN ('resolving', 'running'))",
+pub fn validate_timezone(value: &str) -> Result<String> {
+    let bytes = value.as_bytes();
+    ensure!(
+        bytes.len() == 6
+            && matches!(bytes[0], b'+' | b'-')
+            && bytes[3] == b':'
+            && bytes[1..3]
+                .iter()
+                .chain(&bytes[4..6])
+                .all(u8::is_ascii_digit),
+        "timezone must be a fixed offset in ±HH:MM form"
+    );
+    let hour: i32 = value[1..3].parse()?;
+    let minute: i32 = value[4..6].parse()?;
+    ensure!(
+        hour <= 14 && minute < 60 && (hour < 14 || minute == 0),
+        "timezone offset must be between -14:00 and +14:00"
+    );
+    Ok(value.to_owned())
+}
+
+fn fixed_offset(value: &str) -> Result<FixedOffset> {
+    let text = validate_timezone(value)?;
+    let sign = if text.starts_with('-') { -1 } else { 1 };
+    Ok(FixedOffset::east_opt(
+        sign * (text[1..3].parse::<i32>()? * 3600 + text[4..6].parse::<i32>()? * 60),
+    )
+    .unwrap())
+}
+
+pub fn timezone(connection: &Connection) -> Result<String> {
+    Ok(connection.query_row(
+        "SELECT value FROM database_config WHERE key='timezone'",
         [],
-    )?;
-    connection.execute(
-        "UPDATE request SET status='interrupted',
-         error=COALESCE(error, 'interrupted: abandoned work reconciled by a later run'),
-         completed_at=?1 WHERE status IN ('resolving', 'running')",
-        [&now],
-    )?;
-    Ok(())
+        |r| r.get(0),
+    )?)
+}
+
+pub fn today(connection: &Connection) -> Result<NaiveDate> {
+    Ok(Utc::now()
+        .with_timezone(&fixed_offset(&timezone(connection)?)?)
+        .date_naive())
+}
+
+pub fn normalize_observed_at(
+    connection: &Connection,
+    value: &str,
+    known_timezone: Option<&str>,
+) -> Result<String> {
+    if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        return Ok(date.format("%Y-%m-%d").to_string());
+    }
+    let database_timezone = timezone(connection)?;
+    let source = if let Ok(datetime) = DateTime::parse_from_rfc3339(value) {
+        datetime
+    } else if let Ok(datetime) = DateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f%z") {
+        datetime
+    } else {
+        let offset = fixed_offset(known_timezone.unwrap_or(&database_timezone))?;
+        let naive = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M"))
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S"))
+            .with_context(|| format!("invalid observation timestamp {value:?}"))?;
+        offset
+            .from_local_datetime(&naive)
+            .single()
+            .context("timestamp is ambiguous in fixed timezone")?
+    };
+    let target = fixed_offset(&database_timezone)?;
+    Ok(source
+        .with_timezone(&target)
+        .to_rfc3339_opts(SecondsFormat::Nanos, false))
+}
+
+pub fn midnight_boundary(connection: &Connection, date: NaiveDate) -> Result<String> {
+    let offset = fixed_offset(&timezone(connection)?)?;
+    Ok(offset
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
+        .single()
+        .unwrap()
+        .to_rfc3339_opts(SecondsFormat::Nanos, false))
 }
 
 pub fn request_id() -> String {
-    let now = Utc::now().timestamp_nanos_opt().unwrap_or_default();
-    format!("{now}-{}", std::process::id())
+    format!(
+        "{}-{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+        std::process::id()
+    )
 }
-
 pub fn now_text() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn create_request(
-    connection: &Connection,
-    request_id: &str,
-    provider: &str,
-    station_type: &str,
-    stations_json: &str,
-    variables_json: &str,
-    mode: &str,
-    original_start: &str,
-    original_end: &str,
-) -> Result<()> {
-    connection.execute(
-        "INSERT INTO request(request_id, provider, station_type, stations_json, variables_json,
-         mode, original_start, original_end, status, started_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'resolving', ?9)",
-        params![
-            request_id,
-            provider,
-            station_type,
-            stations_json,
-            variables_json,
-            mode,
-            original_start,
-            original_end,
-            now_text()
-        ],
-    )?;
-    Ok(())
-}
-
-pub fn update_resolution(
-    connection: &Connection,
-    request_id: &str,
-    starts_json: &str,
-    end: &str,
-    warnings_json: &str,
-) -> Result<()> {
-    connection.execute(
-        "UPDATE request SET resolved_start_json = ?2, resolved_end = ?3,
-         status = 'running', results_json = ?4 WHERE request_id = ?1",
-        params![request_id, starts_json, end, warnings_json],
-    )?;
-    Ok(())
-}
-
-pub fn finish_request(
-    connection: &Connection,
-    request_id: &str,
-    status: &str,
-    results_json: Option<&str>,
-    error: Option<&str>,
-) -> Result<()> {
-    connection.execute(
-        "UPDATE request SET status = ?2, completed_at = ?3,
-         results_json = COALESCE(?4, results_json), error = ?5 WHERE request_id = ?1",
-        params![request_id, status, now_text(), results_json, error],
-    )?;
-    Ok(())
+fn readable_name(code: &str) -> String {
+    match code {
+        "rain" | "rain_daily" => "Precipitation".to_owned(),
+        "rain_hourly" => "Hourly precipitation".to_owned(),
+        "level" | "level_daily" => "Water level".to_owned(),
+        "flow" | "flow_daily" => "Discharge".to_owned(),
+        _ => code
+            .split('_')
+            .map(|part| {
+                let mut c = part.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
 }
 
 pub fn seed_variables(connection: &Connection, variables: &[Variable]) -> Result<()> {
-    let transaction = connection.unchecked_transaction()?;
-    {
-        let mut statement = transaction.prepare_cached(
-            "INSERT INTO variable(variable_code, variable_name, default_unit, interval, statistic,
-             description, provider_mapping_json)
-             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(variable_code) DO UPDATE SET default_unit=excluded.default_unit,
-             interval=excluded.interval,
-             statistic=excluded.statistic, description=excluded.description,
-             provider_mapping_json=excluded.provider_mapping_json",
+    for variable in variables {
+        seed_variable(
+            connection,
+            variable.code,
+            variable.unit,
+            variable.description,
         )?;
-        for variable in variables {
-            let mapping =
-                serde_json::json!({"inmet-automatic-annual": "verified annual CSV header"});
-            statement.execute(params![
-                variable.code,
-                variable.unit,
-                variable.interval,
-                variable.statistic,
-                variable.description,
-                mapping.to_string()
-            ])?;
-        }
     }
-    transaction.commit()?;
-    Ok(())
-}
-
-pub fn store_station(connection: &Connection, station: &Station) -> Result<i64> {
-    store_station_for(connection, "inmet", "automatic", PRODUCT, station)
-}
-
-pub fn register_provider(
-    connection: &Connection,
-    provider_code: &str,
-    name: &str,
-    base_url: &str,
-) -> Result<()> {
-    connection.execute(
-        "INSERT INTO provider(provider_code, provider_name, base_url) VALUES (?1, ?2, ?3)
-         ON CONFLICT(provider_code) DO UPDATE SET
-         provider_name=excluded.provider_name, base_url=excluded.base_url",
-        params![provider_code, name, base_url],
-    )?;
     Ok(())
 }
 
@@ -460,446 +411,209 @@ pub fn seed_variable(
     connection: &Connection,
     code: &str,
     unit: &str,
-    interval: &str,
-    statistic: &str,
     description: &str,
-    provider_mapping_json: &str,
 ) -> Result<()> {
-    connection.execute(
-        "INSERT INTO variable(variable_code, variable_name, default_unit, interval, statistic,
-         description, provider_mapping_json)
-         VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(variable_code) DO NOTHING",
-        params![
-            code,
-            unit,
-            interval,
-            statistic,
-            description,
-            provider_mapping_json
-        ],
-    )?;
-    let stored: (String, String, String, String) = connection.query_row(
-        "SELECT default_unit, interval, statistic, description
-         FROM variable WHERE variable_code=?1",
+    connection.execute("INSERT INTO variables(variable,name,unit,description) VALUES(?1,?2,?3,?4) ON CONFLICT(variable) DO NOTHING", params![code, readable_name(code), unit, description])?;
+    let stored: (String, String) = connection.query_row(
+        "SELECT unit,description FROM variables WHERE variable=?1",
         [code],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    anyhow::ensure!(
-        stored
-            == (
-                unit.to_owned(),
-                interval.to_owned(),
-                statistic.to_owned(),
-                description.to_owned()
-            ),
-        "source metadata for observation variable {code} changed; refusing to merge distinct meanings"
+    ensure!(
+        stored == (unit.to_owned(), description.to_owned()),
+        "metadata for variable {code} changed; refusing to merge distinct meanings"
     );
     Ok(())
 }
 
+pub fn store_station(connection: &Connection, station: &Station) -> Result<String> {
+    store_station_for(connection, "inmet", "automatic", "", station)
+}
+
 pub fn store_station_for(
     connection: &Connection,
-    provider_code: &str,
-    station_type: &str,
-    product: &str,
+    provider: &str,
+    _station_type: &str,
+    _product: &str,
     station: &Station,
-) -> Result<i64> {
-    let metadata = serde_json::json!({
-        "founded_on": station.founded_on,
-        "source_product": product
-    });
-    let station_name = station
-        .name
-        .as_deref()
-        .filter(|name| !name.is_empty())
-        .unwrap_or(&station.code);
+) -> Result<String> {
+    let station_number = format!("{}:{}", provider.to_ascii_lowercase(), station.code);
     connection.execute(
-        "INSERT INTO station(provider_code, station_code, station_type, station_name,
-         municipality, region, state, latitude, longitude, altitude_m, provider_metadata_json,
-         updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-         ON CONFLICT(provider_code, station_type, station_code) DO UPDATE SET
-         station_name=COALESCE(NULLIF(excluded.station_name, excluded.station_code), station.station_name),
-         municipality=COALESCE(excluded.municipality, station.municipality),
-         region=COALESCE(excluded.region, station.region),
-         state=COALESCE(excluded.state, station.state), latitude=COALESCE(excluded.latitude, station.latitude),
-         longitude=COALESCE(excluded.longitude, station.longitude),
-         altitude_m=COALESCE(excluded.altitude_m, station.altitude_m),
-         provider_metadata_json=excluded.provider_metadata_json, updated_at=excluded.updated_at",
-        params![
-            provider_code,
-            station.code,
-            station_type,
-            station_name,
-            station.municipality,
-            station.region,
-            station.uf,
-            station.latitude,
-            station.longitude,
-            station.elevation_m,
-            metadata.to_string(),
-            now_text()
-        ],
+        "INSERT INTO stations(station_number,provider,original_station_number,name,municipality,region,uf,latitude,longitude,elevation_m,founded_on)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT(station_number) DO UPDATE SET
+           name=COALESCE(NULLIF(excluded.name,''),stations.name), municipality=COALESCE(excluded.municipality,stations.municipality),
+           region=COALESCE(excluded.region,stations.region), uf=COALESCE(excluded.uf,stations.uf),
+           latitude=COALESCE(excluded.latitude,stations.latitude), longitude=COALESCE(excluded.longitude,stations.longitude),
+           elevation_m=COALESCE(excluded.elevation_m,stations.elevation_m), founded_on=COALESCE(excluded.founded_on,stations.founded_on)",
+        params![station_number, provider.to_ascii_lowercase(), station.code, station.name, station.municipality, station.region, station.uf, station.latitude, station.longitude, station.elevation_m, station.founded_on],
     )?;
-    connection.query_row(
-        "SELECT station_id FROM station WHERE provider_code=?1 AND station_type=?2 AND station_code=?3",
-        params![provider_code, station_type, station.code],
-        |row| row.get(0),
-    ).context("reading station ID")
+    Ok(station_number)
 }
 
 pub fn known_station_codes(connection: &Connection) -> Result<Vec<String>> {
-    let mut statement = connection.prepare(
-        "SELECT station_code FROM station WHERE provider_code='inmet' AND station_type='automatic' ORDER BY station_code",
-    )?;
-    let codes = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(codes)
+    let mut statement = connection.prepare("SELECT original_station_number FROM stations WHERE provider='inmet' ORDER BY original_station_number")?;
+    Ok(statement
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn latest_for_series(
+pub fn ensure_station_variable(
     connection: &Connection,
-    station_code: &str,
-    variable_code: &str,
-) -> Result<Option<String>> {
-    let value = connection
-        .query_row(
-            "SELECT date(s.last_successful_end) FROM sync_state s
-             JOIN observed_series r ON r.series_id=s.series_id
-             JOIN station t ON t.station_id=r.station_id
-             WHERE t.provider_code='inmet' AND t.station_type='automatic'
-               AND t.station_code=?1 AND r.product=?2 AND r.variable_code=?3
-               AND r.state='raw'",
-            params![station_code, PRODUCT, variable_code],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(value)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn latest_for_series_identity(
-    connection: &Connection,
-    provider_code: &str,
-    station_type: &str,
-    station_code: &str,
-    product: &str,
-    variable_code: &str,
+    station_number: &str,
+    variable: &str,
     interval: &str,
     statistic: &str,
-    consistency: &str,
-    time_basis: &str,
-) -> Result<Option<String>> {
-    Ok(connection
-        .query_row(
-            "SELECT s.last_successful_end FROM sync_state s
-             JOIN observed_series r ON r.series_id=s.series_id
-             JOIN station t ON t.station_id=r.station_id
-             WHERE t.provider_code=?1 AND t.station_type=?2 AND t.station_code=?3
-               AND r.product=?4 AND r.variable_code=?5 AND r.interval=?6
-               AND r.statistic=?7 AND r.consistency=?8 AND r.time_basis=?9
-               AND r.state='raw'",
-            params![
-                provider_code,
-                station_type,
-                station_code,
-                product,
-                variable_code,
-                interval,
-                statistic,
-                consistency,
-                time_basis
-            ],
-            |row| row.get(0),
-        )
-        .optional()?)
-}
-
-pub fn ensure_series(connection: &Connection, station_id: i64, variable: &Variable) -> Result<i64> {
-    ensure_series_for(
+) -> Result<()> {
+    ensure_station_variable_with_definition(
         connection,
-        station_id,
-        PRODUCT,
-        variable.code,
-        variable.interval,
-        variable.statistic,
-        "as_published",
-        "UTC",
+        station_number,
+        variable,
+        interval,
+        statistic,
+        "",
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn ensure_series_for(
+pub fn ensure_station_variable_with_definition(
     connection: &Connection,
-    station_id: i64,
-    product: &str,
-    variable_code: &str,
+    station_number: &str,
+    variable: &str,
     interval: &str,
     statistic: &str,
-    consistency: &str,
-    time_basis: &str,
-) -> Result<i64> {
-    let transaction = connection.unchecked_transaction()?;
-    transaction.execute(
-        "INSERT OR IGNORE INTO observed_series(station_id, product, variable_code, interval,
-         statistic, consistency, time_basis) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            station_id,
-            product,
-            variable_code,
-            interval,
-            statistic,
-            consistency,
-            time_basis
-        ],
+    measurement_definition: &str,
+) -> Result<()> {
+    connection.execute("INSERT INTO station_variables(station_number,variable,interval,statistic,measurement_definition) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(station_number,variable) DO NOTHING", params![station_number,variable,interval,statistic,measurement_definition])?;
+    let stored: (String, String, String) = connection.query_row(
+        "SELECT interval,statistic,measurement_definition FROM station_variables WHERE station_number=?1 AND variable=?2",
+        params![station_number, variable],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    let series_id = transaction
+    ensure!(
+        stored.0 == interval,
+        "station {station_number}/{variable} is already registered with interval {}; source definition {interval}/{statistic}/{measurement_definition} is incompatible",
+        stored.0
+    );
+    if statistic == "as_published" && measurement_definition.is_empty() {
+        return Ok(());
+    }
+    if stored.1 == "as_published" && stored.2.is_empty() {
+        connection.execute(
+            "UPDATE station_variables SET statistic=?3,measurement_definition=?4 WHERE station_number=?1 AND variable=?2",
+            params![station_number, variable, statistic, measurement_definition],
+        )?;
+        return Ok(());
+    }
+    ensure!(
+        stored.1 == statistic
+            && (stored.2.is_empty()
+                || measurement_definition.is_empty()
+                || stored.2 == measurement_definition),
+        "station {station_number}/{variable} is already registered as {}/{}/{}; source definition {interval}/{statistic}/{measurement_definition} is incompatible",
+        stored.0,
+        stored.1,
+        stored.2
+    );
+    if stored.2.is_empty() && !measurement_definition.is_empty() {
+        connection.execute(
+            "UPDATE station_variables SET measurement_definition=?3 WHERE station_number=?1 AND variable=?2",
+            params![station_number, variable, measurement_definition],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn latest_coverage_end(
+    connection: &Connection,
+    station_number: &str,
+    variable: &str,
+) -> Result<Option<String>> {
+    Ok(connection
         .query_row(
-            "SELECT series_id FROM observed_series WHERE station_id=?1 AND product=?2
-         AND variable_code=?3 AND interval=?4 AND statistic=?5 AND consistency=?6
-         AND time_basis=?7 AND state='raw'",
-            params![
-                station_id,
-                product,
-                variable_code,
-                interval,
-                statistic,
-                consistency,
-                time_basis
-            ],
-            |row| row.get(0),
+            "SELECT max(end) FROM retrieval_coverage WHERE station_number=?1 AND variable=?2",
+            params![station_number, variable],
+            |r| r.get(0),
         )
-        .context("reading series ID")?;
-    transaction.execute(
-        "INSERT OR IGNORE INTO station_observed_variable(station_id, variable_code)
-         SELECT station_id, variable_code FROM observed_series WHERE series_id=?1",
-        [series_id],
-    )?;
-    transaction.commit()?;
-    Ok(series_id)
+        .optional()?
+        .flatten())
 }
 
-pub fn create_manifest(
+pub fn uncovered_periods(
     connection: &Connection,
-    request_id: &str,
-    year: i32,
-    requested_start: &str,
-    requested_end: &str,
-    local_path: &str,
-) -> Result<i64> {
-    connection.execute(
-        "INSERT INTO manifest(request_id, provider, product, artifact_key, requested_start,
-         requested_end, local_path, status, created_at)
-         VALUES (?1, 'inmet', ?2, ?3, ?4, ?5, ?6, 'downloading', ?7)",
-        params![
-            request_id,
-            PRODUCT,
-            year.to_string(),
-            requested_start,
-            requested_end,
-            local_path,
-            now_text()
-        ],
-    )?;
-    Ok(connection.last_insert_rowid())
+    station_number: &str,
+    variable: &str,
+    start: &str,
+    end: &str,
+    refresh: bool,
+) -> Result<Vec<(String, String)>> {
+    ensure!(start < end, "retrieval scope must have start before end");
+    if refresh {
+        return Ok(vec![(start.to_owned(), end.to_owned())]);
+    }
+    let mut statement = connection.prepare("SELECT start,end FROM retrieval_coverage WHERE station_number=?1 AND variable=?2 AND end>?3 AND start<?4 ORDER BY start")?;
+    let covered = statement
+        .query_map(params![station_number, variable, start, end], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut gaps = Vec::new();
+    let mut cursor = start.to_owned();
+    for (covered_start, covered_end) in covered {
+        if covered_start > cursor {
+            gaps.push((cursor.clone(), covered_start.min(end.to_owned())));
+        }
+        if covered_end > cursor {
+            cursor = covered_end;
+        }
+        if cursor.as_str() >= end {
+            break;
+        }
+    }
+    if cursor.as_str() < end {
+        gaps.push((cursor, end.to_owned()));
+    }
+    Ok(gaps.into_iter().filter(|(a, b)| a < b).collect())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn create_provider_manifest(
-    connection: &Connection,
-    request_id: &str,
-    provider: &str,
-    product: &str,
-    artifact_key: &str,
-    requested_start: &str,
-    requested_end: &str,
-    local_path: &str,
-) -> Result<i64> {
-    connection.execute(
-        "INSERT INTO manifest(request_id, provider, product, artifact_key, requested_start,
-         requested_end, local_path, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'downloading', ?8)",
-        params![
-            request_id,
-            provider,
-            product,
-            artifact_key,
-            requested_start,
-            requested_end,
-            local_path,
-            now_text()
-        ],
-    )?;
-    Ok(connection.last_insert_rowid())
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ValidatorSidecar {
+    resume: ResumeInfo,
 }
-
-pub fn resume_info(connection: &Connection, year: i32, path: &str) -> Result<Option<ResumeInfo>> {
-    let info = connection
-        .query_row(
-            "SELECT etag, last_modified, expected_size FROM manifest
-             WHERE provider='inmet' AND product=?1 AND artifact_key=?2 AND local_path=?3
-               AND status IN ('downloading', 'downloaded', 'importing', 'failed')
-             ORDER BY manifest_id DESC LIMIT 1",
-            params![PRODUCT, year.to_string(), path],
-            |row| {
-                Ok(ResumeInfo {
-                    etag: row.get(0)?,
-                    last_modified: row.get(1)?,
-                    expected_size: row.get::<_, Option<i64>>(2)?.map(|v| v as u64),
-                })
-            },
-        )
-        .optional()?;
-    Ok(info)
+fn sidecar(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".validators.json");
+    PathBuf::from(name)
 }
-
-pub fn update_manifest_response(
-    connection: &Connection,
-    manifest_id: i64,
-    etag: Option<&str>,
-    last_modified: Option<&str>,
-    expected_size: Option<u64>,
-    status: &str,
-) -> Result<()> {
-    connection.execute(
-        "UPDATE manifest SET etag=COALESCE(?2, etag), last_modified=COALESCE(?3, last_modified),
-         expected_size=COALESCE(?4, expected_size), status=?5 WHERE manifest_id=?1",
-        params![
-            manifest_id,
-            etag,
-            last_modified,
-            expected_size.map(|v| v as i64),
-            status
-        ],
-    )?;
-    Ok(())
+pub fn read_resume_info(path: &Path) -> Result<Option<ResumeInfo>> {
+    let sidecar = sidecar(path);
+    if !sidecar.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&sidecar)
+        .with_context(|| format!("reading download validator sidecar {}", sidecar.display()))?;
+    Ok(Some(
+        serde_json::from_slice::<ValidatorSidecar>(&bytes)?.resume,
+    ))
 }
-
-pub fn update_manifest_downloaded(
-    connection: &Connection,
-    manifest_id: i64,
-    size: u64,
-    sha256: &str,
-) -> Result<()> {
-    connection.execute(
-        "UPDATE manifest SET status='downloaded', expected_size=?2, sha256=?3, error=NULL
-         WHERE manifest_id=?1",
-        params![manifest_id, size as i64, sha256],
-    )?;
-    Ok(())
-}
-
-pub fn update_manifest_failure(
-    connection: &Connection,
-    manifest_id: i64,
-    message: &str,
-) -> Result<()> {
-    connection.execute(
-        "UPDATE manifest SET status='failed', error=?2 WHERE manifest_id=?1",
-        params![manifest_id, message],
-    )?;
-    Ok(())
-}
-
-pub fn update_manifest_parse_failure(
-    connection: &Connection,
-    manifest_id: i64,
-    counts: &ImportCounts,
-    message: &str,
-) -> Result<()> {
-    connection.execute(
-        "UPDATE manifest SET status='failed', counts_json=?2, error=?3 WHERE manifest_id=?1",
-        params![manifest_id, serde_json::to_string(counts)?, message],
-    )?;
-    Ok(())
-}
-
-pub fn begin_attempt(
-    connection: &Connection,
-    request_id: &str,
-    manifest_id: i64,
-    url: &str,
-    attempt_number: u32,
-    range_start: Option<u64>,
-) -> Result<i64> {
-    connection.execute(
-        "INSERT INTO http_attempt(request_id, manifest_id, method, url, attempt_number,
-         range_start, started_at) VALUES (?1, ?2, 'GET', ?3, ?4, ?5, ?6)",
-        params![
-            request_id,
-            manifest_id,
-            url,
-            attempt_number,
-            range_start.map(|v| v as i64),
-            now_text()
-        ],
-    )?;
-    Ok(connection.last_insert_rowid())
-}
-
-pub fn begin_unlinked_attempt(
-    connection: &Connection,
-    request_id: &str,
-    method: &str,
-    url: &str,
-    attempt_number: u32,
-) -> Result<i64> {
-    connection.execute(
-        "INSERT INTO http_attempt(request_id, method, url, attempt_number, started_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![request_id, method, url, attempt_number, now_text()],
-    )?;
-    Ok(connection.last_insert_rowid())
-}
-
-pub fn finish_attempt(
-    connection: &Connection,
-    attempt_id: i64,
-    status_code: Option<u16>,
-    error: Option<&str>,
-    response_bytes: u64,
-) -> Result<()> {
-    connection.execute(
-        "UPDATE http_attempt SET status_code=?2, error=?3, response_bytes=?4, completed_at=?5
-         WHERE attempt_id=?1",
-        params![
-            attempt_id,
-            status_code.map(i64::from),
-            error,
-            response_bytes as i64,
-            now_text()
-        ],
-    )?;
-    Ok(())
-}
-
-pub fn mark_manifest_importing(connection: &Connection, manifest_id: i64) -> Result<()> {
-    connection.execute(
-        "UPDATE manifest SET status='importing', error=NULL WHERE manifest_id=?1",
-        [manifest_id],
-    )?;
+pub fn write_resume_info(path: &Path, info: &ResumeInfo) -> Result<()> {
+    let path = sidecar(path);
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&ValidatorSidecar {
+            resume: info.clone(),
+        })?,
+    )
+    .with_context(|| format!("writing download validator sidecar {}", path.display()))?;
     Ok(())
 }
 
 pub fn clear_staging(connection: &Connection) -> Result<()> {
     connection.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS staged_observation (
-             series_id INTEGER NOT NULL,
-             observed_at TEXT NOT NULL,
-             source_record_key TEXT NOT NULL,
-             source_time TEXT NOT NULL,
-             time_basis TEXT NOT NULL,
-             value REAL,
-             source_value TEXT NOT NULL,
-             source_unit TEXT NOT NULL,
-             quality_flags TEXT NOT NULL,
-             request_id TEXT NOT NULL,
-             imported_at TEXT NOT NULL,
-             PRIMARY KEY(series_id, observed_at, source_record_key)
-         ) WITHOUT ROWID;
-         DELETE FROM temp.staged_observation;",
+        station_number TEXT NOT NULL, variable TEXT NOT NULL, observed_at TEXT NOT NULL,
+        version TEXT NOT NULL CHECK(version IN ('provider_raw','provider_curated','local_curated')),
+        value REAL, PRIMARY KEY(station_number,variable,observed_at,version)
+    ) WITHOUT ROWID; DELETE FROM temp.staged_observation;",
     )?;
     Ok(())
 }
@@ -908,171 +622,142 @@ pub fn stage_batch(connection: &mut Connection, rows: &[StagedObservation]) -> R
     if rows.is_empty() {
         return Ok(());
     }
-    let transaction = connection.transaction()?;
+    let tx = connection.transaction()?;
     {
-        let mut statement = transaction.prepare_cached(
-            "INSERT INTO temp.staged_observation(series_id, observed_at, source_record_key,
-             source_time, time_basis, value, source_value, source_unit, quality_flags, request_id,
-             imported_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(series_id, observed_at, source_record_key) DO UPDATE SET
-             source_time=excluded.source_time, value=excluded.value, source_value=excluded.source_value,
-             time_basis=excluded.time_basis, source_unit=excluded.source_unit,
-             quality_flags=excluded.quality_flags, request_id=excluded.request_id,
-             imported_at=excluded.imported_at",
-        )?;
+        let mut find = tx.prepare_cached("SELECT value FROM temp.staged_observation WHERE station_number=?1 AND variable=?2 AND observed_at=?3 AND version=?4")?;
+        let mut insert = tx.prepare_cached("INSERT INTO temp.staged_observation(station_number,variable,observed_at,version,value) VALUES(?1,?2,?3,?4,?5)")?;
         for row in rows {
-            statement.execute(params![
-                row.series_id,
-                row.observed_at,
-                row.source_record_key,
-                row.source_time,
-                row.time_basis,
-                row.value,
-                row.source_value,
-                row.source_unit,
-                row.quality_flags,
-                row.request_id,
-                row.imported_at
-            ])?;
+            ensure!(
+                VERSIONS.contains(&row.version.as_str()),
+                "invalid observation version {}",
+                row.version
+            );
+            let old: Option<Option<f64>> = find
+                .query_row(
+                    params![
+                        row.station_number,
+                        row.variable,
+                        row.observed_at,
+                        row.version
+                    ],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(old) = old {
+                ensure!(
+                    old == row.value,
+                    "conflicting duplicate source rows for {}/{}/{} ({})",
+                    row.station_number,
+                    row.variable,
+                    row.observed_at,
+                    row.version
+                );
+            } else {
+                insert.execute(params![
+                    row.station_number,
+                    row.variable,
+                    row.observed_at,
+                    row.version,
+                    row.value
+                ])?;
+            }
         }
     }
-    transaction.commit()?;
+    tx.commit()?;
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn apply_staged_import(
     connection: &mut Connection,
-    request_id: &str,
-    manifest_id: i64,
     counts: &ImportCounts,
-    source_coverage: &[Coverage],
     checked_coverage: &[CheckedCoverage],
-    actual_start: Option<&str>,
-    actual_end: Option<&str>,
 ) -> Result<ImportCounts> {
-    let transaction = connection.transaction()?;
-    let staged: u64 =
-        transaction.query_row("SELECT count(*) FROM temp.staged_observation", [], |row| {
-            row.get(0)
-        })?;
-    let inserted: u64 = transaction.query_row(
-        "SELECT count(*) FROM temp.staged_observation s LEFT JOIN observed_value o
-         ON o.series_id=s.series_id AND o.observed_at=s.observed_at
-         AND o.source_record_key=s.source_record_key WHERE o.series_id IS NULL",
-        [],
-        |row| row.get(0),
-    )?;
-    let missing: u64 = transaction.query_row(
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let staged: u64 = tx.query_row("SELECT count(*) FROM temp.staged_observation", [], |r| {
+        r.get(0)
+    })?;
+    let inserted: u64 = tx.query_row("SELECT count(*) FROM temp.staged_observation s LEFT JOIN observed_value_versions o USING(station_number,variable,observed_at,version) WHERE o.value IS NULL AND NOT EXISTS (SELECT 1 FROM observed_value_versions x WHERE x.station_number=s.station_number AND x.variable=s.variable AND x.observed_at=s.observed_at AND x.version=s.version)", [], |r| r.get(0))?;
+    let missing: u64 = tx.query_row(
         "SELECT count(*) FROM temp.staged_observation WHERE value IS NULL",
         [],
-        |row| row.get(0),
+        |r| r.get(0),
     )?;
-    let updated = staged.saturating_sub(inserted);
-    transaction.execute(
-        "INSERT INTO observed_value(series_id, observed_at, source_record_key, source_time,
-         time_basis, value, source_value, source_unit, quality_flags, import_request_id, imported_at)
-         SELECT series_id, observed_at, source_record_key, source_time, time_basis, value,
-         source_value, source_unit, quality_flags, request_id, imported_at
-         FROM temp.staged_observation WHERE 1
-         ON CONFLICT(series_id, observed_at, source_record_key) DO UPDATE SET
-         source_time=excluded.source_time, time_basis=excluded.time_basis, value=excluded.value,
-         source_value=excluded.source_value, source_unit=excluded.source_unit,
-         quality_flags=excluded.quality_flags, import_request_id=excluded.import_request_id,
-         imported_at=excluded.imported_at",
-        [],
-    )?;
-    {
-        let mut statement = transaction.prepare_cached(
-            "INSERT INTO publication_coverage(manifest_id, series_id, first_observed_at,
-             last_observed_at, source_rows) VALUES (?1, ?2, ?3, ?4, ?5)",
+    tx.execute("INSERT INTO observed_value_versions(station_number,variable,observed_at,version,value)
+                SELECT station_number,variable,observed_at,version,value FROM temp.staged_observation WHERE 1
+                ON CONFLICT(station_number,variable,observed_at,version) DO UPDATE SET value=excluded.value", [])?;
+    let retrieved_at = now_text();
+    for coverage in checked_coverage {
+        merge_coverage(
+            &tx,
+            &coverage.station_number,
+            &coverage.variable,
+            &coverage.start,
+            &coverage.end,
+            &retrieved_at,
         )?;
-        for coverage in source_coverage {
-            statement.execute(params![
-                manifest_id,
-                coverage.series_id,
-                coverage.first_at,
-                coverage.last_at,
-                coverage.rows as i64
-            ])?;
-        }
     }
-    {
-        let mut statement = transaction.prepare_cached(
-            "INSERT INTO sync_state(series_id, last_successful_start, last_successful_end, request_id)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(series_id) DO UPDATE SET
-             last_successful_start=CASE WHEN excluded.last_successful_end >= sync_state.last_successful_end
-                 THEN excluded.last_successful_start ELSE sync_state.last_successful_start END,
-             last_successful_end=max(sync_state.last_successful_end, excluded.last_successful_end),
-             request_id=CASE WHEN excluded.last_successful_end >= sync_state.last_successful_end
-                 THEN excluded.request_id ELSE sync_state.request_id END",
-        )?;
-        for coverage in checked_coverage {
-            statement.execute(params![
-                coverage.series_id,
-                coverage.requested_start,
-                coverage.checked_through,
-                request_id
-            ])?;
-        }
-    }
-    let mut result = counts.clone();
-    result.inserted = inserted;
-    result.updated = updated;
-    result.missing = missing;
-    let counts_json = serde_json::to_string(&result)?;
-    transaction.execute(
-        "UPDATE manifest SET status='completed', actual_start=?2, actual_end=?3,
-         counts_json=?4, completed_at=?5, error=NULL WHERE manifest_id=?1",
-        params![
-            manifest_id,
-            actual_start,
-            actual_end,
-            counts_json,
-            now_text()
-        ],
-    )?;
-    transaction.commit()?;
+    let result = ImportCounts {
+        inserted,
+        updated: staged.saturating_sub(inserted),
+        missing,
+        ..counts.clone()
+    };
+    tx.commit()?;
     Ok(result)
 }
 
-pub fn completed_manifest_count(connection: &Connection, request_id: &str) -> Result<u64> {
-    Ok(connection.query_row(
-        "SELECT count(*) FROM manifest WHERE request_id=?1 AND status='completed'",
-        [request_id],
-        |row| row.get(0),
-    )?)
+fn merge_coverage(
+    tx: &rusqlite::Transaction<'_>,
+    station: &str,
+    variable: &str,
+    start: &str,
+    end: &str,
+    retrieved: &str,
+) -> Result<()> {
+    ensure!(start < end, "coverage period must be nonempty");
+    let mut statement = tx.prepare("SELECT rowid,start,end,retrieved_at FROM retrieval_coverage WHERE station_number=?1 AND variable=?2 AND end>=?3 AND start<=?4")?;
+    let entries = statement
+        .query_map(params![station, variable, start, end], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    let mut merged_start = start.to_owned();
+    let mut merged_end = end.to_owned();
+    let mut latest = retrieved.to_owned();
+    for (id, old_start, old_end, old_retrieved) in entries {
+        merged_start = merged_start.min(old_start);
+        merged_end = merged_end.max(old_end);
+        latest = latest.max(old_retrieved);
+        tx.execute("DELETE FROM retrieval_coverage WHERE rowid=?1", [id])?;
+    }
+    tx.execute("INSERT INTO retrieval_coverage(station_number,variable,start,end,retrieved_at) VALUES(?1,?2,?3,?4,?5)",params![station,variable,merged_start,merged_end,latest])?;
+    Ok(())
 }
 
 pub fn status(connection: &Connection) -> Result<()> {
-    let counts: (i64, i64, i64, i64) = connection.query_row(
-        "SELECT (SELECT count(*) FROM station), (SELECT count(*) FROM observed_series),
-         (SELECT count(*) FROM observed_value), (SELECT count(*) FROM request)",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    )?;
+    let counts: (i64,i64,i64,i64,i64,String) = connection.query_row(
+        "SELECT (SELECT count(*) FROM stations),(SELECT count(*) FROM station_variables),
+         (SELECT count(*) FROM observed_values),(SELECT count(*) FROM observed_value_versions),
+         (SELECT count(*) FROM retrieval_coverage),(SELECT value FROM database_config WHERE key='timezone')",[],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
     println!(
-        "stations={} series={} observations={} requests={}",
-        counts.0, counts.1, counts.2, counts.3
+        "stations={} station_variables={} preferred_values={} versions={} coverage={} timezone={}",
+        counts.0, counts.1, counts.2, counts.3, counts.4, counts.5
     );
-    let mut requests = connection.prepare(
-        "SELECT request_id, provider, mode, status, started_at, COALESCE(error, '')
-         FROM request ORDER BY started_at DESC LIMIT 20",
-    )?;
-    let rows = requests.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, String>(5)?,
-        ))
-    })?;
-    for row in rows {
-        let (id, provider, mode, status, started, error) = row?;
-        println!("{id} {provider} {mode} {status} {started} {error}");
+    Ok(())
+}
+
+pub fn remove_resume_sidecar(path: &Path) -> Result<()> {
+    let path = sidecar(path);
+    if path.exists() {
+        std::fs::remove_file(&path)
+            .with_context(|| format!("removing validator sidecar {}", path.display()))?;
     }
     Ok(())
 }
@@ -1081,304 +766,20 @@ pub fn status(connection: &Connection) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn temporary_database() -> std::path::PathBuf {
+    fn path() -> PathBuf {
         let runs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runs");
         std::fs::create_dir_all(&runs).unwrap();
         runs.join(format!(
-            "inmet-db-{}-{}.sqlite",
+            "contract-{}-{}.sqlite",
             std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            Utc::now().timestamp_nanos_opt().unwrap()
         ))
     }
 
-    fn request(connection: &Connection, start: &str) -> String {
-        let id = request_id();
-        create_request(
-            connection,
-            &id,
-            "inmet",
-            "automatic",
-            "[\"A001\"]",
-            "[\"all\"]",
-            "historical",
-            start,
-            "2025-01-01",
-        )
-        .unwrap();
-        id
-    }
-
-    #[test]
-    fn refuses_to_open_the_reference_database() {
-        let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("scratch/history.sqlite");
-        let error = open(&reference).unwrap_err().to_string();
-        assert!(error.contains("refusing to modify the reference database"));
-    }
-
-    #[test]
-    fn initializes_current_schema_repeatedly_and_stores_request_window() {
-        let path = temporary_database();
-        let connection = open(&path).unwrap();
-        let reopened = open(&path).unwrap();
-        let tables: i64 = reopened
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table'
-                 AND name IN ('provider', 'station', 'variable', 'station_observed_variable',
-                     'observed_series', 'request', 'http_attempt', 'manifest',
-                     'publication_coverage', 'observed_value', 'sync_state')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(tables, 11);
-        let id = request(&reopened, "2025-01-01");
-        let days: Option<i64> = reopened
-            .query_row(
-                "SELECT request_window_days FROM request WHERE request_id=?1",
-                [&id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(days, None);
-        reopened
-            .execute(
-                "UPDATE request SET request_window_days=90 WHERE request_id=?1",
-                [&id],
-            )
-            .unwrap();
-        let days: Option<i64> = reopened
-            .query_row(
-                "SELECT request_window_days FROM request WHERE request_id=?1",
-                [&id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(days, Some(90));
-        assert!(
-            reopened
-                .execute(
-                    "UPDATE request SET request_window_days=2 WHERE request_id=?1",
-                    [&id],
-                )
-                .is_err()
-        );
-        let provider_type: String = reopened
-            .query_row(
-                "SELECT provider_type FROM provider WHERE provider_code='inmet'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(provider_type, "observation");
-        drop(connection);
-        drop(reopened);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
-        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
-    }
-
-    #[test]
-    fn run_lock_serializes_writers_and_reconciles_abandoned_work() {
-        let path = temporary_database();
-        let lock = acquire_run_lock(&path).unwrap();
-        assert!(acquire_run_lock(&path).is_err());
-        let connection = open(&path).unwrap();
-        let id = request(&connection, "2025-01-01");
-        update_resolution(&connection, &id, "{}", "2025-01-01", "[]").unwrap();
-        let manifest = create_manifest(
-            &connection,
-            &id,
-            2025,
-            "2025-01-01",
-            "2025-01-01",
-            "interrupted.zip.part",
-        )
-        .unwrap();
-        let attempt = begin_attempt(
-            &connection,
-            &id,
-            manifest,
-            "https://portal.inmet.gov.br/uploads/dadoshistoricos/2025.zip",
-            1,
-            None,
-        )
-        .unwrap();
-        drop(connection);
-        drop(lock);
-
-        let _next_lock = acquire_run_lock(&path).unwrap();
-        let connection = open(&path).unwrap();
-        reconcile_abandoned(&connection).unwrap();
-        let request_status: String = connection
-            .query_row(
-                "SELECT status FROM request WHERE request_id=?1",
-                [&id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(request_status, "interrupted");
-        let attempt_state: (String, Option<String>) = connection
-            .query_row(
-                "SELECT error, completed_at FROM http_attempt WHERE attempt_id=?1",
-                [attempt],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert!(attempt_state.0.contains("interrupted"));
-        assert!(attempt_state.1.is_some());
-        let manifest_state: String = connection
-            .query_row(
-                "SELECT status FROM manifest WHERE manifest_id=?1",
-                [manifest],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(manifest_state, "failed");
-
-        drop(connection);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
-        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
-        let _ = std::fs::remove_file(run_lock_path(&path));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn run_lock_uses_the_canonical_database_path_for_symlink_aliases() {
-        let path = temporary_database();
-        let alias = path.with_file_name(format!(
-            "{}-alias.sqlite",
-            path.file_stem().unwrap().to_string_lossy()
-        ));
-        let lock = acquire_run_lock(&path).unwrap();
-        drop(open(&path).unwrap());
-        std::os::unix::fs::symlink(&path, &alias).unwrap();
-
-        assert!(acquire_run_lock(&alias).is_err());
-
-        drop(lock);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(&alias);
-        let _ = std::fs::remove_file(run_lock_path(&path));
-        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
-        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
-    }
-
-    #[test]
-    fn imports_upsert_revised_values_and_commit_checkpoints_with_provenance() {
-        let path = temporary_database();
-        let mut connection = open(&path).unwrap();
-        let variables = [
-            Variable {
-                code: "v1",
-                unit: "mm",
-                interval: "hourly",
-                statistic: "total",
-                description: "test",
-            },
-            Variable {
-                code: "v2",
-                unit: "mm",
-                interval: "hourly",
-                statistic: "total",
-                description: "test",
-            },
-        ];
-        seed_variables(&connection, &variables).unwrap();
-        let station = Station {
-            code: "A001".to_owned(),
-            name: Some("BRASILIA".to_owned()),
-            municipality: None,
-            region: None,
-            uf: Some("DF".to_owned()),
-            latitude: None,
-            longitude: None,
-            elevation_m: None,
-            founded_on: None,
-        };
-        let station_id = store_station(&connection, &station).unwrap();
-        let missing_name = Station {
-            name: None,
-            ..station.clone()
-        };
-        assert_eq!(
-            store_station(&connection, &missing_name).unwrap(),
-            station_id
-        );
-        let station_name: String = connection
-            .query_row(
-                "SELECT station_name FROM station WHERE station_id=?1",
-                [station_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(station_name, "BRASILIA");
-        let series_id = ensure_series(&connection, station_id, &variables[0]).unwrap();
-        assert_eq!(
-            ensure_series(&connection, station_id, &variables[0]).unwrap(),
-            series_id
-        );
-        let other_dimensions = [
-            ("another-product", "hourly", "total", "as_published", "UTC"),
-            (PRODUCT, "daily", "total", "as_published", "UTC"),
-            (PRODUCT, "hourly", "mean", "as_published", "UTC"),
-            (PRODUCT, "hourly", "total", "1", "UTC"),
-            (PRODUCT, "hourly", "total", "as_published", "local"),
-        ];
-        for (product, interval, statistic, consistency, time_basis) in other_dimensions {
-            let other_id = ensure_series_for(
-                &connection,
-                station_id,
-                product,
-                variables[0].code,
-                interval,
-                statistic,
-                consistency,
-                time_basis,
-            )
-            .unwrap();
-            assert_ne!(other_id, series_id);
-        }
-        connection
-            .execute(
-                "INSERT INTO observed_series(station_id, product, variable_code, interval,
-                 statistic, consistency, time_basis, state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'curated')",
-                params![
-                    station_id,
-                    PRODUCT,
-                    variables[0].code,
-                    variables[0].interval,
-                    variables[0].statistic,
-                    "as_published",
-                    "UTC"
-                ],
-            )
-            .unwrap();
-        assert_eq!(
-            ensure_series(&connection, station_id, &variables[0]).unwrap(),
-            series_id
-        );
-        let state: String = connection
-            .query_row(
-                "SELECT state FROM observed_series WHERE series_id=?1",
-                [series_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(state, "raw");
-        ensure_series(&connection, station_id, &variables[1]).unwrap();
-        let memberships: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM station_observed_variable WHERE station_id=?1",
-                [station_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(memberships, 2);
-        let unnamed = Station {
-            code: "A002".to_owned(),
-            name: None,
+    fn pair(c: &Connection) -> String {
+        let s = Station {
+            code: "001".into(),
+            name: Some("Station".into()),
             municipality: None,
             region: None,
             uf: None,
@@ -1387,224 +788,309 @@ mod tests {
             elevation_m: None,
             founded_on: None,
         };
-        let unnamed_id = store_station(&connection, &unnamed).unwrap();
-        let fallback_name: String = connection
-            .query_row(
-                "SELECT station_name FROM station WHERE station_id=?1",
-                [unnamed_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(fallback_name, "A002");
-        let first_request = request(&connection, "2025-01-01");
-        let first_manifest = create_manifest(
-            &connection,
-            &first_request,
-            2025,
-            "2025-01-01",
-            "2025-01-01",
-            "fixture.zip",
-        )
-        .unwrap();
-        clear_staging(&connection).unwrap();
-        stage_batch(
-            &mut connection,
-            &[StagedObservation {
-                series_id,
-                observed_at: "2025-01-01T00:00:00Z".to_owned(),
-                source_record_key: String::new(),
-                source_time: "2025-01-01 0000 UTC".to_owned(),
-                time_basis: "UTC".to_owned(),
-                value: Some(0.0),
-                source_value: "0".to_owned(),
-                source_unit: "mm".to_owned(),
-                quality_flags: "[]".to_owned(),
-                request_id: first_request.clone(),
-                imported_at: now_text(),
-            }],
-        )
-        .unwrap();
-        let coverage = [Coverage {
-            series_id,
-            first_at: "2025-01-01T00:00:00Z".to_owned(),
-            last_at: "2025-01-01T00:00:00Z".to_owned(),
-            rows: 1,
-        }];
-        let checked = [CheckedCoverage {
-            series_id,
-            requested_start: "2025-01-01".to_owned(),
-            checked_through: "2025-01-01T00:00:00Z".to_owned(),
-        }];
-        let inserted = apply_staged_import(
-            &mut connection,
-            &first_request,
-            first_manifest,
-            &ImportCounts::default(),
-            &coverage,
-            &checked,
-            Some("2025-01-01T00:00:00Z"),
-            Some("2025-01-01T00:00:00Z"),
-        )
-        .unwrap();
-        assert_eq!((inserted.inserted, inserted.updated), (1, 0));
-        assert_eq!(
-            latest_for_series(&connection, "A001", "v1")
-                .unwrap()
-                .as_deref(),
-            Some("2025-01-01")
+        let n = store_station_for(c, "ana", "conventional", "", &s).unwrap();
+        seed_variable(c, "rain_daily", "mm", "Daily precipitation").unwrap();
+        ensure_station_variable(c, &n, "rain_daily", "daily", "total").unwrap();
+        assert_eq!(n, "ana:001");
+        n
+    }
+
+    fn coverage(station: &str, start: &str, end: &str) -> CheckedCoverage {
+        CheckedCoverage {
+            station_number: station.into(),
+            variable: "rain_daily".into(),
+            start: start.into(),
+            end: end.into(),
+        }
+    }
+
+    #[test]
+    fn refuses_reference_and_rejects_old_schema() {
+        let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("scratch/history.sqlite");
+        assert!(
+            open(&reference)
+                .unwrap_err()
+                .to_string()
+                .contains("refusing to modify")
         );
-        assert_eq!(latest_for_series(&connection, "A001", "v2").unwrap(), None);
+        let p = path();
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch("CREATE TABLE observed_series(series_id INTEGER)")
+            .unwrap();
+        drop(c);
+        assert!(
+            open(&p)
+                .unwrap_err()
+                .to_string()
+                .contains("incompatible schema")
+        );
+    }
 
-        let second_request = request(&connection, "2025-01-01");
-        let second_manifest = create_manifest(
-            &connection,
-            &second_request,
-            2025,
-            "2025-01-01",
-            "2025-01-01",
-            "fixture.zip",
-        )
-        .unwrap();
-        clear_staging(&connection).unwrap();
-        stage_batch(
-            &mut connection,
-            &[
-                StagedObservation {
-                    series_id,
-                    observed_at: "2025-01-01T00:00:00Z".to_owned(),
-                    source_record_key: String::new(),
-                    source_time: "2025-01-01 0000 UTC".to_owned(),
-                    time_basis: "UTC".to_owned(),
-                    value: Some(0.4),
-                    source_value: "0,4".to_owned(),
-                    source_unit: "mm".to_owned(),
-                    quality_flags: "[]".to_owned(),
-                    request_id: second_request.clone(),
-                    imported_at: now_text(),
-                },
-                StagedObservation {
-                    series_id,
-                    observed_at: "2025-01-01T00:00:00Z".to_owned(),
-                    source_record_key: "sample=2".to_owned(),
-                    source_time: "2025-01-01 0000 UTC duplicate".to_owned(),
-                    time_basis: "UTC".to_owned(),
-                    value: Some(0.5),
-                    source_value: "0,5".to_owned(),
-                    source_unit: "mm".to_owned(),
-                    quality_flags: "[]".to_owned(),
-                    request_id: second_request.clone(),
-                    imported_at: now_text(),
-                },
-            ],
-        )
-        .unwrap();
-        let revised = apply_staged_import(
-            &mut connection,
-            &second_request,
-            second_manifest,
-            &ImportCounts::default(),
-            &coverage,
-            &checked,
-            Some("2025-01-01T00:00:00Z"),
-            Some("2025-01-01T00:00:00Z"),
-        )
-        .unwrap();
-        assert_eq!((revised.inserted, revised.updated), (1, 1));
-        let (value, provenance, observations): (f64, String, i64) = connection
-            .query_row(
-                "SELECT value, import_request_id, (SELECT count(*) FROM observed_value)
-             FROM observed_value WHERE series_id=?1 AND source_record_key=''",
-                [series_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    #[test]
+    fn view_prefers_curated_presence_even_when_null() {
+        let c = open(&path()).unwrap();
+        let s = pair(&c);
+        for (version, value) in [
+            ("provider_raw", Some(120.)),
+            ("provider_curated", Some(125.)),
+            ("local_curated", Some(123.)),
+        ] {
+            c.execute(
+                "INSERT INTO observed_value_versions VALUES(?1,'rain_daily','2020-01-01',?2,?3)",
+                params![s, version, value],
             )
             .unwrap();
-        assert_eq!(value, 0.4);
-        assert_eq!(provenance, second_request);
-        assert_eq!(observations, 2);
-
-        let failed_request = request(&connection, "2025-01-01");
-        let failed_manifest = create_manifest(
-            &connection,
-            &failed_request,
-            2025,
-            "2025-01-01",
-            "2025-01-01",
-            "fixture.zip",
+        }
+        let get = || {
+            c.query_row("SELECT value FROM observed_values", [], |r| {
+                r.get::<_, Option<f64>>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(get(), Some(123.));
+        c.execute(
+            "UPDATE observed_value_versions SET value=NULL WHERE version='local_curated'",
+            [],
         )
         .unwrap();
-        clear_staging(&connection).unwrap();
+        assert_eq!(get(), None);
+        c.execute(
+            "DELETE FROM observed_value_versions WHERE version='local_curated'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(get(), Some(125.));
+    }
+
+    #[test]
+    fn imports_update_versions_preserve_local_values_and_merge_adjacent_coverage() {
+        let mut c = open(&path()).unwrap();
+        let s = pair(&c);
+        let raw = StagedObservation {
+            station_number: s.clone(),
+            variable: "rain_daily".into(),
+            observed_at: "2020-01-01".into(),
+            version: "provider_raw".into(),
+            value: Some(1.),
+        };
+        let scope = coverage(
+            &s,
+            "2020-01-01T00:00:00.000000000-03:00",
+            "2020-01-03T00:00:00.000000000-03:00",
+        );
+        clear_staging(&c).unwrap();
+        stage_batch(&mut c, std::slice::from_ref(&raw)).unwrap();
+        assert_eq!(
+            apply_staged_import(&mut c, &ImportCounts::default(), &[scope])
+                .unwrap()
+                .inserted,
+            1
+        );
+        c.execute("INSERT INTO observed_value_versions VALUES(?1,'rain_daily','2020-01-01','local_curated',9)",[&s]).unwrap();
+        clear_staging(&c).unwrap();
         stage_batch(
-            &mut connection,
+            &mut c,
             &[StagedObservation {
-                series_id,
-                observed_at: "2025-01-02T00:00:00Z".to_owned(),
-                source_record_key: String::new(),
-                source_time: "2025-01-02 0000 UTC".to_owned(),
-                time_basis: "UTC".to_owned(),
-                value: Some(1.0),
-                source_value: "1".to_owned(),
-                source_unit: "mm".to_owned(),
-                quality_flags: "[]".to_owned(),
-                request_id: failed_request.clone(),
-                imported_at: now_text(),
+                value: Some(2.),
+                ..raw.clone()
             }],
         )
         .unwrap();
-        let invalid_coverage = [Coverage {
-            series_id: i64::MAX,
-            first_at: "2025-01-02T00:00:00Z".to_owned(),
-            last_at: "2025-01-02T00:00:00Z".to_owned(),
-            rows: 1,
-        }];
+        let next = coverage(
+            &s,
+            "2020-01-03T00:00:00.000000000-03:00",
+            "2020-01-04T00:00:00.000000000-03:00",
+        );
+        assert_eq!(
+            apply_staged_import(&mut c, &ImportCounts::default(), &[next])
+                .unwrap()
+                .updated,
+            1
+        );
+        let preferred: Option<f64> = c
+            .query_row("SELECT value FROM observed_values", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(preferred, Some(9.));
+        let coverage_count: i64 = c
+            .query_row("SELECT count(*) FROM retrieval_coverage", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(coverage_count, 1);
+        let end = "2020-01-04T00:00:00.000000000-03:00";
+        assert!(
+            uncovered_periods(
+                &c,
+                &s,
+                "rain_daily",
+                "2020-01-01T00:00:00.000000000-03:00",
+                end,
+                false
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            uncovered_periods(
+                &c,
+                &s,
+                "rain_daily",
+                "2020-01-01T00:00:00.000000000-03:00",
+                end,
+                true
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn failed_foreign_key_commit_rolls_back_values_and_no_data_coverage_can_commit() {
+        let mut c = open(&path()).unwrap();
+        let s = pair(&c);
+        clear_staging(&c).unwrap();
+        stage_batch(
+            &mut c,
+            &[StagedObservation {
+                station_number: s.clone(),
+                variable: "rain_daily".into(),
+                observed_at: "2020-01-01".into(),
+                version: "provider_raw".into(),
+                value: Some(1.),
+            }],
+        )
+        .unwrap();
         assert!(
             apply_staged_import(
-                &mut connection,
-                &failed_request,
-                failed_manifest,
+                &mut c,
                 &ImportCounts::default(),
-                &invalid_coverage,
-                &[],
-                Some("2025-01-02T00:00:00Z"),
-                Some("2025-01-02T00:00:00Z"),
+                &[coverage(
+                    "inmet:A001",
+                    "2020-01-01T00:00:00.000000000-03:00",
+                    "2020-01-02T00:00:00.000000000-03:00"
+                )]
             )
             .is_err()
         );
-        let count: i64 = connection
-            .query_row("SELECT count(*) FROM observed_value", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(count, 2);
-        let foreign_key_errors: i64 = connection
-            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
-                row.get(0)
+        let values: i64 = c
+            .query_row("SELECT count(*) FROM observed_value_versions", [], |r| {
+                r.get(0)
             })
             .unwrap();
-        assert_eq!(foreign_key_errors, 0);
-        assert_eq!(
-            latest_for_series(&connection, "A001", "v1")
-                .unwrap()
-                .as_deref(),
-            Some("2025-01-01")
-        );
-        finish_request(
-            &connection,
-            &failed_request,
-            "failed",
-            None,
-            Some("fixture failure"),
+        assert_eq!(values, 0);
+        clear_staging(&c).unwrap();
+        apply_staged_import(
+            &mut c,
+            &ImportCounts::default(),
+            &[coverage(
+                &s,
+                "2020-01-01T00:00:00.000000000-03:00",
+                "2020-01-02T00:00:00.000000000-03:00",
+            )],
         )
         .unwrap();
-        let status: String = connection
+        assert_eq!(
+            latest_coverage_end(&c, &s, "rain_daily")
+                .unwrap()
+                .as_deref(),
+            Some("2020-01-02T00:00:00.000000000-03:00")
+        );
+    }
+
+    #[test]
+    fn station_meaning_and_fixed_timezone_are_checked_without_losing_precision() {
+        let p = path();
+        let c = open_with_timezone(&p, Some("+02:00")).unwrap();
+        let s = pair(&c);
+        assert!(ensure_station_variable(&c, &s, "rain_daily", "hourly", "instant").is_err());
+        ensure_station_variable_with_definition(
+            &c,
+            &s,
+            "rain_daily",
+            "daily",
+            "total",
+            "measurement-type=automatic",
+        )
+        .unwrap();
+        assert!(
+            ensure_station_variable_with_definition(
+                &c,
+                &s,
+                "rain_daily",
+                "daily",
+                "total",
+                "measurement-type=manual",
+            )
+            .is_err()
+        );
+        assert!(open_with_timezone(&p, Some("-03:00")).is_err());
+        let nanos = "2020-01-01T14:00:00.123456789+02:00";
+        assert_eq!(
+            normalize_observed_at(&c, "2020-01-01T12:00:00.123456789Z", None).unwrap(),
+            nanos
+        );
+        assert_eq!(normalize_observed_at(&c, nanos, None).unwrap(), nanos);
+        assert_eq!(
+            normalize_observed_at(&c, "2020-01-01", None).unwrap(),
+            "2020-01-01"
+        );
+    }
+
+    #[test]
+    fn unresolved_no_data_definition_is_resolved_when_measurements_arrive() {
+        let p = path();
+        let c = open(&p).unwrap();
+        seed_variable(&c, "level_daily", "cm", "Daily water level").unwrap();
+        let station = store_station_for(
+            &c,
+            "ana",
+            "conventional",
+            "",
+            &Station {
+                code: "002".into(),
+                name: None,
+                municipality: None,
+                region: None,
+                uf: None,
+                latitude: None,
+                longitude: None,
+                elevation_m: None,
+                founded_on: None,
+            },
+        )
+        .unwrap();
+        ensure_station_variable_with_definition(
+            &c,
+            &station,
+            "level_daily",
+            "daily",
+            "as_published",
+            "",
+        )
+        .unwrap();
+        ensure_station_variable_with_definition(
+            &c,
+            &station,
+            "level_daily",
+            "daily",
+            "daily_mean",
+            "source_code=ana_stage_type1_md1_hnone_daily",
+        )
+        .unwrap();
+        let meaning: (String, String) = c
             .query_row(
-                "SELECT status FROM request WHERE request_id=?1",
-                [&failed_request],
-                |row| row.get(0),
+                "SELECT statistic,measurement_definition FROM station_variables WHERE station_number=?1 AND variable='level_daily'",
+                [&station],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(status, "failed");
-
-        drop(connection);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
-        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+        assert_eq!(
+            meaning,
+            (
+                "daily_mean".into(),
+                "source_code=ana_stage_type1_md1_hnone_daily".into()
+            )
+        );
+        drop(c);
+        let _ = std::fs::remove_file(p);
     }
 }

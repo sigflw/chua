@@ -16,10 +16,6 @@ use ring::{
     hmac,
     rand::{SecureRandom, SystemRandom},
 };
-use rusqlite::Connection;
-
-use crate::db;
-
 const PORTAL: &str = "https://www.snirh.gov.br/hidroweb/";
 pub(crate) const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 
@@ -48,7 +44,6 @@ impl RequestRateLimiter {
 
 #[derive(Debug)]
 pub(crate) struct BoundedBodyError {
-    pub(crate) bytes_read: u64,
     pub(crate) message: &'static str,
 }
 
@@ -81,13 +76,11 @@ pub(crate) fn portal_client() -> Result<Client> {
 
 impl PortalConfig {
     pub(crate) fn load(
-        connection: &Connection,
         client: &Client,
         request_id: &str,
         limiter: &mut RequestRateLimiter,
     ) -> Result<Self> {
         let page = fetch_public_text(
-            connection,
             client,
             request_id,
             limiter,
@@ -106,7 +99,6 @@ impl PortalConfig {
         let mut parse_failure = None;
         for script_url in scripts.into_iter().take(12) {
             let bytes = match fetch_public_text(
-                connection,
                 client,
                 request_id,
                 limiter,
@@ -201,7 +193,6 @@ impl PortalConfig {
 }
 
 pub(crate) fn fetch_public_text(
-    connection: &Connection,
     client: &Client,
     request_id: &str,
     limiter: &mut RequestRateLimiter,
@@ -211,12 +202,10 @@ pub(crate) fn fetch_public_text(
 ) -> Result<Vec<u8>> {
     for attempt_number in 1..=3 {
         limiter.wait();
-        let attempt =
-            db::begin_unlinked_attempt(connection, request_id, "GET", url, attempt_number)?;
         let response = match client.get(url).send() {
             Ok(response) => response,
             Err(_) => {
-                db::finish_attempt(connection, attempt, None, Some("transport error"), 0)?;
+                eprintln!("request={request_id} ANA GET attempt={attempt_number} transport_error");
                 if attempt_number < 3 {
                     thread::sleep(Duration::from_secs(attempt_number as u64));
                     continue;
@@ -229,13 +218,10 @@ pub(crate) fn fetch_public_text(
             let message = format!("transient HTTP status {}", status.as_u16());
             let delay = retry_after(&response)
                 .unwrap_or_else(|| Duration::from_secs(attempt_number as u64));
-            db::finish_attempt(
-                connection,
-                attempt,
-                Some(status.as_u16()),
-                Some(&message),
-                0,
-            )?;
+            eprintln!(
+                "request={request_id} ANA GET attempt={attempt_number} status={} retrying",
+                status.as_u16()
+            );
             if attempt_number < 3 {
                 ensure!(
                     delay <= MAX_RETRY_AFTER,
@@ -247,25 +233,19 @@ pub(crate) fn fetch_public_text(
             bail!("{context} failed: {message}")
         }
         if !status.is_success() {
-            db::finish_attempt(
-                connection,
-                attempt,
-                Some(status.as_u16()),
-                Some("HTTP response was not successful"),
-                0,
-            )?;
+            eprintln!(
+                "request={request_id} ANA GET attempt={attempt_number} status={}",
+                status.as_u16()
+            );
             bail!("{context} failed with HTTP status {}", status.as_u16());
         }
         let bytes = match read_bounded_response(response, limit as u64) {
             Ok(bytes) => bytes,
             Err(error) => {
-                db::finish_attempt(
-                    connection,
-                    attempt,
-                    Some(status.as_u16()),
-                    Some(error.message),
-                    error.bytes_read,
-                )?;
+                eprintln!(
+                    "request={request_id} ANA GET attempt={attempt_number} response_error={}",
+                    error.message
+                );
                 if attempt_number < 3 && error.retryable() {
                     thread::sleep(Duration::from_secs(attempt_number as u64));
                     continue;
@@ -275,13 +255,6 @@ pub(crate) fn fetch_public_text(
                 )
             }
         };
-        db::finish_attempt(
-            connection,
-            attempt,
-            Some(status.as_u16()),
-            None,
-            bytes.len() as u64,
-        )?;
         return Ok(bytes);
     }
     unreachable!("the bounded ANA public GET loop always returns or fails")
@@ -289,11 +262,9 @@ pub(crate) fn fetch_public_text(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fetch_public_authenticated_json(
-    connection: &Connection,
     client: &Client,
     portal: &PortalConfig,
     request_id: &str,
-    manifest_id: Option<i64>,
     limiter: &mut RequestRateLimiter,
     url: &str,
     limit: u64,
@@ -301,17 +272,6 @@ pub(crate) fn fetch_public_authenticated_json(
 ) -> Result<Vec<u8>> {
     for attempt_number in 1..=3 {
         limiter.wait();
-        let attempt = match manifest_id {
-            Some(manifest_id) => db::begin_attempt(
-                connection,
-                request_id,
-                manifest_id,
-                url,
-                attempt_number,
-                None,
-            )?,
-            None => db::begin_unlinked_attempt(connection, request_id, "GET", url, attempt_number)?,
-        };
         let authorization = portal.authorization()?;
         let response = match client
             .get(url)
@@ -325,7 +285,7 @@ pub(crate) fn fetch_public_authenticated_json(
         {
             Ok(response) => response,
             Err(_) => {
-                db::finish_attempt(connection, attempt, None, Some("transport error"), 0)?;
+                eprintln!("request={request_id} ANA GET attempt={attempt_number} transport_error");
                 if attempt_number < 3 {
                     thread::sleep(Duration::from_secs(attempt_number as u64));
                     continue;
@@ -338,13 +298,10 @@ pub(crate) fn fetch_public_authenticated_json(
             let message = format!("transient HTTP status {}", status.as_u16());
             let delay = retry_after(&response)
                 .unwrap_or_else(|| Duration::from_secs(attempt_number as u64));
-            db::finish_attempt(
-                connection,
-                attempt,
-                Some(status.as_u16()),
-                Some(&message),
-                0,
-            )?;
+            eprintln!(
+                "request={request_id} ANA GET attempt={attempt_number} status={} retrying",
+                status.as_u16()
+            );
             if attempt_number < 3 {
                 ensure!(
                     delay <= MAX_RETRY_AFTER,
@@ -356,25 +313,19 @@ pub(crate) fn fetch_public_authenticated_json(
             bail!("{context} failed: {message}")
         }
         if !status.is_success() {
-            db::finish_attempt(
-                connection,
-                attempt,
-                Some(status.as_u16()),
-                Some("HTTP response was not successful"),
-                0,
-            )?;
+            eprintln!(
+                "request={request_id} ANA GET attempt={attempt_number} status={}",
+                status.as_u16()
+            );
             bail!("{context} failed with HTTP status {}", status.as_u16());
         }
         let body = match read_bounded_response(response, limit) {
             Ok(body) => body,
             Err(error) => {
-                db::finish_attempt(
-                    connection,
-                    attempt,
-                    Some(status.as_u16()),
-                    Some(error.message),
-                    error.bytes_read,
-                )?;
+                eprintln!(
+                    "request={request_id} ANA GET attempt={attempt_number} response_error={}",
+                    error.message
+                );
                 if attempt_number < 3 && error.retryable() {
                     thread::sleep(Duration::from_secs(attempt_number as u64));
                     continue;
@@ -384,13 +335,6 @@ pub(crate) fn fetch_public_authenticated_json(
                 )
             }
         };
-        db::finish_attempt(
-            connection,
-            attempt,
-            Some(status.as_u16()),
-            None,
-            body.len() as u64,
-        )?;
         return Ok(body);
     }
     unreachable!("the bounded ANA public authenticated GET loop always returns or fails")
@@ -535,7 +479,6 @@ pub(crate) fn read_bounded_response(
     let expected_size = response.content_length();
     if expected_size.is_some_and(|size| size > limit) {
         return Err(BoundedBodyError {
-            bytes_read: 0,
             message: "response exceeds configured size limit",
         });
     }
@@ -551,7 +494,6 @@ pub(crate) fn read_bounded_response(
             Ok(size) => {
                 if bytes.len() as u64 + size as u64 > limit {
                     return Err(BoundedBodyError {
-                        bytes_read: bytes.len() as u64 + size as u64,
                         message: "response exceeds configured size limit",
                     });
                 }
@@ -560,7 +502,6 @@ pub(crate) fn read_bounded_response(
             Err(_) if expected_size == Some(bytes.len() as u64) => break,
             Err(_) => {
                 return Err(BoundedBodyError {
-                    bytes_read: bytes.len() as u64,
                     message: "response body read failed",
                 });
             }
@@ -568,7 +509,6 @@ pub(crate) fn read_bounded_response(
     }
     if expected_size.is_some_and(|size| size != bytes.len() as u64) {
         return Err(BoundedBodyError {
-            bytes_read: bytes.len() as u64,
             message: "response ended before its declared content length",
         });
     }

@@ -1,9 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use rusqlite::Connection;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::{adapters, db};
 
@@ -20,7 +24,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    Fetch(FetchArgs),
+    Fetch(Box<FetchArgs>),
     Status(StatusArgs),
 }
 
@@ -40,6 +44,13 @@ struct FetchArgs {
     end: String,
     #[arg(long)]
     variables: String,
+    #[arg(
+        long,
+        help = "Re-read the requested period even when successful coverage exists"
+    )]
+    refresh: bool,
+    #[arg(long, allow_hyphen_values = true, value_parser = db::validate_timezone, help = "Fixed database time offset (for example -03:00); choose on database creation")]
+    timezone: Option<String>,
     #[arg(
         long,
         help = "Maximum elapsed ANA telemetry request-window days, including one-day padding at each end (default: 3650; telemetry only)"
@@ -72,7 +83,7 @@ struct RunResults {
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Fetch(args) => run_fetch(args),
+        Command::Fetch(args) => run_fetch(*args),
         Command::Status(args) => {
             ensure!(
                 args.db.exists(),
@@ -88,26 +99,8 @@ pub fn run() -> Result<()> {
 fn run_fetch(args: FetchArgs) -> Result<()> {
     let telemetry_request_window_days = effective_telemetry_request_window_days(&args)?;
     let _run_lock = db::acquire_run_lock(&args.db)?;
-    let mut connection = db::open(&args.db)?;
-    db::reconcile_abandoned(&connection)?;
+    let mut connection = db::open_with_timezone(&args.db, args.timezone.as_deref())?;
     let request_id = db::request_id();
-    db::create_request(
-        &connection,
-        &request_id,
-        &args.provider,
-        &args.station_type,
-        &serde_json::json!({"requested": args.stations.as_str()}).to_string(),
-        &serde_json::json!({"requested": args.variables.as_str()}).to_string(),
-        &args.mode,
-        &args.start,
-        &args.end,
-    )?;
-    if let Some(days) = telemetry_request_window_days {
-        connection.execute(
-            "UPDATE request SET request_window_days=?2 WHERE request_id=?1",
-            rusqlite::params![request_id, days],
-        )?;
-    }
 
     let result = run_fetch_inner(
         &args,
@@ -119,22 +112,11 @@ fn run_fetch(args: FetchArgs) -> Result<()> {
         Ok(results) => {
             let status = if results.failures.is_empty() {
                 "completed"
-            } else if results.stations > 0
-                || db::completed_manifest_count(&connection, &request_id)? > 0
-            {
+            } else if results.stations > 0 {
                 "partial"
             } else {
                 "failed"
             };
-            let failure_summary =
-                (!results.failures.is_empty()).then(|| results.failures.join("; "));
-            db::finish_request(
-                &connection,
-                &request_id,
-                status,
-                Some(&serde_json::to_string(&results)?),
-                failure_summary.as_deref(),
-            )?;
             println!("request={} status={status}", request_id);
             let source_scope = if results.artifacts.is_empty() {
                 format!("years={}", join_years(&results.years))
@@ -171,21 +153,7 @@ fn run_fetch(args: FetchArgs) -> Result<()> {
             }
             Ok(())
         }
-        Err(error) => {
-            let status = if db::completed_manifest_count(&connection, &request_id)? > 0 {
-                "partial"
-            } else {
-                "failed"
-            };
-            db::finish_request(
-                &connection,
-                &request_id,
-                status,
-                None,
-                Some(&format!("{error:#}")),
-            )?;
-            Err(error)
-        }
+        Err(error) => Err(error),
     }
 }
 
@@ -197,6 +165,7 @@ fn run_fetch_inner(
 ) -> Result<RunResults> {
     let imported = if args.provider.eq_ignore_ascii_case("ana") {
         if args.station_type.eq_ignore_ascii_case("conventional") {
+            let downloads_dir = download_directory(&args.db)?;
             adapters::ana_hidroweb_conventional::run_fetch(
                 connection,
                 request_id,
@@ -205,7 +174,8 @@ fn run_fetch_inner(
                 &args.start,
                 &args.end,
                 &args.variables,
-                &download_directory(&args.db),
+                &downloads_dir,
+                args.refresh,
             )?
         } else {
             ensure!(
@@ -223,6 +193,7 @@ fn run_fetch_inner(
                 &args.end,
                 &args.variables,
                 request_window_days,
+                args.refresh,
             )?
         }
     } else {
@@ -236,6 +207,7 @@ fn run_fetch_inner(
             "station type {:?} is not implemented; use --station-type automatic",
             args.station_type
         );
+        let downloads_dir = download_directory(&args.db)?;
         adapters::inmet_automatic_archives::run_fetch(
             connection,
             request_id,
@@ -244,7 +216,8 @@ fn run_fetch_inner(
             &args.start,
             &args.end,
             &args.variables,
-            &download_directory(&args.db),
+            &downloads_dir,
+            args.refresh,
         )?
     };
     Ok(RunResults {
@@ -287,10 +260,18 @@ fn effective_telemetry_request_window_days(args: &FetchArgs) -> Result<Option<u6
     Ok(Some(days))
 }
 
-fn download_directory(database: &Path) -> PathBuf {
-    let mut name = database.as_os_str().to_os_string();
-    name.push(".downloads");
-    PathBuf::from(name)
+fn download_directory(database: &Path) -> Result<PathBuf> {
+    let canonical_database = fs::canonicalize(database).with_context(|| {
+        format!(
+            "resolving database identity for downloads at {}",
+            database.display()
+        )
+    })?;
+    let digest = Sha256::digest(canonical_database.as_os_str().as_encoded_bytes());
+    let identity = format!("{digest:x}");
+    Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("runs")
+        .join(format!("{identity}.downloads")))
 }
 
 fn join_years(years: &[i32]) -> String {
@@ -318,6 +299,8 @@ mod tests {
             start: "2020-01-01".to_owned(),
             end: "2020-01-01".to_owned(),
             variables: "all".to_owned(),
+            refresh: false,
+            timezone: None,
             request_window_days,
             db: PathBuf::from("unused.sqlite"),
         }
@@ -354,5 +337,62 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn timezone_offset_can_start_with_a_hyphen_as_a_separate_argument() {
+        let cli = Cli::try_parse_from([
+            "inmet-observations",
+            "fetch",
+            "--provider",
+            "ana",
+            "--station-type",
+            "telemetry",
+            "--stations",
+            "74100000",
+            "--mode",
+            "historical",
+            "--start",
+            "2026-01-01",
+            "--end",
+            "2026-01-01",
+            "--variables",
+            "all",
+            "--timezone",
+            "-03:00",
+        ])
+        .unwrap();
+        let Command::Fetch(args) = cli.command else {
+            panic!("fetch command was not parsed");
+        };
+        assert_eq!(args.timezone.as_deref(), Some("-03:00"));
+    }
+
+    #[test]
+    fn download_directories_use_canonical_database_identity() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("runs")
+            .join(format!("cli-download-identity-{}", std::process::id()));
+        let first_dir = root.join("first");
+        let second_dir = root.join("second");
+        fs::create_dir_all(&first_dir).unwrap();
+        fs::create_dir_all(&second_dir).unwrap();
+        let first_db = first_dir.join("observations.sqlite");
+        let second_db = second_dir.join("observations.sqlite");
+        fs::write(&first_db, b"first").unwrap();
+        fs::write(&second_db, b"second").unwrap();
+
+        let first_downloads = download_directory(&first_db).unwrap();
+        let second_downloads = download_directory(&second_db).unwrap();
+        assert_ne!(first_downloads, second_downloads);
+
+        #[cfg(unix)]
+        {
+            let alias = root.join("first-alias.sqlite");
+            std::os::unix::fs::symlink(&first_db, &alias).unwrap();
+            assert_eq!(download_directory(&alias).unwrap(), first_downloads);
+        }
+
+        fs::remove_dir_all(root).unwrap();
     }
 }

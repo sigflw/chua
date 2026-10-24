@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate};
 use csv::{ReaderBuilder, StringRecord};
 use encoding_rs::WINDOWS_1252;
 use reqwest::{
@@ -16,7 +16,6 @@ use reqwest::{
     header::{self, HeaderValue},
 };
 use rusqlite::Connection;
-use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 use crate::{
@@ -25,19 +24,14 @@ use crate::{
         self, MAX_RETRY_AFTER, PortalConfig, RequestRateLimiter, fetch_public_authenticated_json,
         is_transient_status, read_bounded_response, retry_after,
     },
-    db::{self, CheckedCoverage, Coverage, ImportCounts, StagedObservation, Station},
+    db::{self, CheckedCoverage, ImportCounts, StagedObservation, Station},
 };
 
 const PROVIDER: &str = "ana";
 const STATION_TYPE: &str = "conventional";
 const RAIN_PRODUCT: &str = "hidroweb-conventional-chuvas-csv";
-const CLIMATE_PRODUCT: &str = "hidroweb-conventional-clima-csv";
 const STAGE_PRODUCT: &str = "hidroweb-conventional-cotas-csv";
 const DISCHARGE_PRODUCT: &str = "hidroweb-conventional-vazoes-csv";
-const SUMMARY_PRODUCT: &str = "hidroweb-conventional-resumo-descarga-csv";
-const SEDIMENT_PRODUCT: &str = "hidroweb-conventional-sedimentos-csv";
-const WATER_QUALITY_PRODUCT: &str = "hidroweb-conventional-qualidade-agua-csv";
-const ARCHIVE_PRODUCT: &str = "hidroweb-conventional-station-csv-archive";
 const API: &str = "https://www.snirh.gov.br/hidroweb/rest/api/";
 const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 32;
@@ -47,176 +41,6 @@ const STAGE_BATCH_ROWS: usize = 1_000;
 const CATALOG_PAGE_SIZE: usize = 100;
 const MAX_CATALOG_STATIONS: usize = 100_000;
 const MAX_CATALOG_PAGES: usize = 1_000;
-
-const SUMMARY_FIELDS: &[(&str, &str)] = &[
-    ("Cota", "cm"),
-    ("Vazao", "m3/s"),
-    ("AreaMolhada", "m2"),
-    ("Largura", "m"),
-    ("VelMedia", "m/s"),
-    ("Profundidade", "m"),
-];
-const SEDIMENT_FIELDS: &[(&str, &str)] = &[
-    ("Cota", "cm"),
-    ("Vazao", "m3/s"),
-    ("AreaMolhada", "m2"),
-    ("Largura", "m"),
-    ("VelMedia", "m/s"),
-    ("ConcentracaoMatSuspensao", "ppm (mg/L)"),
-    ("CotaDeMedicao", "cm"),
-    ("TemperaturaDaAgua", "°C"),
-    ("ConcentracaoDaAmostraExtra", "ppm (mg/L)"),
-    ("CondutividadeEletrica", "uS/cm at 20°C"),
-];
-const WATER_QUALITY_FIELDS: &[&str] = &[
-    "TempAr",
-    "TempAmostra",
-    "pH",
-    "Cor",
-    "Turbidez",
-    "CondutividadeEletrica",
-    "DurezaTotal",
-    "Dureza",
-    "DQO",
-    "DBO",
-    "OD",
-    "SolTotais",
-    "SolFixos",
-    "SolVolateis",
-    "SolSuspensaoTotais",
-    "SolSuspensaoFixos",
-    "SolSuspensaoVolateis",
-    "SolDissolvidosTotais",
-    "SolDissolvidosFixos",
-    "SolDissolvidosVolateis",
-    "SolSedimentaveis",
-    "Detergentes",
-    "AlcalinidadeCO3",
-    "AlcalinidadeHCO3",
-    "AlcalinidadeOH",
-    "Cloretos",
-    "Sulfatos",
-    "Sulfetos",
-    "Fluoretos",
-    "FosfatoTotal",
-    "Cianetos",
-    "NitrogenioTotal",
-    "AmoniaNaoIonizavel",
-    "NitrogenioAmoniacal",
-    "Nitratos",
-    "Nitritos",
-    "CompostosOrganoclorados",
-    "CompostosOrganofosforados",
-    "Aluminio",
-    "Arsenio",
-    "Cadmio",
-    "Chumbo",
-    "Cobre",
-    "CromoTrivalente",
-    "CromoHexavalente",
-    "Manganes",
-    "Mercurio",
-    "Niquel",
-    "Zinco",
-    "IndiceFenois",
-    "ColiformesTotais",
-    "ColiformesFecais",
-    "CloroResidual",
-    "Bario",
-    "Berilio",
-    "Boro",
-    "Cobalto",
-    "Estanho",
-    "Litio",
-    "Prata",
-    "Selenio",
-    "UranioTotal",
-    "Vanadio",
-    "Benzeno",
-    "BenzoAPireno",
-    "n11Dicloroeteno",
-    "n12Dicloroetano",
-    "Pentaclorofenol",
-    "Tetracloroeteno",
-    "Tricloroeteno",
-    "TetracloretoCarbono",
-    "n246Triclorofenol",
-    "Aldrin",
-    "Clordano",
-    "DDT",
-    "Dieldrin",
-    "Endrin",
-    "Endossulfan",
-    "EpoxidoHeptacloro",
-    "Heptacloro",
-    "Lindano",
-    "Metoxicloro",
-    "DodecacloroNonacloro",
-    "BifenilasPolicloradas",
-    "Toxafeno",
-    "Demeton",
-    "Gution",
-    "Malation",
-    "Paration",
-    "Carbaril",
-    "Acido24Diclorofenoxiacetico",
-    "n245TP",
-    "n245T",
-    "BHC",
-    "Ethion",
-    "DySystonDisulfton",
-    "Phosdrin",
-    "DDEPP",
-    "AzinfosEtil",
-    "Diazinon",
-    "EstreptococosFecais",
-    "Salmonelas",
-    "Colifagos",
-    "BacteriasHeterotroficas",
-    "Protozoarios",
-    "Fungos",
-    "Algas",
-    "ContagemBacteriasPlaca",
-    "Clorofila",
-    "OleosGraxas",
-    "AlcalinidadeTotal",
-    "CarbonoOrganicoTotal",
-    "Hidrocarbonetos",
-    "OrtofosfatoTotal",
-    "CromoTotal",
-    "MetilParation",
-    "NitrogenioOrganico",
-    "SodioTotal",
-    "MagnesioTotal",
-    "SilicaDissolvida",
-    "PotassioTotal",
-    "CalcioTotal",
-    "FerroTotal",
-    "DescargaLiquida",
-    "FosforoTotal",
-    "BismutoTotal",
-    "Acidez",
-    "NitrogenioTotalKJELDAHL",
-    "NitrogenioAlbuminoide",
-    "Transparencia",
-    "EnteroBacteriasPatogenicas",
-    "ZooplanctonTotal",
-    "Amoniaco",
-    "IQA",
-    "ColiformesTermotolerantes",
-    "Escherichia",
-    "Aluminiodissolvido",
-    "Borodissolvido",
-    "Cianetolivre",
-    "Cobredissolvido",
-    "CondutividadeEspecifica",
-    "Densidadecianobacterias",
-    "Durezamagnesio",
-    "FerroDissolvido",
-    "FitoplanctonQuantitativo",
-    "ODsaturacao",
-    "ParametroProfundidade",
-];
 
 #[derive(Clone, Copy)]
 enum StartSpec {
@@ -237,13 +61,6 @@ struct VariableInfo {
 }
 
 #[derive(Default)]
-struct Range {
-    first: Option<String>,
-    last: Option<String>,
-    rows: u64,
-}
-
-#[derive(Default)]
 struct StreamCoverage {
     requested_rows: u64,
     available_through: Option<String>,
@@ -252,23 +69,12 @@ struct StreamCoverage {
 #[derive(Default)]
 struct ParseSummary {
     counts: ImportCounts,
-    coverage: HashMap<i64, Range>,
-    checked: HashMap<i64, (String, String)>,
-    actual_start: Option<String>,
-    actual_end: Option<String>,
+    checked: HashMap<(String, String), Vec<(String, String)>>,
     resolved_starts: BTreeMap<String, String>,
     streams: BTreeMap<String, StreamCoverage>,
     variables: BTreeSet<String>,
     warnings: Vec<String>,
     invalid_calendar_daily_values: BTreeMap<String, u64>,
-    unverified_measurement_units: BTreeSet<String>,
-    ambiguous_source_cells: BTreeMap<String, u64>,
-}
-
-#[derive(Clone)]
-struct ClimateParameter {
-    description: String,
-    unit: String,
 }
 
 struct SourceMetadata {
@@ -278,11 +84,6 @@ struct SourceMetadata {
     discharge_methods: HashMap<String, String>,
     daily_modes: HashMap<String, String>,
     statuses: HashMap<String, String>,
-    climate_parameters: HashMap<String, ClimateParameter>,
-    measurement_methods: HashMap<String, String>,
-    horizontal_positions: HashMap<String, String>,
-    vertical_positions: HashMap<String, String>,
-    rain_during_sampling: HashMap<String, String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -295,6 +96,7 @@ pub fn run_fetch(
     end_arg: &str,
     variables_arg: &str,
     downloads_dir: &Path,
+    refresh: bool,
 ) -> Result<FetchResult> {
     ensure!(
         mode.eq_ignore_ascii_case("historical") || mode.eq_ignore_ascii_case("incremental"),
@@ -303,7 +105,7 @@ pub fn run_fetch(
     let selected_stations = parse_stations(stations_arg)?;
     let all_stations = selected_stations.is_none();
     let start_spec = parse_start(start_arg)?;
-    let today = Utc::now().date_naive();
+    let today = db::today(connection)?;
     let end = if end_arg.eq_ignore_ascii_case("now") {
         today
     } else {
@@ -312,30 +114,20 @@ pub fn run_fetch(
     };
     ensure!(
         end <= today,
-        "--end resolves to {end}, after the current UTC date {today}"
+        "--end resolves to {end}, after the current database-timezone date {today}"
     );
     let variable_filter = parse_variables(variables_arg)?;
-    if let Some(filter) = &variable_filter {
-        validate_variable_filter(filter)?;
-    }
     if let StartSpec::Date(start) = start_spec {
         ensure!(start <= end, "resolved start {start} is after end {end}");
     }
 
-    db::register_provider(
-        connection,
-        PROVIDER,
-        "Agência Nacional de Águas e Saneamento Básico",
-        "https://www.gov.br/ana/",
-    )?;
     let client = ana_hidroweb::portal_client()?;
     let mut limiter = RequestRateLimiter::default();
-    let portal = PortalConfig::load(connection, &client, request_id, &mut limiter)?;
+    let portal = PortalConfig::load(&client, request_id, &mut limiter)?;
     let (stations, station_metadata) = match selected_stations {
         Some(stations) => (stations, HashMap::new()),
         None => {
-            let catalog =
-                catalog_stations(connection, &client, &portal, request_id, &mut limiter, API)?;
+            let catalog = catalog_stations(&client, &portal, request_id, &mut limiter, API)?;
             let metadata = catalog
                 .iter()
                 .cloned()
@@ -351,20 +143,41 @@ pub fn run_fetch(
     let mut counts = ImportCounts::default();
     let mut variables = BTreeSet::new();
     let mut warnings = Vec::new();
-    cleanup_failed_downloads(connection, request_id, downloads_dir, &mut warnings)?;
     let mut artifacts = Vec::new();
-    let mut all_resolved = BTreeMap::new();
     let mut failures = Vec::new();
 
     for station_code in &stations {
+        let has_gaps = match station_gap_result(
+            station_code,
+            station_has_gaps(
+                connection,
+                station_code,
+                start_spec,
+                end,
+                variable_filter.as_ref(),
+                refresh,
+            ),
+            all_stations,
+            &mut failures,
+        )? {
+            Some(has_gaps) => has_gaps,
+            None => continue,
+        };
+        if !has_gaps {
+            artifacts.push(station_code.clone());
+            variables.extend(
+                variable_filter
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|filter| filter.iter().cloned()),
+            );
+            continue;
+        }
         let artifact = match download_station(
-            connection,
             &client,
             &portal,
             request_id,
             station_code,
-            start_arg,
-            &end.format("%Y-%m-%d").to_string(),
             downloads_dir,
             &mut limiter,
         ) {
@@ -376,27 +189,20 @@ pub fn run_fetch(
             Err(error) => return Err(error),
         };
         db::clear_staging(connection)?;
-        db::mark_manifest_importing(connection, artifact.manifest_id)?;
 
         let parsed = match parse_archive(
             connection,
             &artifact.path,
             artifact.size,
-            request_id,
             station_code,
             station_metadata.get(station_code),
             start_spec,
             end,
             variable_filter.as_ref(),
+            refresh,
         ) {
             Ok(parsed) => parsed,
             Err(error) => {
-                db::update_manifest_parse_failure(
-                    connection,
-                    artifact.manifest_id,
-                    &ImportCounts::default(),
-                    &format!("{error:#}"),
-                )?;
                 remove_downloaded_archive(&artifact.path, station_code, &mut warnings);
                 if all_stations {
                     db::clear_staging(connection)?;
@@ -406,9 +212,6 @@ pub fn run_fetch(
                 return Err(error).with_context(|| format!("parsing ANA station {station_code}"));
             }
         };
-        for (key, value) in &parsed.resolved_starts {
-            all_resolved.insert(key.clone(), value.clone());
-        }
         warnings.extend(station_warnings(
             station_code,
             mode,
@@ -418,57 +221,23 @@ pub fn run_fetch(
         ));
         variables.extend(parsed.variables.iter().cloned());
         warnings.extend(parsed.warnings.iter().cloned());
-        let warning_list = serde_json::to_string(&warnings)?;
-        db::update_resolution(
-            connection,
-            request_id,
-            &serde_json::to_string(&all_resolved)?,
-            &end.format("%Y-%m-%d").to_string(),
-            &warning_list,
-        )?;
-        let coverage = parsed
-            .coverage
-            .into_iter()
-            .filter_map(|(series_id, range)| {
-                Some(Coverage {
-                    series_id,
-                    first_at: range.first?,
-                    last_at: range.last?,
-                    rows: range.rows,
-                })
-            })
-            .collect::<Vec<_>>();
         let checked = parsed
             .checked
             .into_iter()
-            .map(
-                |(series_id, (requested_start, checked_through))| CheckedCoverage {
-                    series_id,
-                    requested_start,
-                    checked_through,
-                },
-            )
+            .flat_map(|((station_number, variable), ranges)| {
+                ranges.into_iter().map(move |(start, end)| CheckedCoverage {
+                    station_number: station_number.clone(),
+                    variable: variable.clone(),
+                    start,
+                    end,
+                })
+            })
             .collect::<Vec<_>>();
         let mut station_counts = parsed.counts;
         station_counts.fetched_bytes = artifact.size;
-        let applied = match db::apply_staged_import(
-            connection,
-            request_id,
-            artifact.manifest_id,
-            &station_counts,
-            &coverage,
-            &checked,
-            parsed.actual_start.as_deref(),
-            parsed.actual_end.as_deref(),
-        ) {
+        let applied = match db::apply_staged_import(connection, &station_counts, &checked) {
             Ok(applied) => applied,
             Err(error) => {
-                db::update_manifest_parse_failure(
-                    connection,
-                    artifact.manifest_id,
-                    &station_counts,
-                    &format!("{error:#}"),
-                )?;
                 remove_downloaded_archive(&artifact.path, station_code, &mut warnings);
                 return Err(error).context("committing ANA observations and synchronization state");
             }
@@ -505,8 +274,73 @@ pub fn run_fetch(
     })
 }
 
+fn station_has_gaps(
+    connection: &Connection,
+    station_code: &str,
+    start_spec: StartSpec,
+    end: NaiveDate,
+    variable_filter: Option<&HashSet<String>>,
+    refresh: bool,
+) -> Result<bool> {
+    let station_number = format!("ana:{station_code}");
+    let variables = variable_filter.cloned().unwrap_or_else(|| {
+        ["rain_daily", "level_daily", "flow_daily"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    });
+    let mut variables = variables.into_iter().collect::<Vec<_>>();
+    variables.sort();
+    let end_boundary = db::midnight_boundary(
+        connection,
+        end.succ_opt().context("end date cannot be advanced")?,
+    )?;
+    let mut has_gaps = false;
+    for variable in variables {
+        let start = match start_spec {
+            StartSpec::Date(date) => date,
+            StartSpec::Latest => {
+                let latest = db::latest_coverage_end(connection, &station_number, &variable)?
+                    .with_context(|| format!("--start latest has no successful ANA coverage for {station_code}/{variable}"))?;
+                checkpoint_date(&latest)?
+                    .min(end.succ_opt().context("end date cannot be advanced")?)
+            }
+        };
+        let start_boundary = db::midnight_boundary(connection, start)?;
+        if start_boundary < end_boundary
+            && !db::uncovered_periods(
+                connection,
+                &station_number,
+                &variable,
+                &start_boundary,
+                &end_boundary,
+                refresh,
+            )?
+            .is_empty()
+        {
+            has_gaps = true;
+        }
+    }
+    Ok(has_gaps)
+}
+
+fn station_gap_result(
+    station_code: &str,
+    result: Result<bool>,
+    all_stations: bool,
+    failures: &mut Vec<String>,
+) -> Result<Option<bool>> {
+    match result {
+        Ok(has_gaps) => Ok(Some(has_gaps)),
+        Err(error) if all_stations => {
+            failures.push(format!("{station_code}: {error:#}"));
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 struct DownloadedStation {
-    manifest_id: i64,
     path: PathBuf,
     size: u64,
 }
@@ -517,58 +351,6 @@ fn remove_downloaded_archive(path: &Path, station_code: &str, warnings: &mut Vec
             "could not remove temporary ANA archive for station {station_code}: {error}"
         ));
     }
-}
-
-fn cleanup_failed_downloads(
-    connection: &Connection,
-    request_id: &str,
-    downloads_dir: &Path,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
-    let owned_directory = fs::canonicalize(downloads_dir).with_context(|| {
-        format!(
-            "resolving ANA download directory {}",
-            downloads_dir.display()
-        )
-    })?;
-    let mut statement = connection.prepare(
-        "SELECT local_path FROM manifest
-         WHERE provider=?1 AND product=?2 AND status='failed' AND request_id<>?3",
-    )?;
-    let paths = statement
-        .query_map([PROVIDER, ARCHIVE_PRODUCT, request_id], |row| {
-            row.get::<_, String>(0)
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(statement);
-    for stored_path in paths {
-        let path = PathBuf::from(stored_path);
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let parent = path
-            .parent()
-            .and_then(|parent| fs::canonicalize(parent).ok());
-        if parent.as_deref() != Some(owned_directory.as_path())
-            || !name.starts_with("ana-")
-            || !name.ends_with(".zip")
-        {
-            continue;
-        }
-        let mut partial_name = name.to_owned();
-        partial_name.push_str(".part");
-        for stale_path in [path, owned_directory.join(partial_name)] {
-            match fs::remove_file(stale_path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => warnings.push(
-                    "could not remove a temporary ANA archive from an earlier failed request"
-                        .to_owned(),
-                ),
-            }
-        }
-    }
-    Ok(())
 }
 
 fn parse_stations(value: &str) -> Result<Option<Vec<String>>> {
@@ -609,7 +391,12 @@ fn parse_start(value: &str) -> Result<StartSpec> {
 
 fn parse_variables(value: &str) -> Result<Option<HashSet<String>>> {
     if value.eq_ignore_ascii_case("all") {
-        return Ok(None);
+        return Ok(Some(
+            ["rain_daily", "level_daily", "flow_daily"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        ));
     }
     let mut variables = HashSet::new();
     for variable in value.split(',').map(str::trim) {
@@ -624,6 +411,10 @@ fn parse_variables(value: &str) -> Result<Option<HashSet<String>>> {
             variables.insert(variable.to_owned()),
             "duplicate ANA variable {variable}"
         );
+        ensure!(
+            ["rain_daily", "level_daily", "flow_daily"].contains(&variable),
+            "ANA conventional supports only rain_daily, level_daily, and flow_daily; {variable:?} is unsupported"
+        );
     }
     ensure!(
         !variables.is_empty(),
@@ -633,7 +424,6 @@ fn parse_variables(value: &str) -> Result<Option<HashSet<String>>> {
 }
 
 fn catalog_stations(
-    connection: &Connection,
     client: &Client,
     portal: &PortalConfig,
     request_id: &str,
@@ -647,11 +437,9 @@ fn catalog_stations(
     for page in 0..MAX_CATALOG_PAGES {
         let url = format!("{api}dadosHistoricos?page={page}&size={CATALOG_PAGE_SIZE}");
         let body = fetch_public_authenticated_json(
-            connection,
             client,
             portal,
             request_id,
-            None,
             limiter,
             &url,
             4 * 1024 * 1024,
@@ -833,13 +621,10 @@ fn state_abbreviation(name: &str) -> Option<String> {
 
 #[allow(clippy::too_many_arguments)]
 fn download_station(
-    connection: &Connection,
     client: &Client,
     portal: &PortalConfig,
     request_id: &str,
     station_code: &str,
-    requested_start: &str,
-    requested_end: &str,
     downloads_dir: &Path,
     limiter: &mut RequestRateLimiter,
 ) -> Result<DownloadedStation> {
@@ -850,26 +635,8 @@ fn download_station(
     let file_name = format!("ana-{request_id}-{station_code}.zip");
     let path = downloads_dir.join(&file_name);
     let partial_path = downloads_dir.join(format!("{file_name}.part"));
-    let manifest_id = db::create_provider_manifest(
-        connection,
-        request_id,
-        PROVIDER,
-        ARCHIVE_PRODUCT,
-        station_code,
-        requested_start,
-        requested_end,
-        &path.to_string_lossy(),
-    )?;
     for attempt_number in 1..=3 {
         limiter.wait();
-        let attempt_id = db::begin_attempt(
-            connection,
-            request_id,
-            manifest_id,
-            &url,
-            attempt_number,
-            None,
-        )?;
         let authorization = portal.authorization()?;
         let response = match client
             .get(&url)
@@ -883,13 +650,13 @@ fn download_station(
         {
             Ok(response) => response,
             Err(_) => {
-                db::finish_attempt(connection, attempt_id, None, Some("transport error"), 0)?;
+                eprintln!(
+                    "request={request_id} station={station_code} ANA archive attempt={attempt_number} transport_error"
+                );
                 if attempt_number < 3 {
                     thread::sleep(Duration::from_secs(attempt_number as u64));
                     continue;
                 }
-                let message = "public ANA archive transport error";
-                db::update_manifest_failure(connection, manifest_id, message)?;
                 bail!(
                     "downloading ANA station {station_code} archive failed: public endpoint transport error"
                 );
@@ -900,35 +667,26 @@ fn download_station(
             let delay = retry_after(&response)
                 .unwrap_or_else(|| Duration::from_secs(attempt_number as u64));
             let message = format!("transient HTTP status {}", status.as_u16());
-            db::finish_attempt(
-                connection,
-                attempt_id,
-                Some(status.as_u16()),
-                Some(&message),
-                0,
-            )?;
+            eprintln!(
+                "request={request_id} station={station_code} ANA archive attempt={attempt_number} status={} retrying",
+                status.as_u16()
+            );
             if attempt_number < 3 {
                 if delay > MAX_RETRY_AFTER {
                     let message = "public ANA endpoint requested Retry-After longer than five minutes; not retrying";
-                    db::update_manifest_failure(connection, manifest_id, message)?;
                     bail!("downloading ANA station {station_code} archive failed: {message}");
                 }
                 thread::sleep(delay);
                 continue;
             }
-            db::update_manifest_failure(connection, manifest_id, &message)?;
             bail!("downloading ANA station {station_code} archive failed: {message}");
         }
         if !status.is_success() {
             let message = format!("HTTP status {}", status.as_u16());
-            db::finish_attempt(
-                connection,
-                attempt_id,
-                Some(status.as_u16()),
-                Some(&message),
-                0,
-            )?;
-            db::update_manifest_failure(connection, manifest_id, &message)?;
+            eprintln!(
+                "request={request_id} station={station_code} ANA archive attempt={attempt_number} status={}",
+                status.as_u16()
+            );
             bail!("downloading ANA station {station_code} archive failed: {message}");
         }
         let expected_size = response.content_length();
@@ -937,51 +695,23 @@ fn download_station(
                 "response exceeds the {}-byte download limit",
                 MAX_DOWNLOAD_BYTES
             );
-            db::finish_attempt(
-                connection,
-                attempt_id,
-                Some(status.as_u16()),
-                Some(&message),
-                0,
-            )?;
-            db::update_manifest_failure(connection, manifest_id, &message)?;
             bail!("downloading ANA station {station_code} archive failed: {message}");
         }
-        db::update_manifest_response(
-            connection,
-            manifest_id,
-            None,
-            None,
-            expected_size,
-            "downloading",
-        )?;
         let body = match read_bounded_response(response, MAX_DOWNLOAD_BYTES) {
             Ok(body) => body,
             Err(error) => {
                 let message =
                     "response exceeded the download limit or ended before its declared length";
-                db::finish_attempt(
-                    connection,
-                    attempt_id,
-                    Some(status.as_u16()),
-                    Some(message),
-                    error.bytes_read,
-                )?;
+                eprintln!(
+                    "request={request_id} station={station_code} ANA archive attempt={attempt_number} response_error={message}"
+                );
                 if attempt_number < 3 && error.retryable() {
                     thread::sleep(Duration::from_secs(attempt_number as u64));
                     continue;
                 }
-                db::update_manifest_failure(connection, manifest_id, message)?;
                 bail!("downloading ANA station {station_code} archive failed: {message}");
             }
         };
-        db::finish_attempt(
-            connection,
-            attempt_id,
-            Some(status.as_u16()),
-            None,
-            body.len() as u64,
-        )?;
         let write_result = (|| -> Result<()> {
             let mut output = OpenOptions::new()
                 .write(true)
@@ -998,22 +728,9 @@ fn download_station(
         })();
         if let Err(error) = write_result {
             let _ = fs::remove_file(&partial_path);
-            db::update_manifest_failure(
-                connection,
-                manifest_id,
-                "could not persist downloaded ANA archive",
-            )?;
-            return Err(error);
-        }
-        let sha256 = format!("{:x}", Sha256::digest(&body));
-        if let Err(error) =
-            db::update_manifest_downloaded(connection, manifest_id, body.len() as u64, &sha256)
-        {
-            let _ = fs::remove_file(&path);
             return Err(error);
         }
         return Ok(DownloadedStation {
-            manifest_id,
             path,
             size: body.len() as u64,
         });
@@ -1026,12 +743,12 @@ fn parse_archive(
     connection: &mut Connection,
     path: &Path,
     archive_size: u64,
-    request_id: &str,
     station_code: &str,
     station_metadata: Option<&Station>,
     start_spec: StartSpec,
     end: NaiveDate,
     variable_filter: Option<&HashSet<String>>,
+    refresh: bool,
 ) -> Result<ParseSummary> {
     let mut archive = ZipArchive::new(File::open(path)?)?;
     ensure!(!archive.is_empty(), "ANA archive contains no files");
@@ -1051,7 +768,7 @@ fn parse_archive(
         founded_on: None,
     });
     station.code = station_code.to_owned();
-    let station_id = db::store_station_for(
+    let station_number = db::store_station_for(
         connection,
         PROVIDER,
         STATION_TYPE,
@@ -1062,15 +779,14 @@ fn parse_archive(
     summary.counts.fetched_bytes = archive_size;
     let mut state = ParseState {
         connection,
-        request_id,
         station_code,
-        station_id,
+        station_number,
         start_spec,
         end,
         variable_filter,
+        refresh,
         summary: &mut summary,
         series: HashMap::new(),
-        annual_values: HashMap::new(),
         staged: Vec::new(),
     };
     let mut names = HashSet::new();
@@ -1095,21 +811,20 @@ fn parse_archive(
         );
         let product = if name == format!("{station_code}_Chuvas.csv") {
             Some(RAIN_PRODUCT)
-        } else if name == format!("{station_code}_Clima.csv") {
-            Some(CLIMATE_PRODUCT)
         } else if name == format!("{station_code}_Cotas.csv") {
             Some(STAGE_PRODUCT)
         } else if name == format!("{station_code}_Vazoes.csv") {
             Some(DISCHARGE_PRODUCT)
-        } else if name == format!("{station_code}_ResumoDescarga.csv") {
-            Some(SUMMARY_PRODUCT)
-        } else if name == format!("{station_code}_Sedimentos.csv") {
-            Some(SEDIMENT_PRODUCT)
-        } else if name == format!("{station_code}_QualAgua.csv") {
-            Some(WATER_QUALITY_PRODUCT)
-        } else if ["CurvaDescarga.csv", "PerfilTransversal.csv"]
-            .iter()
-            .any(|suffix| name == format!("{station_code}_{suffix}"))
+        } else if [
+            "Clima.csv",
+            "ResumoDescarga.csv",
+            "Sedimentos.csv",
+            "QualAgua.csv",
+            "CurvaDescarga.csv",
+            "PerfilTransversal.csv",
+        ]
+        .iter()
+        .any(|suffix| name == format!("{station_code}_{suffix}"))
         {
             unparsed_products.push(name.clone());
             None
@@ -1151,146 +866,11 @@ fn parse_archive(
     drop(state);
     if !unparsed_products.is_empty() {
         summary.warnings.push(format!(
-            "ANA station {station_code}: source product files were not imported: {}. CurvaDescarga and PerfilTransversal are excluded from observation-series parsing; `--variables all` covers the seven parsed CSV products.",
+            "ANA station {station_code}: source product files were not imported: {}. Conventional imports support only daily rainfall, level, and discharge fields from Chuvas, Cotas, and Vazoes.",
             unparsed_products.join(", ")
         ));
     }
-    if !summary.unverified_measurement_units.is_empty() {
-        summary.warnings.push(format!(
-            "ANA station {station_code}: QualAgua source measurement fields have no unit verified in the 2012 ANA data dictionary: {}. Values and source statuses were retained with unit_unverified.",
-            summary
-                .unverified_measurement_units
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-    for (field, count) in &summary.ambiguous_source_cells {
-        summary.warnings.push(format!(
-            "ANA station {station_code}: {count} {field} source cells have conflicting blank and zero values across duplicate records; the stored observation is NULL and both raw variants are retained in quality flags."
-        ));
-    }
     Ok(summary)
-}
-
-fn validate_variable_filter(filter: &HashSet<String>) -> Result<()> {
-    const CLIMATE_PARAMETERS: &[&str] = &[
-        "10", "11", "12", "20", "21", "22", "30", "31", "32", "40", "41", "42", "43", "50", "51",
-        "52", "60", "61", "62", "70", "71", "80", "90", "91", "92", "100",
-    ];
-    for code in filter {
-        let valid_rain = [
-            "daily",
-            "monthly_total",
-            "monthly_maximum",
-            "monthly_rain_days",
-            "annual_total_reported",
-        ]
-        .iter()
-        .any(|suffix| (1..=3).any(|method| code == &format!("ana_rain_type{method}_{suffix}")));
-        if valid_rain {
-            continue;
-        }
-        if validate_level_or_flow_variable(code) {
-            continue;
-        }
-        if validate_measurement_variable(code) {
-            continue;
-        }
-        let Some(rest) = code.strip_prefix("ana_climate_p") else {
-            bail!("unsupported ANA variable code {code:?}");
-        };
-        let Some((parameter, rest)) = rest.split_once("_h") else {
-            bail!("unsupported ANA variable code {code:?}");
-        };
-        ensure!(
-            CLIMATE_PARAMETERS.contains(&parameter),
-            "unsupported ANA climate parameter in variable code {code:?}"
-        );
-        let Some((hour, suffix)) = rest.split_once('_') else {
-            bail!("unsupported ANA variable code {code:?}");
-        };
-        ensure!(
-            hour.len() == 4
-                && hour.bytes().all(|byte| byte.is_ascii_digit())
-                && chrono::NaiveTime::parse_from_str(
-                    &format!("{}:{}", &hour[..2], &hour[2..]),
-                    "%H:%M"
-                )
-                .is_ok(),
-            "unsupported ANA source hour in variable code {code:?}"
-        );
-        ensure!(
-            matches!(
-                suffix,
-                "daily"
-                    | "monthly_maximum"
-                    | "monthly_minimum"
-                    | "monthly_mean"
-                    | "monthly_total"
-                    | "monthly_rain_days"
-            ),
-            "unsupported ANA climate statistic in variable code {code:?}"
-        );
-    }
-    Ok(())
-}
-
-fn validate_measurement_variable(code: &str) -> bool {
-    SUMMARY_FIELDS
-        .iter()
-        .any(|(column, _)| code == format!("ana_resumodescarga_{}", column.to_ascii_lowercase()))
-        || SEDIMENT_FIELDS
-            .iter()
-            .any(|(column, _)| code == format!("ana_sedimentos_{}", column.to_ascii_lowercase()))
-        || WATER_QUALITY_FIELDS
-            .iter()
-            .any(|column| code == format!("ana_qualagua_{}", column.to_ascii_lowercase()))
-}
-
-fn validate_level_or_flow_variable(code: &str) -> bool {
-    let Some(rest) = code
-        .strip_prefix("ana_stage_type")
-        .or_else(|| code.strip_prefix("ana_discharge_method"))
-    else {
-        return false;
-    };
-    let Some((measurement, rest)) = rest.split_once("_md") else {
-        return false;
-    };
-    if !measurement
-        .parse::<u8>()
-        .is_ok_and(|value| (1..=5).contains(&value))
-    {
-        return false;
-    }
-    let Some((daily_mode, rest)) = rest.split_once("_h") else {
-        return false;
-    };
-    if !matches!(daily_mode, "0" | "1") {
-        return false;
-    }
-    let Some((hour, statistic)) = rest.split_once('_') else {
-        return false;
-    };
-    let valid_hour = hour == "none"
-        || (hour.len() == 4
-            && hour.bytes().all(|byte| byte.is_ascii_digit())
-            && chrono::NaiveTime::parse_from_str(
-                &format!("{}:{}", &hour[..2], &hour[2..]),
-                "%H:%M",
-            )
-            .is_ok());
-    valid_hour
-        && matches!(
-            statistic,
-            "daily"
-                | "monthly_maximum"
-                | "monthly_minimum"
-                | "monthly_mean"
-                | "annual_mean_reported"
-        )
 }
 
 fn read_zip_entry<R: Read>(entry: &mut zip::read::ZipFile<'_, R>, limit: u64) -> Result<Vec<u8>> {
@@ -1305,34 +885,27 @@ fn read_zip_entry<R: Read>(entry: &mut zip::read::ZipFile<'_, R>, limit: u64) ->
 }
 
 struct SeriesState {
-    info: VariableInfo,
-    id: i64,
-    start: NaiveDate,
+    version: String,
 }
 
 struct ParseState<'a> {
     connection: &'a mut Connection,
-    request_id: &'a str,
     station_code: &'a str,
-    station_id: i64,
+    station_number: String,
     start_spec: StartSpec,
     end: NaiveDate,
     variable_filter: Option<&'a HashSet<String>>,
+    refresh: bool,
     summary: &'a mut ParseSummary,
     series: HashMap<String, SeriesState>,
-    annual_values: HashMap<String, (Option<f64>, String)>,
     staged: Vec<StagedObservation>,
 }
 
 #[derive(Clone, Copy)]
 enum CsvKind {
     Rain,
-    Climate,
     Stage,
     Discharge,
-    Summary,
-    Sediment,
-    WaterQuality,
 }
 
 fn parse_csv_file(
@@ -1343,12 +916,8 @@ fn parse_csv_file(
 ) -> Result<()> {
     let kind = match product {
         RAIN_PRODUCT => CsvKind::Rain,
-        CLIMATE_PRODUCT => CsvKind::Climate,
         STAGE_PRODUCT => CsvKind::Stage,
         DISCHARGE_PRODUCT => CsvKind::Discharge,
-        SUMMARY_PRODUCT => CsvKind::Summary,
-        SEDIMENT_PRODUCT => CsvKind::Sediment,
-        WATER_QUALITY_PRODUCT => CsvKind::WaterQuality,
         _ => bail!("unsupported ANA parser product"),
     };
     let decoded = decode_csv(bytes)?;
@@ -1361,11 +930,6 @@ fn parse_csv_file(
     let headers = reader.headers()?.clone();
     let columns = index_headers(&headers)?;
     let known_columns = validate_headers(&columns, kind)?;
-    let event_product = matches!(
-        kind,
-        CsvKind::Summary | CsvKind::Sediment | CsvKind::WaterQuality
-    );
-    let mut event_rows = Vec::new();
     let mut row_number = 0_u64;
     for record in reader.records() {
         let record = record?;
@@ -1400,17 +964,15 @@ fn parse_csv_file(
             source_station == state.station_code,
             "ANA CSV station code does not match the requested station"
         );
-        if event_product {
-            event_rows.push(record);
-            state.summary.counts.parsed_rows += 1;
-            continue;
-        }
         let consistency = field(&record, &columns, "NivelConsistencia").trim();
-        let consistency_label = metadata
+        ensure!(
+            consistency == "1" || consistency == "2",
+            "ANA row has an unknown or missing consistency code"
+        );
+        metadata
             .consistency
             .get(consistency)
-            .context("ANA row has an unknown or missing consistency code")?
-            .clone();
+            .context("ANA row has an unknown or missing consistency code")?;
         let raw_date = field(&record, &columns, "Data");
         let month_date = NaiveDate::parse_from_str(raw_date.trim(), "%d/%m/%Y")
             .with_context(|| format!("invalid ANA source date in row {row_number}"))?;
@@ -1420,36 +982,15 @@ fn parse_csv_file(
         );
         state.summary.counts.parsed_rows += 1;
         match kind {
-            CsvKind::Rain => parse_rain_row(
-                state,
-                &record,
-                &columns,
-                &metadata,
-                consistency,
-                &consistency_label,
-                raw_date,
-                month_date,
-                row_number,
-            )?,
-            CsvKind::Climate => parse_climate_row(
-                state,
-                &record,
-                &columns,
-                &metadata,
-                consistency,
-                &consistency_label,
-                raw_date,
-                month_date,
-                row_number,
-            )?,
+            CsvKind::Rain => {
+                parse_rain_row(state, &record, &columns, &metadata, consistency, month_date)?
+            }
             CsvKind::Stage => parse_stage_or_discharge_row(
                 state,
                 &record,
                 &columns,
                 &metadata,
                 consistency,
-                &consistency_label,
-                raw_date,
                 month_date,
                 row_number,
                 false,
@@ -1460,608 +1001,91 @@ fn parse_csv_file(
                 &columns,
                 &metadata,
                 consistency,
-                &consistency_label,
-                raw_date,
                 month_date,
                 row_number,
                 true,
             )?,
-            CsvKind::Summary | CsvKind::Sediment | CsvKind::WaterQuality => {
-                unreachable!("event records are parsed after their source identity is checked")
-            }
         }
         if row_number.is_multiple_of(STAGE_BATCH_ROWS as u64) {
             db::stage_batch(state.connection, &state.staged)?;
             state.staged.clear();
         }
     }
-    ensure!(row_number > 0, "ANA CSV contains no observation rows");
-    if event_product {
-        parse_measurement_rows(state, kind, &headers, &columns, &metadata, event_rows)?;
-    }
+    register_product_gaps(state, product)?;
     Ok(())
 }
 
-fn parse_measurement_rows(
-    state: &mut ParseState<'_>,
-    kind: CsvKind,
-    headers: &StringRecord,
-    columns: &HashMap<String, usize>,
-    metadata: &SourceMetadata,
-    rows: Vec<StringRecord>,
-) -> Result<()> {
-    match kind {
-        CsvKind::Summary => parse_summary_rows(state, columns, metadata, rows),
-        CsvKind::Sediment => parse_sediment_rows(state, headers, columns, metadata, rows),
-        CsvKind::WaterQuality => parse_water_quality_rows(state, headers, columns, metadata, rows),
-        _ => bail!("ANA event parser received a non-event product"),
-    }
-}
-
-fn parse_summary_rows(
-    state: &mut ParseState<'_>,
-    columns: &HashMap<String, usize>,
-    metadata: &SourceMetadata,
-    rows: Vec<StringRecord>,
-) -> Result<()> {
-    let mut seen = HashMap::<String, StringRecord>::new();
-    for record in rows {
-        let consistency = field(&record, columns, "NivelConsistencia").trim();
-        let consistency_label = metadata
-            .consistency
-            .get(consistency)
-            .context("ANA discharge-summary row has an unknown consistency code")?
-            .clone();
-        let raw_date = field(&record, columns, "Data").trim();
-        let (date, observed_at, source_time) =
-            parse_event_timestamp(raw_date, field(&record, columns, "Hora"))?;
-        let measurement_number = field(&record, columns, "NumMedicao").trim();
-        ensure!(
-            !measurement_number.is_empty()
-                && measurement_number.bytes().all(|byte| byte.is_ascii_digit()),
-            "ANA discharge-summary row has a missing or invalid measurement number"
-        );
-        let source_record_key = format!("measurement={measurement_number}");
-        let identity = format!("{consistency}|{observed_at}|{source_record_key}");
-        if let Some(previous) = seen.get(&identity) {
-            ensure!(
-                previous == &record,
-                "ANA discharge-summary rows conflict under one source measurement identity"
-            );
-            continue;
-        }
-        seen.insert(identity, record.clone());
-        let method_code = field(&record, columns, "medidorvazao").trim();
-        let method_label = metadata.measurement_methods.get(method_code);
-        let dimensions = serde_json::json!({
-            "measurement_number": measurement_number,
-            "technician": field(&record, columns, "tecnico"),
-            "meter_code": method_code,
-            "meter_label": method_label,
-        });
-        for (column, unit) in SUMMARY_FIELDS {
-            let info = VariableInfo {
-                code: format!("ana_resumodescarga_{}", column.to_ascii_lowercase()),
-                unit: (*unit).to_owned(),
-                interval: "event".to_owned(),
-                statistic: "measurement".to_owned(),
-                description: format!("ANA discharge-summary measurement {column}"),
-                product: SUMMARY_PRODUCT.to_owned(),
-                time_basis: "source_wall_time".to_owned(),
-                source_column: (*column).to_owned(),
-            };
-            emit_value_with_identity(
-                state,
-                info,
-                consistency,
-                &consistency_label,
-                &observed_at,
-                &source_time,
-                date,
-                date,
-                field(&record, columns, column),
-                "",
-                metadata,
-                dimensions.clone(),
-                &source_record_key,
-                None,
-            )?;
-        }
-    }
-    Ok(())
-}
-
-struct SedimentRow {
-    record: StringRecord,
-    ambiguous_temperature: Option<BTreeSet<String>>,
-}
-
-fn parse_sediment_rows(
-    state: &mut ParseState<'_>,
-    headers: &StringRecord,
-    columns: &HashMap<String, usize>,
-    metadata: &SourceMetadata,
-    rows: Vec<StringRecord>,
-) -> Result<()> {
-    let mut indexes = HashMap::<String, usize>::new();
-    let mut coalesced = Vec::<SedimentRow>::new();
-    for record in rows {
-        let consistency = field(&record, columns, "NivelConsistencia").trim();
-        let raw_date = field(&record, columns, "Data").trim();
-        let (_, observed_at, _) = parse_event_timestamp(raw_date, field(&record, columns, "Hora"))?;
-        let measurement_number = field(&record, columns, "NumMedicao").trim();
-        ensure!(
-            !measurement_number.is_empty()
-                && measurement_number.bytes().all(|byte| byte.is_ascii_digit()),
-            "ANA sediment row has a missing or invalid measurement number"
-        );
-        let source_record_key = format!("measurement={measurement_number};sample={observed_at}");
-        let identity = format!("{consistency}|{observed_at}|{source_record_key}");
-        if let Some(index) = indexes.get(&identity).copied() {
-            let previous = &mut coalesced[index];
-            for (field_index, column) in headers.iter().enumerate() {
-                let before = previous.record.get(field_index).unwrap_or("");
-                let after = record.get(field_index).unwrap_or("");
-                if before == after {
-                    continue;
-                }
-                ensure!(
-                    column == "TemperaturaDaAgua" && is_blank_zero_pair(before, after),
-                    "ANA sediment rows conflict under one source measurement identity in column {column:?}"
-                );
-                let variants = previous
-                    .ambiguous_temperature
-                    .get_or_insert_with(BTreeSet::new);
-                variants.insert(before.to_owned());
-                variants.insert(after.to_owned());
-            }
-        } else {
-            indexes.insert(identity, coalesced.len());
-            coalesced.push(SedimentRow {
-                record,
-                ambiguous_temperature: None,
-            });
-        }
-    }
-
-    for row in coalesced {
-        let SedimentRow {
-            record,
-            ambiguous_temperature,
-        } = row;
-        let consistency = field(&record, columns, "NivelConsistencia").trim();
-        let consistency_label = metadata
-            .consistency
-            .get(consistency)
-            .context("ANA sediment row has an unknown consistency code")?
-            .clone();
-        let raw_date = field(&record, columns, "Data").trim();
-        let (sample_date, sample_observed_at, sample_source_time) =
-            parse_event_timestamp(raw_date, field(&record, columns, "Hora"))?;
-        let (discharge_date, discharge_observed_at, discharge_source_time) = parse_event_timestamp(
-            field(&record, columns, "DataLiq"),
-            field(&record, columns, "HoraLiq"),
-        )?;
-        let measurement_number = field(&record, columns, "NumMedicao").trim();
-        let source_record_key =
-            format!("measurement={measurement_number};sample={sample_observed_at}");
-        let dimensions = serde_json::json!({
-            "measurement_number": measurement_number,
-            "sediment_sample_observed_at": sample_observed_at,
-            "corresponding_discharge_date": field(&record, columns, "DataLiq"),
-            "corresponding_discharge_time": field(&record, columns, "HoraLiq"),
-            "corresponding_discharge_observed_at": discharge_observed_at,
-            "corresponding_discharge_measurement_number": field(&record, columns, "NumMedicaoLiq"),
-            "observations": field(&record, columns, "Observacoes"),
-        });
-        for (column, unit) in SEDIMENT_FIELDS {
-            let mut raw_value = field(&record, columns, column);
-            let linked_discharge = matches!(
-                *column,
-                "Cota" | "Vazao" | "AreaMolhada" | "Largura" | "VelMedia"
-            );
-            let (date, observed_at, source_time) = if linked_discharge {
-                (
-                    discharge_date,
-                    &discharge_observed_at,
-                    &discharge_source_time,
-                )
-            } else {
-                (sample_date, &sample_observed_at, &sample_source_time)
-            };
-            let mut cell_dimensions = dimensions.clone();
-            cell_dimensions["measurement_time_context"] =
-                serde_json::Value::String(if linked_discharge {
-                    "corresponding_liquid_discharge".to_owned()
-                } else {
-                    "sediment_sample".to_owned()
-                });
-            if *column == "TemperaturaDaAgua"
-                && let Some(variants) = &ambiguous_temperature
-            {
-                raw_value = "";
-                state.summary.counts.rejected += 1;
-                *state
-                    .summary
-                    .ambiguous_source_cells
-                    .entry("Sedimentos.TemperaturaDaAgua".to_owned())
-                    .or_default() += 1;
-                cell_dimensions["source_value_variants"] = serde_json::json!(variants);
-                cell_dimensions["source_cell_ambiguous"] = serde_json::Value::Bool(true);
-            }
-            let info = VariableInfo {
-                code: format!("ana_sedimentos_{}", column.to_ascii_lowercase()),
-                unit: (*unit).to_owned(),
-                interval: "event".to_owned(),
-                statistic: "measurement".to_owned(),
-                description: format!("ANA suspended-sediment measurement {column}"),
-                product: SEDIMENT_PRODUCT.to_owned(),
-                time_basis: "source_wall_time".to_owned(),
-                source_column: (*column).to_owned(),
-            };
-            emit_value_with_identity(
-                state,
-                info,
-                consistency,
-                &consistency_label,
-                observed_at,
-                source_time,
-                date,
-                date,
-                raw_value,
-                "",
-                metadata,
-                cell_dimensions,
-                &source_record_key,
-                None,
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn is_blank_zero_pair(left: &str, right: &str) -> bool {
-    let is_blank = |value: &str| value.trim().is_empty();
-    let is_zero = |value: &str| parse_value(value).ok().flatten() == Some(0.0);
-    (is_blank(left) && is_zero(right)) || (is_zero(left) && is_blank(right))
-}
-
-struct WaterQualityRow {
-    record: StringRecord,
-    statuses: Vec<BTreeSet<String>>,
-    rain_conditions: BTreeSet<String>,
-}
-
-fn parse_water_quality_rows(
-    state: &mut ParseState<'_>,
-    headers: &StringRecord,
-    columns: &HashMap<String, usize>,
-    metadata: &SourceMetadata,
-    rows: Vec<StringRecord>,
-) -> Result<()> {
-    let status_column = "QualAguaStatus do 1 ao 147";
-    let status_index = *columns
-        .get(status_column)
-        .context("ANA QualAgua CSV is missing the verified status vector")?;
-    ensure!(
-        status_index == headers.len() - 1
-            && headers
-                .iter()
-                .skip(9)
-                .take(WATER_QUALITY_FIELDS.len())
-                .eq(WATER_QUALITY_FIELDS.iter().copied()),
-        "ANA QualAgua measurement fields do not match the verified source status-vector order"
-    );
-    let mut indexes = HashMap::<String, usize>::new();
-    let mut coalesced = Vec::<WaterQualityRow>::new();
-    for record in rows {
-        let consistency = field(&record, columns, "NivelConsistencia").trim();
-        let raw_date = field(&record, columns, "Data").trim();
-        let (_, observed_at, _) = parse_event_timestamp(raw_date, field(&record, columns, "Hora"))?;
-        let source_record_key = water_quality_record_key(&record, columns)?;
-        let identity = format!("{consistency}|{observed_at}|{source_record_key}");
-        let statuses =
-            parse_quality_status_vector(record.get(status_index).unwrap_or(""), metadata)?;
-        let rain = field(&record, columns, "Choveu").trim().to_owned();
-        ensure!(
-            metadata.rain_during_sampling.contains_key(&rain),
-            "ANA QualAgua row has an unknown or missing rain-condition code"
-        );
-        if let Some(index) = indexes.get(&identity).copied() {
-            let previous = &mut coalesced[index];
-            for column in WATER_QUALITY_FIELDS {
-                ensure!(
-                    field(&previous.record, columns, column) == field(&record, columns, column),
-                    "ANA QualAgua rows conflict in a measurement value under one sample identity"
-                );
-            }
-            previous.rain_conditions.insert(rain);
-            for (previous, current) in previous.statuses.iter_mut().zip(statuses) {
-                previous.extend(current);
-            }
-        } else {
-            indexes.insert(identity, coalesced.len());
-            coalesced.push(WaterQualityRow {
-                record,
-                statuses,
-                rain_conditions: BTreeSet::from([rain]),
-            });
-        }
-    }
-
-    for row in coalesced {
-        let record = row.record;
-        let consistency = field(&record, columns, "NivelConsistencia").trim();
-        let consistency_label = metadata
-            .consistency
-            .get(consistency)
-            .context("ANA QualAgua row has an unknown consistency code")?
-            .clone();
-        let raw_date = field(&record, columns, "Data").trim();
-        let (date, observed_at, source_time) =
-            parse_event_timestamp(raw_date, field(&record, columns, "Hora"))?;
-        let source_record_key = water_quality_record_key(&record, columns)?;
-        let measurement_number = field(&record, columns, "NumMedicao").trim();
-        let horizontal_code = field(&record, columns, "PosHorizColeta").trim();
-        let vertical_code = field(&record, columns, "PosVertColeta").trim();
-        let horizontal_label = validate_source_dimension(
-            horizontal_code,
-            &metadata.horizontal_positions,
-            "horizontal collection position",
-        )?;
-        let vertical_label = validate_source_dimension(
-            vertical_code,
-            &metadata.vertical_positions,
-            "vertical collection position",
-        )?;
-        let rain_labels = row
-            .rain_conditions
-            .iter()
-            .map(|code| metadata.rain_during_sampling.get(code).cloned())
-            .collect::<Vec<_>>();
-        let dimensions = serde_json::json!({
-            "measurement_number": measurement_number,
-            "horizontal_collection_position_code": horizontal_code,
-            "horizontal_collection_position_label": horizontal_label,
-            "vertical_collection_position_code": vertical_code,
-            "vertical_collection_position_label": vertical_label,
-            "source_depth": field(&record, columns, "Profundidade"),
-            "rain_during_sampling_codes": row.rain_conditions,
-            "rain_during_sampling_labels": rain_labels,
-        });
-        for (index, column) in WATER_QUALITY_FIELDS.iter().enumerate() {
-            let unit = water_quality_unit(column);
-            if unit == "unit_unverified" {
-                state
-                    .summary
-                    .unverified_measurement_units
-                    .insert((*column).to_owned());
-            }
-            let info = VariableInfo {
-                code: format!("ana_qualagua_{}", column.to_ascii_lowercase()),
-                unit: unit.to_owned(),
-                interval: "event".to_owned(),
-                statistic: "sample_measurement".to_owned(),
-                description: format!("ANA water-quality measurement {column}"),
-                product: WATER_QUALITY_PRODUCT.to_owned(),
-                time_basis: "source_wall_time".to_owned(),
-                source_column: (*column).to_owned(),
-            };
-            let statuses = row.statuses[index].iter().cloned().collect::<Vec<_>>();
-            emit_value_with_identity(
-                state,
-                info,
-                consistency,
-                &consistency_label,
-                &observed_at,
-                &source_time,
-                date,
-                date,
-                field(&record, columns, column),
-                statuses.first().map_or("", String::as_str),
-                metadata,
-                dimensions.clone(),
-                &source_record_key,
-                Some(&statuses),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn water_quality_record_key(
-    record: &StringRecord,
-    columns: &HashMap<String, usize>,
-) -> Result<String> {
-    let raw_depth = field(record, columns, "Profundidade").trim();
-    let canonical_depth = match parse_value(raw_depth).context("invalid ANA QualAgua depth")? {
-        Some(0.0) => "0".to_owned(),
-        Some(value) => value.to_string(),
-        None => String::new(),
+fn register_product_gaps(state: &mut ParseState<'_>, product: &str) -> Result<()> {
+    let (variable, unit, description) = match product {
+        RAIN_PRODUCT => ("rain_daily", "mm", "Daily precipitation"),
+        STAGE_PRODUCT => ("level_daily", "cm", "Daily water level"),
+        DISCHARGE_PRODUCT => ("flow_daily", "m3/s", "Daily discharge"),
+        _ => return Ok(()),
     };
-    Ok(serde_json::json!({
-        "measurement_number": field(record, columns, "NumMedicao").trim(),
-        "horizontal_collection_position": field(record, columns, "PosHorizColeta").trim(),
-        "vertical_collection_position": field(record, columns, "PosVertColeta").trim(),
-        "depth": canonical_depth,
-    })
-    .to_string())
-}
-
-fn parse_quality_status_vector(
-    raw: &str,
-    metadata: &SourceMetadata,
-) -> Result<Vec<BTreeSet<String>>> {
-    let normalized = raw.trim().strip_prefix('\'').unwrap_or(raw.trim());
-    let statuses = normalized.split(';').map(str::trim).collect::<Vec<_>>();
-    ensure!(
-        statuses.len() == WATER_QUALITY_FIELDS.len(),
-        "ANA QualAgua status vector length does not match its 147 measurement columns"
-    );
-    statuses
-        .into_iter()
-        .map(|status| {
-            validate_status(status, metadata)?;
-            Ok(BTreeSet::from([status.to_owned()]))
-        })
-        .collect()
-}
-
-fn validate_source_dimension<'a>(
-    code: &'a str,
-    dictionary: &'a HashMap<String, String>,
-    description: &str,
-) -> Result<Option<&'a String>> {
-    if code.is_empty() {
-        return Ok(None);
+    if state
+        .variable_filter
+        .is_some_and(|selected| !selected.contains(variable))
+    {
+        return Ok(());
     }
-    dictionary
-        .get(code)
-        .map(Some)
-        .with_context(|| format!("ANA QualAgua row has an unknown {description} code"))
-}
-
-fn parse_event_timestamp(raw_date: &str, raw_hour: &str) -> Result<(NaiveDate, String, String)> {
-    let date = NaiveDate::parse_from_str(raw_date.trim(), "%d/%m/%Y")
-        .context("invalid ANA event measurement date")?;
-    let raw_hour = raw_hour.trim();
-    let hour = raw_hour.strip_prefix("01/01/1900 ").unwrap_or(raw_hour);
-    let time = chrono::NaiveTime::parse_from_str(hour, "%H:%M")
-        .context("ANA event time must be HH:MM or the source dummy date 01/01/1900 HH:MM")?;
-    ensure!(
-        time.format("%H:%M").to_string() == hour,
-        "ANA event time must use the verified HH:MM format"
-    );
-    let hour_text = time.format("%H:%M").to_string();
-    let observed_at = format!("{}T{hour_text}", date.format("%Y-%m-%d"));
-    let source_time = format!("{raw_date}; {}", raw_hour.trim());
-    Ok((date, observed_at, source_time))
-}
-
-fn water_quality_unit(column: &str) -> &'static str {
-    match column {
-        "TempAr" | "TempAmostra" => "°C",
-        "pH" | "Acidez" | "Transparencia" | "IQA" => "no_unit",
-        "Cor" => "mg Pt/Co",
-        "Turbidez" => "FTU",
-        "CondutividadeEletrica" => "uS/cm at 20°C",
-        "DurezaTotal" => "mg/L as CaCO3",
-        "DQO" | "DBO" | "OD" | "OxigenioMeioAcido" => "mg/L as O2",
-        "SolDissolvidosFixos" => "mg/L at 180°C",
-        "Cloretos" => "mg/L as Cl",
-        "Sulfatos" => "mg/L as SO4",
-        "Sulfetos" => "mg/L as S",
-        "Fluoretos" => "mg/L as F",
-        "FosfatoTotal" => "mg/L as P",
-        "Cianetos" => "mg/L as CN",
-        "NitrogenioTotal"
-        | "AmoniaNaoIonizavel"
-        | "NitrogenioAmoniacal"
-        | "Nitratos"
-        | "Nitritos"
-        | "Amoniaco"
-        | "NitrogenioTotalKJELDAHL" => "mg/L as N",
-        "Aluminio" => "mg/L as Al",
-        "Arsenio" => "mg/L as As",
-        "Cadmio" => "mg/L as Cd",
-        "Chumbo" => "mg/L as Pb",
-        "Cobre" => "mg/L as Cu",
-        "CromoTrivalente" | "CromoHexavalente" | "CromoTotal" => "mg/L as Cr",
-        "FerroTotal" => "mg/L as Fe",
-        "Manganes" => "mg/L as Mn",
-        "Mercurio" => "mg/L as Hg",
-        "Niquel" => "mg/L as Ni",
-        "Zinco" => "mg/L as Zn",
-        "IndiceFenois" => "mg/L as C6H5OH",
-        "ColiformesTotais" | "ColiformesFecais" | "Salmonelas" | "Colifagos" => "NMP/100 mL",
-        "CloroResidual" => "mg/L as Cl",
-        "Bario" => "mg/L as Ba",
-        "Berilio" => "mg/L as Be",
-        "Boro" => "mg/L as B",
-        "Cobalto" => "mg/L as Co",
-        "Estanho" => "mg/L as Sn",
-        "Litio" => "mg/L as Li",
-        "Prata" => "mg/L as Ag",
-        "Selenio" => "mg/L as Se",
-        "UranioTotal" => "mg/L as U",
-        "Vanadio" => "mg/L as V",
-        "EstreptococosFecais" => "NMP/100 mL",
-        "BacteriasHeterotroficas" | "Fungos" | "ContagemBacteriasPlaca" => "UFC/mL",
-        "Protozoarios" | "ZooplanctonTotal" => "number of organisms/mL",
-        "Algas" => "number of UPA/mL",
-        "Clorofila" => "mg/L as pheophytin",
-        "CarbonoOrganicoTotal" => "mg/L as C",
-        "OrtofosfatoTotal" => "mg/L as PO4",
-        "SodioTotal" => "mg/L as Na",
-        "MagnesioTotal" => "mg/L as Mg",
-        "SilicaDissolvida" => "mg/L as SiO2",
-        "PotassioTotal" => "mg/L as K",
-        "CalcioTotal" => "mg/L as Ca",
-        "DescargaLiquida" => "m3/s",
-        "FosforoTotal" => "mg/L as P",
-        "BismutoTotal" => "mg/L as Bi",
-        "FitoplanctonTotal" | "EnteroBacteriasPatogenicas" => "number of organisms/mL",
-        "Dureza"
-        | "SolTotais"
-        | "SolFixos"
-        | "SolVolateis"
-        | "SolSuspensaoTotais"
-        | "SolSuspensaoFixos"
-        | "SolSuspensaoVolateis"
-        | "SolDissolvidosTotais"
-        | "SolDissolvidosVolateis"
-        | "SolSedimentaveis"
-        | "AlcalinidadeCO3"
-        | "AlcalinidadeHCO3"
-        | "AlcalinidadeOH"
-        | "CompostosOrganoclorados"
-        | "CompostosOrganofosforados"
-        | "Benzeno"
-        | "BenzoAPireno"
-        | "n11Dicloroeteno"
-        | "n12Dicloroetano"
-        | "Pentaclorofenol"
-        | "Tetracloroeteno"
-        | "Tricloroeteno"
-        | "TetracloretoCarbono"
-        | "n246Triclorofenol"
-        | "Aldrin"
-        | "Clordano"
-        | "DDT"
-        | "Dieldrin"
-        | "Endrin"
-        | "Endossulfan"
-        | "EpoxidoHeptacloro"
-        | "Heptacloro"
-        | "Lindano"
-        | "Metoxicloro"
-        | "DodecacloroNonacloro"
-        | "BifenilasPolicloradas"
-        | "Toxafeno"
-        | "Demeton"
-        | "Gution"
-        | "Malation"
-        | "Paration"
-        | "Carbaril"
-        | "Acido24Diclorofenoxiacetico"
-        | "n245TP"
-        | "n245T"
-        | "BHC"
-        | "Ethion"
-        | "DySystonDisulfton"
-        | "Phosdrin"
-        | "DDEPP"
-        | "AzinfosEtil"
-        | "Diazinon"
-        | "OleosGraxas"
-        | "Hidrocarbonetos"
-        | "MetilParation"
-        | "NitrogenioOrganico"
-        | "NitrogenioAlbuminoide" => "mg/L",
-        "Detergentes" => "mg/L as LAS",
-        "AlcalinidadeTotal" => "mg/L as CaCO3",
-        _ => "unit_unverified",
+    let end_exclusive = state
+        .end
+        .succ_opt()
+        .context("end date cannot be advanced")?;
+    let requested_start = match state.start_spec {
+        StartSpec::Date(start) => start,
+        StartSpec::Latest => {
+            db::latest_coverage_end(state.connection, &state.station_number, variable)?
+                .with_context(|| {
+                    format!(
+                        "--start latest has no successful ANA coverage for {}/{variable}",
+                        state.station_code
+                    )
+                })
+                .and_then(|latest| checkpoint_date(&latest))?
+        }
     }
+    .min(end_exclusive);
+    let start = db::midnight_boundary(state.connection, requested_start)?;
+    let end = db::midnight_boundary(state.connection, end_exclusive)?;
+    if start >= end {
+        return Ok(());
+    }
+    db::seed_variable(state.connection, variable, unit, description)?;
+    db::ensure_station_variable_with_definition(
+        state.connection,
+        &state.station_number,
+        variable,
+        "daily",
+        "as_published",
+        "",
+    )?;
+    let gaps = db::uncovered_periods(
+        state.connection,
+        &state.station_number,
+        variable,
+        &start,
+        &end,
+        state.refresh,
+    )?;
+    state
+        .summary
+        .checked
+        .insert((state.station_number.clone(), variable.to_owned()), gaps);
+    state.summary.variables.insert(variable.to_owned());
+    if !state
+        .summary
+        .streams
+        .keys()
+        .any(|key| key.starts_with(&format!("{}/{variable} consistency=", state.station_code)))
+    {
+        state
+            .summary
+            .streams
+            .entry(format!("{}/{variable}", state.station_code))
+            .or_default();
+    }
+    Ok(())
 }
 
 fn decode_csv(bytes: &[u8]) -> Result<String> {
@@ -2082,11 +1106,6 @@ fn parse_preamble(text: &str, kind: CsvKind) -> Result<(usize, SourceMetadata)> 
     let mut discharge_methods = HashMap::new();
     let mut daily_modes = HashMap::new();
     let mut statuses = HashMap::new();
-    let mut climate_parameters = HashMap::new();
-    let mut measurement_methods = HashMap::new();
-    let mut horizontal_positions = HashMap::new();
-    let mut vertical_positions = HashMap::new();
-    let mut rain_during_sampling = HashMap::new();
     for raw_line in text.split_inclusive('\n') {
         let line = raw_line.trim_end_matches(['\r', '\n']).trim();
         if line.starts_with("EstacaoCodigo;NivelConsistencia;Data;") {
@@ -2099,10 +1118,6 @@ fn parse_preamble(text: &str, kind: CsvKind) -> Result<(usize, SourceMetadata)> 
                 "TipoMedicaoChuvas" => measurement_types = parse_code_dictionary(value),
                 "TipoMedicaoCotas" => stage_measurement_types = parse_code_dictionary(value),
                 "MetodoObtencaoVazoes" => discharge_methods = parse_code_dictionary(value),
-                "MedidorVazao" => measurement_methods = parse_code_dictionary(value),
-                "PosHorizColeta" => horizontal_positions = parse_code_dictionary(value),
-                "PosVertColeta" => vertical_positions = parse_code_dictionary(value),
-                "Choveu" => rain_during_sampling = parse_code_dictionary(value),
                 "MediaDiaria" => {
                     daily_modes.insert("0".to_owned(), "instantaneous".to_owned());
                     daily_modes.insert("1".to_owned(), "daily_mean".to_owned());
@@ -2110,41 +1125,6 @@ fn parse_preamble(text: &str, kind: CsvKind) -> Result<(usize, SourceMetadata)> 
                 "Status" => statuses = parse_code_dictionary(value),
                 _ => {}
             }
-        } else if let Some((code, description)) = line.split_once(" - ")
-            && let Ok(code) = code.trim().parse::<u16>()
-            && matches!(kind, CsvKind::Climate)
-        {
-            let (description, unit) = if let Some(start) = description.rfind('(') {
-                if description.ends_with(')') {
-                    (
-                        description[..start].trim().to_owned(),
-                        description[start + 1..description.len() - 1]
-                            .trim()
-                            .to_owned(),
-                    )
-                } else {
-                    (description.trim().to_owned(), "unlabeled".to_owned())
-                }
-            } else {
-                (description.trim().to_owned(), "unlabeled".to_owned())
-            };
-            climate_parameters.insert(
-                code.to_string(),
-                ClimateParameter {
-                    description,
-                    unit: if unit.is_empty() {
-                        "unlabeled".to_owned()
-                    } else {
-                        unit
-                    },
-                },
-            );
-        } else if matches!(kind, CsvKind::Summary)
-            && line
-                .split_once('=')
-                .is_some_and(|(code, _)| code.trim().bytes().all(|byte| byte.is_ascii_digit()))
-        {
-            measurement_methods.extend(parse_code_dictionary(line));
         }
         offset += raw_line.len();
     }
@@ -2153,29 +1133,16 @@ fn parse_preamble(text: &str, kind: CsvKind) -> Result<(usize, SourceMetadata)> 
         consistency.contains_key("1") && consistency.contains_key("2"),
         "ANA CSV does not describe its source consistency levels"
     );
-    if matches!(
-        kind,
-        CsvKind::Rain
-            | CsvKind::Climate
-            | CsvKind::Stage
-            | CsvKind::Discharge
-            | CsvKind::WaterQuality
-    ) {
-        ensure!(
-            !statuses.is_empty(),
-            "ANA CSV does not describe its status codes"
-        );
-    }
+    ensure!(
+        !statuses.is_empty(),
+        "ANA CSV does not describe its status codes"
+    );
     match kind {
         CsvKind::Rain => ensure!(
             measurement_types.contains_key("1")
                 && measurement_types.contains_key("2")
                 && measurement_types.contains_key("3"),
             "ANA rainfall CSV does not describe its measurement types"
-        ),
-        CsvKind::Climate => ensure!(
-            !climate_parameters.is_empty(),
-            "ANA climate CSV does not describe its parameters"
         ),
         CsvKind::Stage => {
             ensure!(
@@ -2197,25 +1164,6 @@ fn parse_preamble(text: &str, kind: CsvKind) -> Result<(usize, SourceMetadata)> 
                 "ANA discharge CSV does not describe MediaDiaria"
             );
         }
-        CsvKind::Summary => ensure!(
-            !measurement_methods.is_empty(),
-            "ANA discharge-summary CSV does not describe its measurement methods"
-        ),
-        CsvKind::Sediment => {}
-        CsvKind::WaterQuality => {
-            ensure!(
-                !horizontal_positions.is_empty(),
-                "ANA quality CSV does not describe its horizontal collection positions"
-            );
-            ensure!(
-                !vertical_positions.is_empty(),
-                "ANA quality CSV does not describe its vertical collection positions"
-            );
-            ensure!(
-                !rain_during_sampling.is_empty(),
-                "ANA quality CSV does not describe its rain-condition codes"
-            );
-        }
     }
     Ok((
         header_offset,
@@ -2226,11 +1174,6 @@ fn parse_preamble(text: &str, kind: CsvKind) -> Result<(usize, SourceMetadata)> 
             discharge_methods,
             daily_modes,
             statuses,
-            climate_parameters,
-            measurement_methods,
-            horizontal_positions,
-            vertical_positions,
-            rain_during_sampling,
         },
     ))
 }
@@ -2265,47 +1208,30 @@ fn validate_headers(columns: &HashMap<String, usize>, kind: CsvKind) -> Result<H
         .into_iter()
         .map(str::to_owned)
         .collect::<HashSet<_>>();
-    match kind {
-        CsvKind::Rain => required.extend(
-            [
-                "TipoMedicaoChuvas",
-                "Maxima",
-                "Total",
-                "DiaMaxima",
-                "NumDiasDeChuva",
-                "MaximaStatus",
-                "TotalStatus",
-                "NumDiasDeChuvaStatus",
-                "TotalAnual",
-                "TotalAnualStatus",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        ),
-        CsvKind::Climate => required.extend(
-            [
-                "Hora",
-                "ParametroClima",
-                "Maxima",
-                "Minima",
-                "Media",
-                "Total",
-                "DiaMaxima",
-                "DiaMinima",
-                "NumDiasDeChuva",
-                "MaximaStatus",
-                "MinimaStatus",
-                "MediaStatus",
-                "TotalStatus",
-                "NumDiasDeChuvaStatus",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        ),
-        CsvKind::Stage | CsvKind::Discharge => {
-            required.extend(
-                [
-                    "MediaDiaria",
+    let (daily_prefix, ignored_summary): (&str, &[&str]) = match kind {
+        CsvKind::Rain => {
+            required.insert("TipoMedicaoChuvas".to_owned());
+            (
+                "Chuva",
+                &[
+                    "Maxima",
+                    "Total",
+                    "DiaMaxima",
+                    "NumDiasDeChuva",
+                    "MaximaStatus",
+                    "TotalStatus",
+                    "NumDiasDeChuvaStatus",
+                    "TotalAnual",
+                    "TotalAnualStatus",
+                ],
+            )
+        }
+        CsvKind::Stage => {
+            required.insert("MediaDiaria".to_owned());
+            required.insert("TipoMedicaoCotas".to_owned());
+            (
+                "Cota",
+                &[
                     "Maxima",
                     "Minima",
                     "Media",
@@ -2316,96 +1242,38 @@ fn validate_headers(columns: &HashMap<String, usize>, kind: CsvKind) -> Result<H
                     "MediaStatus",
                     "MediaAnual",
                     "MediaAnualStatus",
-                ]
-                .into_iter()
-                .map(str::to_owned),
-            );
-            required.insert(if matches!(kind, CsvKind::Stage) {
-                "TipoMedicaoCotas".to_owned()
-            } else {
-                "MetodoObtencaoVazoes".to_owned()
-            });
-            ensure!(
-                columns.contains_key("Hora") || columns.contains_key("hora"),
-                "ANA level or flow CSV is missing verified source hour column 'Hora' or 'hora'"
-            );
+                ],
+            )
         }
-        CsvKind::Summary => {
-            required.extend(
-                ["Hora", "NumMedicao", "tecnico", "medidorvazao"]
-                    .into_iter()
-                    .map(str::to_owned),
-            );
-            required.extend(
-                SUMMARY_FIELDS
-                    .iter()
-                    .map(|(column, _)| (*column).to_owned()),
-            );
+        CsvKind::Discharge => {
+            required.insert("MediaDiaria".to_owned());
+            required.insert("MetodoObtencaoVazoes".to_owned());
+            (
+                "Vazao",
+                &[
+                    "Maxima",
+                    "Minima",
+                    "Media",
+                    "DiaMaxima",
+                    "DiaMinima",
+                    "MaximaStatus",
+                    "MinimaStatus",
+                    "MediaStatus",
+                    "MediaAnual",
+                    "MediaAnualStatus",
+                ],
+            )
         }
-        CsvKind::Sediment => {
-            required.extend(
-                [
-                    "Hora",
-                    "NumMedicao",
-                    "DataLiq",
-                    "HoraLiq",
-                    "NumMedicaoLiq",
-                    "Observacoes",
-                ]
-                .into_iter()
-                .map(str::to_owned),
-            );
-            required.extend(
-                SEDIMENT_FIELDS
-                    .iter()
-                    .map(|(column, _)| (*column).to_owned()),
-            );
-        }
-        CsvKind::WaterQuality => {
-            required.extend(
-                [
-                    "Hora",
-                    "NumMedicao",
-                    "PosHorizColeta",
-                    "PosVertColeta",
-                    "Choveu",
-                    "Profundidade",
-                    "QualAguaStatus do 1 ao 147",
-                ]
-                .into_iter()
-                .map(str::to_owned),
-            );
-            required.extend(
-                WATER_QUALITY_FIELDS
-                    .iter()
-                    .map(|column| (*column).to_owned()),
-            );
-            ensure!(
-                columns.len() == 157,
-                "ANA QualAgua CSV has an unexpected column count; its measurement and status mapping must be verified before import"
-            );
-        }
+    };
+    if !matches!(kind, CsvKind::Rain) {
+        ensure!(
+            columns.contains_key("Hora") || columns.contains_key("hora"),
+            "ANA level or flow CSV is missing verified source hour column 'Hora' or 'hora'"
+        );
     }
-    match kind {
-        CsvKind::Rain | CsvKind::Stage | CsvKind::Discharge => {
-            let prefix = match kind {
-                CsvKind::Rain => "Chuva",
-                CsvKind::Stage => "Cota",
-                CsvKind::Discharge => "Vazao",
-                _ => unreachable!(),
-            };
-            for day in 1..=31 {
-                required.insert(format!("{prefix}{day:02}"));
-                required.insert(format!("{prefix}{day:02}Status"));
-            }
-        }
-        CsvKind::Climate => {
-            for day in 1..=31 {
-                required.insert(format!("Clima{day:02}"));
-                required.insert(format!("Clima{day:02}Status"));
-            }
-        }
-        CsvKind::Summary | CsvKind::Sediment | CsvKind::WaterQuality => {}
+    for day in 1..=31 {
+        required.insert(format!("{daily_prefix}{day:02}"));
+        required.insert(format!("{daily_prefix}{day:02}Status"));
     }
     for name in &required {
         ensure!(
@@ -2414,6 +1282,12 @@ fn validate_headers(columns: &HashMap<String, usize>, kind: CsvKind) -> Result<H
         );
     }
     let mut known = required;
+    known.extend(
+        ignored_summary
+            .iter()
+            .filter(|name| columns.contains_key(**name))
+            .map(|name| (*name).to_owned()),
+    );
     if columns.contains_key("Hora") {
         known.insert("Hora".to_owned());
     }
@@ -2448,10 +1322,7 @@ fn parse_rain_row(
     columns: &HashMap<String, usize>,
     metadata: &SourceMetadata,
     consistency: &str,
-    consistency_label: &str,
-    raw_date: &str,
     month_date: NaiveDate,
-    _row_number: u64,
 ) -> Result<()> {
     let measurement_type = field(record, columns, "TipoMedicaoChuvas").trim();
     let measurement_label = metadata
@@ -2459,10 +1330,16 @@ fn parse_rain_row(
         .get(measurement_type)
         .context("ANA rainfall row has an unknown or missing measurement type")?
         .clone();
-    let month_end = month_end(month_date)?;
-    let daily_code = format!("ana_rain_type{measurement_type}_daily");
-    let daily_description = format!("Daily rainfall ({measurement_label})");
-    let time_basis = "date_only";
+    let info = VariableInfo {
+        code: format!("ana_rain_type{measurement_type}_daily"),
+        unit: "mm".to_owned(),
+        interval: "day".to_owned(),
+        statistic: "daily_total".to_owned(),
+        description: format!("Daily rainfall ({measurement_label})"),
+        product: RAIN_PRODUCT.to_owned(),
+        time_basis: "date_only".to_owned(),
+        source_column: "ChuvaNN (calendar day)".to_owned(),
+    };
     for day in 1..=31 {
         let value_column = format!("Chuva{day:02}");
         let status_column = format!("Chuva{day:02}Status");
@@ -2475,332 +1352,15 @@ fn parse_rain_row(
                 continue;
             }
         };
-        let info = VariableInfo {
-            code: daily_code.clone(),
-            unit: "mm".to_owned(),
-            interval: "day".to_owned(),
-            statistic: "daily_total".to_owned(),
-            description: daily_description.clone(),
-            product: RAIN_PRODUCT.to_owned(),
-            time_basis: time_basis.to_owned(),
-            source_column: "ChuvaNN (calendar day)".to_owned(),
-        };
         emit_value(
             state,
-            info,
+            info.clone(),
             consistency,
-            consistency_label,
             &date.format("%Y-%m-%d").to_string(),
-            &format!("{raw_date}; day {day:02}"),
-            date,
             date,
             raw_value,
             raw_status,
             metadata,
-            serde_json::json!({"measurement_type_code": measurement_type, "measurement_type": measurement_label}),
-        )?;
-    }
-    emit_rain_monthly(
-        state,
-        record,
-        columns,
-        metadata,
-        consistency,
-        consistency_label,
-        raw_date,
-        month_date,
-        month_end,
-        measurement_type,
-        &measurement_label,
-        "Total",
-        "TotalStatus",
-        "total",
-        "Monthly rainfall total",
-        "mm",
-        None,
-    )?;
-    emit_rain_monthly(
-        state,
-        record,
-        columns,
-        metadata,
-        consistency,
-        consistency_label,
-        raw_date,
-        month_date,
-        month_end,
-        measurement_type,
-        &measurement_label,
-        "Maxima",
-        "MaximaStatus",
-        "maximum",
-        "Monthly maximum daily rainfall",
-        "mm",
-        Some(field(record, columns, "DiaMaxima")),
-    )?;
-    emit_rain_monthly(
-        state,
-        record,
-        columns,
-        metadata,
-        consistency,
-        consistency_label,
-        raw_date,
-        month_date,
-        month_end,
-        measurement_type,
-        &measurement_label,
-        "NumDiasDeChuva",
-        "NumDiasDeChuvaStatus",
-        "rain_days",
-        "Monthly number of rainy days",
-        "days",
-        None,
-    )?;
-    emit_rain_annual_total(
-        state,
-        record,
-        columns,
-        metadata,
-        consistency,
-        consistency_label,
-        raw_date,
-        month_date,
-        month_end,
-        measurement_type,
-        &measurement_label,
-    )?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_rain_annual_total(
-    state: &mut ParseState<'_>,
-    record: &StringRecord,
-    columns: &HashMap<String, usize>,
-    metadata: &SourceMetadata,
-    consistency: &str,
-    consistency_label: &str,
-    raw_date: &str,
-    month_date: NaiveDate,
-    month_end: NaiveDate,
-    measurement_type: &str,
-    measurement_label: &str,
-) -> Result<()> {
-    let info = VariableInfo {
-        code: format!("ana_rain_type{measurement_type}_annual_total_reported"),
-        unit: "mm".to_owned(),
-        interval: "month".to_owned(),
-        statistic: "annual_total_reported".to_owned(),
-        description: format!(
-            "Annual rainfall total reported for a source month ({measurement_label})"
-        ),
-        product: RAIN_PRODUCT.to_owned(),
-        time_basis: "date_only".to_owned(),
-        source_column: "TotalAnual".to_owned(),
-    };
-    emit_value(
-        state,
-        info,
-        consistency,
-        consistency_label,
-        &month_date.format("%Y-%m-%d").to_string(),
-        &format!(
-            "{raw_date}; annual total reported for {}",
-            month_date.year()
-        ),
-        month_date,
-        month_end,
-        field(record, columns, "TotalAnual"),
-        field(record, columns, "TotalAnualStatus"),
-        metadata,
-        serde_json::json!({
-            "measurement_type_code": measurement_type,
-            "measurement_type": measurement_label,
-            "aggregation_year": month_date.year(),
-            "source_reporting_month": month_date.format("%Y-%m").to_string(),
-        }),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_rain_monthly(
-    state: &mut ParseState<'_>,
-    record: &StringRecord,
-    columns: &HashMap<String, usize>,
-    metadata: &SourceMetadata,
-    consistency: &str,
-    consistency_label: &str,
-    raw_date: &str,
-    month_date: NaiveDate,
-    month_end: NaiveDate,
-    measurement_type: &str,
-    measurement_label: &str,
-    value_column: &str,
-    status_column: &str,
-    suffix: &str,
-    description: &str,
-    unit: &str,
-    day_of_maximum: Option<&str>,
-) -> Result<()> {
-    let info = VariableInfo {
-        code: format!("ana_rain_type{measurement_type}_monthly_{suffix}"),
-        unit: unit.to_owned(),
-        interval: "month".to_owned(),
-        statistic: suffix.to_owned(),
-        description: format!("{description} ({measurement_label})"),
-        product: RAIN_PRODUCT.to_owned(),
-        time_basis: "date_only".to_owned(),
-        source_column: value_column.to_owned(),
-    };
-    let mut dimensions = serde_json::json!({"measurement_type_code": measurement_type, "measurement_type": measurement_label});
-    if let Some(day) = day_of_maximum {
-        dimensions["day_of_maximum"] = serde_json::Value::String(day.trim().to_owned());
-    }
-    emit_value(
-        state,
-        info,
-        consistency,
-        consistency_label,
-        &month_date.format("%Y-%m-%d").to_string(),
-        raw_date,
-        month_date,
-        month_end,
-        field(record, columns, value_column),
-        field(record, columns, status_column),
-        metadata,
-        dimensions,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn parse_climate_row(
-    state: &mut ParseState<'_>,
-    record: &StringRecord,
-    columns: &HashMap<String, usize>,
-    metadata: &SourceMetadata,
-    consistency: &str,
-    consistency_label: &str,
-    raw_date: &str,
-    month_date: NaiveDate,
-    row_number: u64,
-) -> Result<()> {
-    let parameter_code = field(record, columns, "ParametroClima").trim();
-    let parameter = metadata
-        .climate_parameters
-        .get(parameter_code)
-        .context("ANA climate row has an unknown or missing parameter code")?
-        .clone();
-    let raw_hour = field(record, columns, "Hora").trim();
-    let hour = chrono::NaiveTime::parse_from_str(raw_hour, "%H:%M")
-        .with_context(|| format!("invalid ANA source hour in row {row_number}"))?;
-    let hour_text = hour.format("%H:%M").to_string();
-    let hour_code = hour.format("%H%M").to_string();
-    let month_end = month_end(month_date)?;
-    let daily_code = format!("ana_climate_p{parameter_code}_h{hour_code}_daily");
-    let daily_description = format!("{} at {hour_text}, daily reading", parameter.description);
-    for day in 1..=31 {
-        let value_column = format!("Clima{day:02}");
-        let status_column = format!("Clima{day:02}Status");
-        let raw_value = field(record, columns, &value_column);
-        let raw_status = field(record, columns, &status_column);
-        let date = match month_date.with_day(day) {
-            Some(date) => date,
-            None => {
-                omit_invalid_calendar_day(state, CLIMATE_PRODUCT, raw_value, raw_status, metadata)?;
-                continue;
-            }
-        };
-        let info = VariableInfo {
-            code: daily_code.clone(),
-            unit: parameter.unit.clone(),
-            interval: "day".to_owned(),
-            statistic: "reading".to_owned(),
-            description: daily_description.clone(),
-            product: CLIMATE_PRODUCT.to_owned(),
-            time_basis: "source_wall_time".to_owned(),
-            source_column: "ClimaNN (calendar day)".to_owned(),
-        };
-        emit_value(
-            state,
-            info,
-            consistency,
-            consistency_label,
-            &format!("{}T{hour_text}", date.format("%Y-%m-%d")),
-            &format!("{raw_date} {raw_hour}; day {day:02}"),
-            date,
-            date,
-            raw_value,
-            raw_status,
-            metadata,
-            serde_json::json!({"parameter_code": parameter_code, "source_hour": hour_text}),
-        )?;
-    }
-    for (column, status_column, suffix, description, metadata_column) in [
-        (
-            "Maxima",
-            "MaximaStatus",
-            "maximum",
-            "monthly maximum",
-            Some("DiaMaxima"),
-        ),
-        (
-            "Minima",
-            "MinimaStatus",
-            "minimum",
-            "monthly minimum",
-            Some("DiaMinima"),
-        ),
-        ("Media", "MediaStatus", "mean", "monthly mean", None),
-        ("Total", "TotalStatus", "total", "monthly total", None),
-        (
-            "NumDiasDeChuva",
-            "NumDiasDeChuvaStatus",
-            "rain_days",
-            "monthly number of rainy days",
-            None,
-        ),
-    ] {
-        let unit = if suffix == "rain_days" {
-            "days".to_owned()
-        } else {
-            parameter.unit.clone()
-        };
-        let statistic = if suffix == "rain_days" {
-            "count"
-        } else {
-            suffix
-        };
-        let info = VariableInfo {
-            code: format!("ana_climate_p{parameter_code}_h{hour_code}_monthly_{suffix}"),
-            unit,
-            interval: "month".to_owned(),
-            statistic: statistic.to_owned(),
-            description: format!("{} at {hour_text}, {description}", parameter.description),
-            product: CLIMATE_PRODUCT.to_owned(),
-            time_basis: "source_wall_time".to_owned(),
-            source_column: column.to_owned(),
-        };
-        let mut dimensions =
-            serde_json::json!({"parameter_code": parameter_code, "source_hour": hour_text});
-        if let Some(metadata_column) = metadata_column {
-            dimensions["source_extreme_day"] = serde_json::Value::String(
-                field(record, columns, metadata_column).trim().to_owned(),
-            );
-        }
-        emit_value(
-            state,
-            info,
-            consistency,
-            consistency_label,
-            &format!("{}T{hour_text}", month_date.format("%Y-%m-%d")),
-            &format!("{raw_date} {raw_hour}"),
-            month_date,
-            month_end,
-            field(record, columns, column),
-            field(record, columns, status_column),
-            metadata,
-            dimensions,
         )?;
     }
     Ok(())
@@ -2813,8 +1373,6 @@ fn parse_stage_or_discharge_row(
     columns: &HashMap<String, usize>,
     metadata: &SourceMetadata,
     consistency: &str,
-    consistency_label: &str,
-    raw_date: &str,
     month_date: NaiveDate,
     row_number: u64,
     discharge: bool,
@@ -2847,8 +1405,7 @@ fn parse_stage_or_discharge_row(
     let daily_mode_label = metadata
         .daily_modes
         .get(daily_mode)
-        .context("ANA level or flow row has an unknown or missing MediaDiaria code")?
-        .clone();
+        .context("ANA level or flow row has an unknown or missing MediaDiaria code")?;
     let raw_hour = field_any(record, columns, &["Hora", "hora"]).trim();
     let hour = if raw_hour.is_empty() {
         None
@@ -2868,30 +1425,26 @@ fn parse_stage_or_discharge_row(
     } else {
         "date_only"
     };
-    let observed_at = hour_text.as_ref().map_or_else(
-        || month_date.format("%Y-%m-%d").to_string(),
-        |hour| format!("{}T{hour}", month_date.format("%Y-%m-%d")),
-    );
-    let month_end = month_end(month_date)?;
-    let identity = if discharge {
-        format!("method{measurement_code}_md{daily_mode}_h{hour_code}")
-    } else {
-        format!("type{measurement_code}_md{daily_mode}_h{hour_code}")
+    let source_code = if discharge { "method" } else { "type" };
+    let info = VariableInfo {
+        code: format!(
+            "ana_{family}_{source_code}{measurement_code}_md{daily_mode}_h{hour_code}_daily"
+        ),
+        unit: unit.to_owned(),
+        interval: "day".to_owned(),
+        statistic: if daily_mode == "1" {
+            "daily_mean"
+        } else {
+            "instantaneous"
+        }
+        .to_owned(),
+        description: format!(
+            "Daily {family} ({measurement_label}; {daily_mode_label}; hour {hour_code})"
+        ),
+        product: product.to_owned(),
+        time_basis: time_basis.to_owned(),
+        source_column: format!("{source_prefix}NN (calendar day)"),
     };
-    let daily_code = format!("ana_{family}_{identity}_daily");
-    let mut dimensions = serde_json::json!({
-        "media_diaria_code": daily_mode,
-        "media_diaria": daily_mode_label,
-        "source_hour": hour_text,
-    });
-    if discharge {
-        dimensions["method_code"] = serde_json::Value::String(measurement_code.to_owned());
-        dimensions["method"] = serde_json::Value::String(measurement_label.clone());
-    } else {
-        dimensions["measurement_type_code"] =
-            serde_json::Value::String(measurement_code.to_owned());
-        dimensions["measurement_type"] = serde_json::Value::String(measurement_label.clone());
-    }
     for day in 1..=31 {
         let value_column = format!("{source_prefix}{day:02}");
         let status_column = format!("{source_prefix}{day:02}Status");
@@ -2904,257 +1457,107 @@ fn parse_stage_or_discharge_row(
                 continue;
             }
         };
-        let info = VariableInfo {
-            code: daily_code.clone(),
-            unit: unit.to_owned(),
-            interval: "day".to_owned(),
-            statistic: if daily_mode == "1" {
-                "daily_mean".to_owned()
-            } else {
-                "reading".to_owned()
-            },
-            description: format!(
-                "Daily {family} ({measurement_label}; {daily_mode_label}; hour {hour_code})"
-            ),
-            product: product.to_owned(),
-            time_basis: time_basis.to_owned(),
-            source_column: format!("{source_prefix}NN (calendar day)"),
-        };
-        let mut row_dimensions = dimensions.clone();
-        row_dimensions["source_hour"] = hour_text
-            .as_ref()
-            .map(|value| serde_json::Value::String(value.clone()))
-            .unwrap_or(serde_json::Value::Null);
+        let observed_at = hour_text.as_ref().map_or_else(
+            || date.format("%Y-%m-%d").to_string(),
+            |hour| format!("{date}T{hour}"),
+        );
         emit_value(
             state,
-            info,
+            info.clone(),
             consistency,
-            consistency_label,
-            &format!(
-                "{}{}",
-                date.format("%Y-%m-%d"),
-                hour_text
-                    .as_ref()
-                    .map_or_else(String::new, |hour| format!("T{hour}"))
-            ),
-            &format!("{raw_date} {raw_hour}; day {day:02}"),
-            date,
+            &observed_at,
             date,
             raw_value,
             raw_status,
             metadata,
-            row_dimensions,
         )?;
     }
-    for (column, suffix, description, source_day) in [
-        ("Maxima", "maximum", "monthly maximum", Some("DiaMaxima")),
-        ("Minima", "minimum", "monthly minimum", Some("DiaMinima")),
-        ("Media", "mean", "monthly mean", None),
-    ] {
-        let mut row_dimensions = dimensions.clone();
-        if let Some(day_column) = source_day {
-            row_dimensions["source_extreme_day"] =
-                serde_json::Value::String(field(record, columns, day_column).trim().to_owned());
-        }
-        let info = VariableInfo {
-            code: format!("ana_{family}_{identity}_monthly_{suffix}"),
-            unit: unit.to_owned(),
-            interval: "month".to_owned(),
-            statistic: suffix.to_owned(),
-            description: format!(
-                "Monthly {description} ({measurement_label}; {daily_mode_label}; hour {hour_code})"
-            ),
-            product: product.to_owned(),
-            time_basis: time_basis.to_owned(),
-            source_column: column.to_owned(),
-        };
-        emit_value(
-            state,
-            info,
-            consistency,
-            consistency_label,
-            &observed_at,
-            &format!("{raw_date} {raw_hour}"),
-            month_date,
-            month_end,
-            field(record, columns, column),
-            field(record, columns, &format!("{column}Status")),
-            metadata,
-            row_dimensions,
-        )?;
-    }
-    emit_annual_mean(
-        state,
-        record,
-        columns,
-        metadata,
-        consistency,
-        consistency_label,
-        raw_date,
-        month_date,
-        product,
-        family,
-        unit,
-        &measurement_label,
-        &daily_mode_label,
-        &identity,
-        &observed_at,
-        month_end,
-        time_basis,
-        &dimensions,
-    )?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_annual_mean(
-    state: &mut ParseState<'_>,
-    record: &StringRecord,
-    columns: &HashMap<String, usize>,
-    metadata: &SourceMetadata,
-    consistency: &str,
-    consistency_label: &str,
-    raw_date: &str,
-    month_date: NaiveDate,
-    product: &str,
-    family: &str,
-    unit: &str,
-    measurement_label: &str,
-    daily_mode_label: &str,
-    identity: &str,
-    observed_at: &str,
-    month_end: NaiveDate,
-    time_basis: &str,
-    dimensions: &serde_json::Value,
-) -> Result<()> {
-    let raw_value = field(record, columns, "MediaAnual");
-    let raw_status = field(record, columns, "MediaAnualStatus");
-    let status_label = validate_status(raw_status, metadata)?;
-    if raw_value.trim().is_empty() {
-        return Ok(());
-    }
-    let code = format!("ana_{family}_{identity}_annual_mean_reported");
-    if state
-        .variable_filter
-        .is_some_and(|filter| !filter.contains(&code))
-    {
-        return Ok(());
-    }
-    let value = parse_value(raw_value)?;
-    let key = format!("{product}|{code}|{consistency}|{observed_at}");
-    let status = raw_status.trim().to_owned();
-    if let Some((previous, previous_status)) = state.annual_values.get(&key) {
-        ensure!(
-            *previous == value && previous_status == &status,
-            "ANA annual mean repeated across monthly rows has conflicting values or statuses; import stopped"
-        );
-        return Ok(());
-    }
-    state.annual_values.insert(key, (value, status.clone()));
-    let info = VariableInfo {
-        code,
-        unit: unit.to_owned(),
-        interval: "month".to_owned(),
-        statistic: "annual_mean_reported".to_owned(),
-        description: format!(
-            "Annual mean {family} as reported for a source month ({measurement_label}; {daily_mode_label})"
-        ),
-        product: product.to_owned(),
-        time_basis: time_basis.to_owned(),
-        source_column: "MediaAnual".to_owned(),
-    };
-    let mut annual_dimensions = dimensions.clone();
-    annual_dimensions["aggregation_year"] = serde_json::json!(month_date.year());
-    annual_dimensions["source_reporting_month"] =
-        serde_json::Value::String(month_date.format("%Y-%m").to_string());
-    annual_dimensions["source_status"] = serde_json::Value::String(status);
-    annual_dimensions["source_status_label"] = status_label
-        .map(serde_json::Value::String)
-        .unwrap_or(serde_json::Value::Null);
-    emit_value(
-        state,
-        info,
-        consistency,
-        consistency_label,
-        observed_at,
-        &format!("{raw_date}; annual mean reported for {}", month_date.year()),
-        month_date,
-        month_end,
-        raw_value,
-        raw_status,
-        metadata,
-        annual_dimensions,
-    )?;
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn emit_value(
     state: &mut ParseState<'_>,
-    info: VariableInfo,
+    mut info: VariableInfo,
     consistency: &str,
-    consistency_label: &str,
     observed_at: &str,
-    source_time: &str,
-    period_start: NaiveDate,
-    period_end: NaiveDate,
+    date: NaiveDate,
     raw_value: &str,
     raw_status: &str,
     metadata: &SourceMetadata,
-    dimensions: serde_json::Value,
 ) -> Result<()> {
-    emit_value_with_identity(
-        state,
-        info,
-        consistency,
-        consistency_label,
-        observed_at,
-        source_time,
-        period_start,
-        period_end,
-        raw_value,
-        raw_status,
-        metadata,
-        dimensions,
-        "",
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_value_with_identity(
-    state: &mut ParseState<'_>,
-    info: VariableInfo,
-    consistency: &str,
-    consistency_label: &str,
-    observed_at: &str,
-    source_time: &str,
-    period_start: NaiveDate,
-    period_end: NaiveDate,
-    raw_value: &str,
-    raw_status: &str,
-    metadata: &SourceMetadata,
-    mut dimensions: serde_json::Value,
-    source_record_key: &str,
-    status_variants: Option<&[String]>,
-) -> Result<()> {
-    if let Some(variants) = status_variants {
-        for status in variants {
-            validate_status(status, metadata)?;
-        }
-    }
-    let scalar_status = match status_variants {
-        Some([status]) => Some(status.as_str()),
-        Some(_) => None,
-        None => Some(raw_status),
+    validate_status(raw_status, metadata)?;
+    let measurement_definition = format!(
+        "source_code={};time_basis={};source_column={}",
+        info.code, info.time_basis, info.source_column
+    );
+    info.code = match info.product.as_str() {
+        RAIN_PRODUCT => "rain_daily".to_owned(),
+        STAGE_PRODUCT => "level_daily".to_owned(),
+        DISCHARGE_PRODUCT => "flow_daily".to_owned(),
+        _ => bail!("unsupported ANA daily product"),
     };
-    let status_label = scalar_status
-        .map(|status| validate_status(status, metadata))
-        .transpose()?
-        .flatten();
+    info.interval = "daily".to_owned();
+    info.description = match info.code.as_str() {
+        "rain_daily" => "Daily precipitation".to_owned(),
+        "level_daily" => "Daily water level".to_owned(),
+        "flow_daily" => "Daily discharge".to_owned(),
+        _ => unreachable!(),
+    };
     if state
         .variable_filter
         .is_some_and(|filter| !filter.contains(&info.code))
+    {
+        return Ok(());
+    }
+    let requested_start = match state.start_spec {
+        StartSpec::Date(date) => date,
+        StartSpec::Latest => {
+            let latest =
+                db::latest_coverage_end(state.connection, &state.station_number, &info.code)?
+                    .with_context(|| {
+                        format!(
+                            "--start latest has no successful ANA coverage for {}/{}",
+                            state.station_code, info.code
+                        )
+                    })?;
+            checkpoint_date(&latest)?
+        }
+    }
+    .min(
+        state
+            .end
+            .succ_opt()
+            .context("end date cannot be advanced")?,
+    );
+    let scope_start = db::midnight_boundary(state.connection, requested_start)?;
+    let scope_end = db::midnight_boundary(
+        state.connection,
+        state
+            .end
+            .succ_opt()
+            .context("end date cannot be advanced")?,
+    )?;
+    if scope_start >= scope_end {
+        return Ok(());
+    }
+    let gaps = db::uncovered_periods(
+        state.connection,
+        &state.station_number,
+        &info.code,
+        &scope_start,
+        &scope_end,
+        state.refresh,
+    )?;
+    let row_start = db::midnight_boundary(state.connection, date)?;
+    let row_end = db::midnight_boundary(
+        state.connection,
+        date.succ_opt()
+            .context("observation date cannot be advanced")?,
+    )?;
+    if !gaps
+        .iter()
+        .any(|(start, end)| start < &row_end && end > &row_start)
     {
         return Ok(());
     }
@@ -3162,96 +1565,43 @@ fn emit_value_with_identity(
     state.summary.variables.insert(info.code.clone());
     let cache_key = format!(
         "{}|{}|{}|{}|{}",
-        info.code, info.product, consistency, info.interval, info.time_basis
+        info.code, consistency, info.interval, info.statistic, measurement_definition
     );
     if !state.series.contains_key(&cache_key) {
-        let mapping = serde_json::json!({
-            "product": info.product,
-            "source_column": info.source_column,
-            "time_basis": info.time_basis,
-            "source_record_key": match info.product.as_str() {
-                SUMMARY_PRODUCT => "NumMedicao",
-                SEDIMENT_PRODUCT => "NumMedicao, Data, Hora",
-                WATER_QUALITY_PRODUCT => "NumMedicao, PosHorizColeta, PosVertColeta, Profundidade",
-                _ => "",
-            }
-        })
-        .to_string();
-        db::seed_variable(
+        db::seed_variable(state.connection, &info.code, &info.unit, &info.description)?;
+        db::ensure_station_variable_with_definition(
             state.connection,
-            &info.code,
-            &info.unit,
-            &info.interval,
-            &info.statistic,
-            &info.description,
-            &mapping,
-        )?;
-        let series_id = db::ensure_series_for(
-            state.connection,
-            state.station_id,
-            &info.product,
+            &state.station_number,
             &info.code,
             &info.interval,
             &info.statistic,
-            consistency,
-            &info.time_basis,
+            &measurement_definition,
         )?;
-        let start = match state.start_spec {
-            StartSpec::Date(date) => date,
-            StartSpec::Latest => {
-                let latest = db::latest_for_series_identity(
-                    state.connection,
-                    PROVIDER,
-                    STATION_TYPE,
-                    state.station_code,
-                    &info.product,
-                    &info.code,
-                    &info.interval,
-                    &info.statistic,
-                    consistency,
-                    &info.time_basis,
-                )?
-                .with_context(|| {
-                    format!(
-                        "--start latest has no successful ANA synchronization state for {}/{}",
-                        state.station_code, info.code
-                    )
-                })?;
-                checkpoint_date(&latest)?
-            }
-        };
-        ensure!(
-            start <= state.end,
-            "resolved ANA latest boundary {start} is after requested end {}",
-            state.end
+        state.summary.resolved_starts.insert(
+            format!(
+                "{}/{}/consistency={}",
+                state.station_code, info.code, consistency
+            ),
+            requested_start.format("%Y-%m-%d").to_string(),
         );
-        let resolved_key = format!(
-            "{}/{}/consistency={}",
-            state.station_code, info.code, consistency
-        );
-        state
-            .summary
-            .resolved_starts
-            .insert(resolved_key, start.format("%Y-%m-%d").to_string());
         state.series.insert(
             cache_key.clone(),
             SeriesState {
-                info: info.clone(),
-                id: series_id,
-                start,
+                version: if consistency == "2" {
+                    "provider_curated".to_owned()
+                } else {
+                    "provider_raw".to_owned()
+                },
             },
         );
     }
     let series = state.series.get(&cache_key).expect("series was registered");
-    let id = series.id;
-    let start = series.start;
-    let _identity = (&series.info.interval, &series.info.statistic);
     let stream_key = format!(
-        "{}/{} consistency={}",
+        "{}/{}/consistency={}",
         state.station_code, info.code, consistency
     );
     let stream = state.summary.streams.entry(stream_key).or_default();
-    let available_through = period_end.format("%Y-%m-%d").to_string();
+    let available_through = date.format("%Y-%m-%d").to_string();
     if stream
         .available_through
         .as_ref()
@@ -3259,70 +1609,20 @@ fn emit_value_with_identity(
     {
         stream.available_through = Some(available_through);
     }
-    if period_start >= start && period_end <= state.end {
+    if date <= state.end {
         stream.requested_rows += 1;
-    }
-    let range = state.summary.coverage.entry(id).or_default();
-    if range
-        .first
-        .as_ref()
-        .is_none_or(|current| observed_at < current.as_str())
-    {
-        range.first = Some(observed_at.to_owned());
-    }
-    if range
-        .last
-        .as_ref()
-        .is_none_or(|current| observed_at > current.as_str())
-    {
-        range.last = Some(observed_at.to_owned());
-    }
-    range.rows += 1;
-    update_actual_range(state.summary, observed_at);
-    if period_start >= start && period_end <= state.end {
-        let checked = state
+        state
             .summary
             .checked
-            .entry(id)
-            .or_insert_with(|| (start.format("%Y-%m-%d").to_string(), observed_at.to_owned()));
-        if observed_at > checked.1.as_str() {
-            checked.1 = observed_at.to_owned();
-        }
-        dimensions["source_status"] = scalar_status
-            .map(|status| serde_json::Value::String(status.trim().to_owned()))
-            .unwrap_or(serde_json::Value::Null);
-        dimensions["source_status_label"] = status_label
-            .map(serde_json::Value::String)
-            .unwrap_or(serde_json::Value::Null);
-        if let Some(variants) = status_variants {
-            dimensions["source_status_variants"] = serde_json::Value::Array(
-                variants
-                    .iter()
-                    .map(|status| {
-                        serde_json::json!({
-                            "code": status,
-                            "label": validate_status(status, metadata).ok().flatten(),
-                        })
-                    })
-                    .collect(),
-            );
-        }
-        dimensions["consistency_code"] = serde_json::Value::String(consistency.to_owned());
-        dimensions["consistency_label"] = serde_json::Value::String(consistency_label.to_owned());
-        let row = StagedObservation {
-            series_id: id,
-            observed_at: observed_at.to_owned(),
-            source_record_key: source_record_key.to_owned(),
-            source_time: source_time.to_owned(),
-            time_basis: series.info.time_basis.clone(),
+            .entry((state.station_number.clone(), info.code.clone()))
+            .or_insert_with(|| gaps.clone());
+        state.staged.push(StagedObservation {
+            station_number: state.station_number.clone(),
+            variable: info.code.clone(),
+            observed_at: db::normalize_observed_at(state.connection, observed_at, None)?,
+            version: series.version.clone(),
             value,
-            source_value: raw_value.to_owned(),
-            source_unit: series.info.unit.clone(),
-            quality_flags: serde_json::to_string(&dimensions)?,
-            request_id: state.request_id.to_owned(),
-            imported_at: db::now_text(),
-        };
-        state.staged.push(row);
+        });
         if state.staged.len() >= STAGE_BATCH_ROWS {
             db::stage_batch(state.connection, &state.staged)?;
             state.staged.clear();
@@ -3378,36 +1678,12 @@ fn parse_value(raw_value: &str) -> Result<Option<f64>> {
     Ok(Some(parsed))
 }
 
-fn month_end(month: NaiveDate) -> Result<NaiveDate> {
-    month
-        .checked_add_months(chrono::Months::new(1))
-        .and_then(|next| next.pred_opt())
-        .context("could not calculate the end of an ANA source month")
-}
-
 fn checkpoint_date(value: &str) -> Result<NaiveDate> {
     let date = value
         .get(..10)
         .context("ANA synchronization boundary is not a date or source-wall timestamp")?;
     NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .with_context(|| format!("invalid ANA synchronization boundary {value:?}"))
-}
-
-fn update_actual_range(summary: &mut ParseSummary, value: &str) {
-    if summary
-        .actual_start
-        .as_ref()
-        .is_none_or(|current| value < current.as_str())
-    {
-        summary.actual_start = Some(value.to_owned());
-    }
-    if summary
-        .actual_end
-        .as_ref()
-        .is_none_or(|current| value > current.as_str())
-    {
-        summary.actual_end = Some(value.to_owned());
-    }
 }
 
 fn station_warnings(
@@ -3426,7 +1702,7 @@ fn station_warnings(
         .collect::<Vec<_>>();
     if !no_coverage.is_empty() {
         warnings.push(format!(
-            "ANA station {station_code}: no source rows overlapped the requested interval for {} selected series; no checkpoint advanced for them. Examples: {}",
+            "ANA station {station_code}: no source rows overlapped the requested interval for {} selected series; the successfully checked archive scope is still recorded as covered. Examples: {}",
             no_coverage.len(),
             no_coverage.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
         ));
@@ -3445,7 +1721,7 @@ fn station_warnings(
         .collect::<Vec<_>>();
     if !stale.is_empty() {
         warnings.push(format!(
-            "ANA station {station_code}: public archive coverage ends before requested end {end} for {} selected series; imported checkpoints stop at each latest verified period. This can reflect publication lag or ended station reporting. Examples: {}",
+            "ANA station {station_code}: source observations end before requested end {end} for {} selected series; the checked archive scope is still recorded as covered. This can reflect publication lag or ended station reporting. Examples: {}",
             stale.len(),
             stale.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
         ));
@@ -3505,1771 +1781,487 @@ fn add_counts(total: &mut ImportCounts, current: &ImportCounts) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::ana_hidroweb::fetch_public_text;
+    use chrono::Utc;
     use std::{
         fs,
         io::{Read, Write},
         net::TcpListener,
         path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
-        time::{SystemTime, UNIX_EPOCH},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
+    use zip::{ZipWriter, write::SimpleFileOptions};
 
-    use crate::ana_hidroweb::{fetch_public_text, parse_retry_after};
-    use chrono::{NaiveDate, Utc};
-    use csv::WriterBuilder;
-    use rusqlite::Connection;
-    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
-
-    use super::*;
-
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-    fn fresh_path(suffix: &str) -> PathBuf {
-        let count = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+    fn path(ext: &str) -> PathBuf {
         let runs = Path::new(env!("CARGO_MANIFEST_DIR")).join("runs");
         fs::create_dir_all(&runs).unwrap();
         runs.join(format!(
-            "ana-test-{}-{nanos}-{count}.{suffix}",
-            std::process::id()
+            "ana-contract-{}-{}.{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap(),
+            ext
         ))
     }
 
-    fn test_db() -> (Connection, PathBuf, String) {
-        let path = fresh_path("sqlite");
-        let connection = db::open(&path).unwrap();
-        db::register_provider(&connection, PROVIDER, "ANA", "https://www.gov.br/ana/").unwrap();
-        let request_id = db::request_id();
-        db::create_request(
-            &connection,
-            &request_id,
-            PROVIDER,
-            STATION_TYPE,
-            "[\"737039\"]",
-            "[\"all\"]",
-            "historical",
-            "1975-01-01",
-            "2026-12-31",
-        )
-        .unwrap();
-        db::clear_staging(&connection).unwrap();
-        (connection, path, request_id)
-    }
-
-    fn remove_test_db(path: &Path) {
-        let _ = fs::remove_file(path);
-        let _ = fs::remove_file(format!("{}-wal", path.display()));
-        let _ = fs::remove_file(format!("{}-shm", path.display()));
-    }
-
-    fn apply_parsed_archive(
-        connection: &mut Connection,
-        request_id: &str,
-        manifest_id: i64,
-        parsed: ParseSummary,
-    ) -> Result<ImportCounts> {
-        let coverage = parsed
-            .coverage
-            .into_iter()
-            .filter_map(|(series_id, range)| {
-                Some(Coverage {
-                    series_id,
-                    first_at: range.first?,
-                    last_at: range.last?,
-                    rows: range.rows,
-                })
-            })
-            .collect::<Vec<_>>();
-        let checked = parsed
-            .checked
-            .into_iter()
-            .map(
-                |(series_id, (requested_start, checked_through))| CheckedCoverage {
-                    series_id,
-                    requested_start,
-                    checked_through,
-                },
-            )
-            .collect::<Vec<_>>();
-        db::apply_staged_import(
-            connection,
-            request_id,
-            manifest_id,
-            &parsed.counts,
-            &coverage,
-            &checked,
-            parsed.actual_start.as_deref(),
-            parsed.actual_end.as_deref(),
-        )
-    }
-
-    fn mock_server(responses: Vec<(usize, Vec<u8>)>) -> (String, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            for (declared_size, body) in responses {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0_u8; 2048];
-                let _ = stream.read(&mut request);
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {declared_size}\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
-                stream.write_all(&body).unwrap();
-            }
-        });
-        (format!("http://{address}/probe"), server)
-    }
-
-    fn mock_catalog_server(
-        responses: Vec<Vec<u8>>,
-    ) -> (String, thread::JoinHandle<Vec<Vec<String>>>) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let mut request_headers = Vec::new();
-            for body in responses {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut request = Vec::new();
-                let mut chunk = [0_u8; 1024];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    let size = stream.read(&mut chunk).unwrap();
-                    if size == 0 {
-                        break;
-                    }
-                    request.extend_from_slice(&chunk[..size]);
-                }
-                let text = String::from_utf8_lossy(&request);
-                let names = text
-                    .lines()
-                    .skip(1)
-                    .take_while(|line| !line.is_empty())
-                    .filter_map(|line| {
-                        line.split_once(':')
-                            .map(|(name, _)| name.to_ascii_lowercase())
-                    })
-                    .collect::<Vec<_>>();
-                request_headers.push(names);
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n",
-                    body.len()
-                )
-                .unwrap();
-                stream.write_all(&body).unwrap();
-            }
-            request_headers
-        });
-        (format!("http://{address}/"), server)
-    }
-
-    fn write_archive(entries: &[(&str, &[u8])]) -> PathBuf {
-        let path = fresh_path("zip");
+    fn archive(entries: &[(&str, &[u8])]) -> PathBuf {
+        let path = path("zip");
         let file = File::create(&path).unwrap();
-        let mut archive = ZipWriter::new(file);
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut zip = ZipWriter::new(file);
         for (name, bytes) in entries {
-            archive.start_file(*name, options).unwrap();
-            archive.write_all(bytes).unwrap();
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
         }
-        archive.finish().unwrap();
+        zip.finish().unwrap();
         path
     }
 
-    fn rain_csv(rows: &[(String, String, u8, u8, f64)]) -> Vec<u8> {
-        let source =
-            decode_csv(include_bytes!("../../tests/fixtures/ana-737039-chuvas.csv")).unwrap();
-        let (offset, _) = parse_preamble(&source, CsvKind::Rain).unwrap();
-        let mut reader = ReaderBuilder::new()
-            .delimiter(b';')
-            .flexible(true)
-            .from_reader(&source.as_bytes()[offset..]);
-        let headers = reader.headers().unwrap().clone();
-        let base = reader.records().next().unwrap().unwrap();
-        let columns = index_headers(&headers).unwrap();
-        let preamble = source[..offset].to_owned();
-        let mut writer = WriterBuilder::new().delimiter(b';').from_writer(Vec::new());
-        writer.write_record(&headers).unwrap();
-        for (date, consistency, measurement_type, day, value) in rows {
-            let mut fields = base.iter().map(str::to_owned).collect::<Vec<_>>();
-            fields[columns["EstacaoCodigo"]] = "737039".to_owned();
-            fields[columns["NivelConsistencia"]] = consistency.clone();
-            fields[columns["Data"]] = date.clone();
-            fields[columns["TipoMedicaoChuvas"]] = measurement_type.to_string();
-            fields[columns["TotalAnual"]].clear();
-            fields[columns["TotalAnualStatus"]] = "0".to_owned();
-            for current_day in 1..=31 {
-                fields[columns[&format!("Chuva{current_day:02}")]].clear();
-                fields[columns[&format!("Chuva{current_day:02}Status")]].clear();
-            }
-            fields[columns[&format!("Chuva{day:02}")]] = value.to_string();
-            fields[columns[&format!("Chuva{day:02}Status")]] = "1".to_owned();
-            for (name, value) in [
-                ("Maxima", ""),
-                ("Total", ""),
-                ("DiaMaxima", ""),
-                ("NumDiasDeChuva", ""),
-                ("MaximaStatus", ""),
-                ("TotalStatus", ""),
-                ("NumDiasDeChuvaStatus", ""),
-            ] {
-                fields[columns[name]] = value.to_owned();
-            }
-            writer.write_record(&fields).unwrap();
-        }
-        let body = writer.into_inner().unwrap();
-        let mut output = preamble.into_bytes();
-        output.extend_from_slice(&body);
-        output
-    }
-
-    fn stage_archive(
-        connection: &mut Connection,
-        request_id: &str,
-        path: &Path,
-        start: NaiveDate,
-        end: NaiveDate,
-    ) -> Result<ParseSummary> {
-        stage_archive_for(connection, request_id, path, "737039", start, end)
-    }
-
-    fn stage_archive_for(
-        connection: &mut Connection,
-        request_id: &str,
-        path: &Path,
-        station_code: &str,
-        start: NaiveDate,
-        end: NaiveDate,
-    ) -> Result<ParseSummary> {
-        let size = fs::metadata(path)?.len();
-        parse_archive(
-            connection,
-            path,
+    #[test]
+    fn imports_only_core_daily_fields_and_checks_definitions_in_requested_scope() {
+        let db_path = path("sqlite");
+        let mut connection = db::open(&db_path).unwrap();
+        db::clear_staging(&connection).unwrap();
+        let archive = archive(&[
+            (
+                "74100000_Cotas.csv",
+                include_bytes!("../../tests/fixtures/ana-74100000-cotas.csv"),
+            ),
+            (
+                "74100000_Clima.csv",
+                include_bytes!("../../tests/fixtures/ana-737039-clima.csv"),
+            ),
+        ]);
+        let filter = HashSet::from(["level_daily".to_owned()]);
+        let size = fs::metadata(&archive).unwrap().len();
+        let parsed = parse_archive(
+            &mut connection,
+            &archive,
             size,
-            request_id,
-            station_code,
-            None,
-            StartSpec::Date(start),
-            end,
-            None,
-        )
-    }
-
-    #[test]
-    fn parses_verified_public_rain_and_climate_excerpts_with_distinct_time_bases() {
-        let (mut connection, database_path, request_id) = test_db();
-        let rain = include_bytes!("../../tests/fixtures/ana-737039-chuvas.csv");
-        let climate = include_bytes!("../../tests/fixtures/ana-737039-clima.csv");
-        let archive = write_archive(&[("737039_Chuvas.csv", rain), ("737039_Clima.csv", climate)]);
-        let summary = stage_archive(
-            &mut connection,
-            &request_id,
-            &archive,
-            NaiveDate::from_ymd_opt(1900, 1, 1).unwrap(),
-            Utc::now().date_naive(),
-        )
-        .unwrap();
-        assert_eq!(summary.counts.parsed_rows, 9);
-        assert!(summary.variables.contains("ana_rain_type1_monthly_total"));
-        assert!(
-            summary
-                .variables
-                .contains("ana_rain_type1_annual_total_reported")
-        );
-        assert!(
-            summary
-                .variables
-                .contains("ana_climate_p11_h0700_monthly_maximum")
-        );
-
-        let rain_row: (Option<f64>, String, String, String) = connection
-            .query_row(
-                "SELECT s.value, s.time_basis, s.source_time, s.quality_flags
-                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code='ana_rain_type1_daily' AND s.observed_at='1984-05-01'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(rain_row.0, Some(0.0));
-        assert_eq!(rain_row.1, "date_only");
-        assert_eq!(rain_row.2, "01/05/1984; day 01");
-        assert!(rain_row.3.contains("\"measurement_type_code\":\"1\""));
-        assert!(rain_row.3.contains("\"source_status\":\"0\""));
-        assert!(!rain_row.2.contains('T'));
-
-        let rain_month: f64 = connection
-            .query_row(
-                "SELECT s.value FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code='ana_rain_type1_monthly_total' AND s.observed_at='1984-05-01'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(rain_month, 80.0);
-
-        let climate_row: (Option<f64>, String, String, String) = connection
-            .query_row(
-                "SELECT s.value, s.time_basis, s.source_time, s.quality_flags
-                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code='ana_climate_p11_h0700_daily'
-                   AND s.observed_at='1978-12-01T07:00'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(climate_row.0, Some(35.5));
-        assert_eq!(climate_row.1, "source_wall_time");
-        assert_eq!(climate_row.2, "01/12/1978 07:00; day 01");
-        assert!(climate_row.3.contains("\"source_status\":\"0\""));
-        assert!(!climate_row.2.ends_with('Z'));
-
-        let climate_month: f64 = connection
-            .query_row(
-                "SELECT s.value FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code='ana_climate_p11_h0700_monthly_maximum'
-                   AND s.observed_at='1978-12-01T07:00'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(climate_month, 36.3);
-
-        let climate_series: u64 = connection
-            .query_row(
-                "SELECT count(DISTINCT variable_code) FROM observed_series WHERE product=?1",
-                [CLIMATE_PRODUCT],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(climate_series >= 7);
-        drop(connection);
-        let _ = fs::remove_file(archive);
-        remove_test_db(&database_path);
-    }
-
-    #[test]
-    fn parses_verified_stage_and_discharge_excerpts_without_collapsing_dimensions() {
-        let (mut connection, database_path, request_id) = test_db();
-        let cotas = include_bytes!("../../tests/fixtures/ana-74100000-cotas.csv");
-        let vazoes = include_bytes!("../../tests/fixtures/ana-74100000-vazoes.csv");
-        let archive = write_archive(&[
-            ("74100000_Cotas.csv", cotas),
-            ("74100000_Vazoes.csv", vazoes),
-        ]);
-        let summary = stage_archive_for(
-            &mut connection,
-            &request_id,
-            &archive,
             "74100000",
-            NaiveDate::from_ymd_opt(1965, 1, 1).unwrap(),
+            None,
+            StartSpec::Date(NaiveDate::from_ymd_opt(2026, 5, 1).unwrap()),
             NaiveDate::from_ymd_opt(2026, 5, 31).unwrap(),
+            Some(&filter),
+            false,
         )
         .unwrap();
-        let annual_code = "ana_stage_type1_md1_hnone_annual_mean_reported";
-        assert!(summary.variables.contains(annual_code));
+        assert!(parsed.variables.contains("level_daily"));
         assert!(
-            summary
-                .variables
-                .contains("ana_stage_type1_md0_h1700_daily")
+            parsed
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Clima.csv") && warning.contains("not imported"))
         );
+        let row: (String, String, String, String, Option<f64>) = connection.query_row(
+            "SELECT station_number,variable,observed_at,version,value FROM temp.staged_observation LIMIT 1",
+            [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+        ).unwrap();
+        assert_eq!(row.0, "ana:74100000");
+        assert_eq!(row.1, "level_daily");
+        assert_eq!(row.2, "2026-05-01T17:00:00.000000000-03:00");
+        assert_eq!(row.3, "provider_raw");
+
+        db::clear_staging(&connection).unwrap();
+        let empty_period = parse_archive(
+            &mut connection,
+            &archive,
+            size,
+            "74100000",
+            None,
+            StartSpec::Date(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 1, 31).unwrap(),
+            Some(&filter),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            connection
+                .query_row("SELECT count(*) FROM temp.staged_observation", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            0
+        );
+        assert_eq!(empty_period.checked.len(), 1);
         assert!(
-            summary
-                .variables
-                .contains("ana_discharge_method1_md1_hnone_monthly_mean")
+            empty_period
+                .streams
+                .values()
+                .any(|stream| stream.requested_rows == 0)
         );
 
-        let annual: Vec<(String, Option<f64>, String)> = connection
-            .prepare(
-                "SELECT s.observed_at,s.value,s.quality_flags
-                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code=?1 ORDER BY s.observed_at",
-            )
-            .unwrap()
-            .query_map([annual_code], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(annual.len(), 3);
-        assert_eq!(annual[0].0, "1965-01-01");
-        assert_eq!(annual[0].1, Some(244.0));
-        assert!(annual[0].2.contains("\"aggregation_year\":1965"));
-        assert_eq!(annual[1].0, "1965-11-01");
-        assert_eq!(annual[1].1, Some(0.0));
-        assert!(annual[1].2.contains("\"source_status\":\"0\""));
-        assert_eq!(annual[2].0, "1965-12-01");
-        assert_eq!(annual[2].1, Some(244.0));
-        assert!(
-            annual[2]
-                .2
-                .contains("\"source_reporting_month\":\"1965-12\"")
-        );
-        assert!(summary.warnings.iter().any(|warning| {
-            warning.contains("nonempty daily fields") && warning.contains(STAGE_PRODUCT)
-        }));
-
-        let stage_monthly: (Option<f64>, String, String) = connection
-            .query_row(
-                "SELECT s.value,r.variable_code,s.quality_flags
-                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code='ana_stage_type1_md1_hnone_monthly_mean'
-                   AND r.consistency='1' AND s.observed_at='1965-01-01'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .unwrap();
-        assert_eq!(stage_monthly.0, Some(123.0));
-        assert_eq!(stage_monthly.1, "ana_stage_type1_md1_hnone_monthly_mean");
-        assert!(stage_monthly.2.contains("\"measurement_type_code\":\"1\""));
-
-        let flow_monthly: (Option<f64>, String) = connection
-            .query_row(
-                "SELECT s.value,s.quality_flags
-                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code='ana_discharge_method1_md1_hnone_monthly_mean'
-                   AND r.consistency='2' AND s.observed_at='2023-12-01'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(flow_monthly.0, Some(3107.69));
-        assert!(flow_monthly.1.contains("\"method_code\":\"1\""));
-
-        let hourly_stage: (Option<f64>, String, String, String) = connection
-            .query_row(
-                "SELECT s.value,s.time_basis,s.source_time,s.quality_flags
-                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code='ana_stage_type1_md0_h1700_daily'
-                   AND s.observed_at='2026-05-01T17:00'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(hourly_stage.0, Some(124.0));
-        assert_eq!(hourly_stage.1, "source_wall_time");
-        assert!(hourly_stage.2.contains("17:00; day 01"));
-        assert!(hourly_stage.3.contains("\"measurement_type_code\":\"1\""));
-
-        let flow: (Option<f64>, String, String, String) = connection
-            .query_row(
-                "SELECT s.value,s.time_basis,s.source_time,s.quality_flags
-                 FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code='ana_discharge_method1_md1_hnone_daily'
-                   AND r.consistency='2' AND s.observed_at='2023-12-01'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(flow.0, Some(4988.552));
-        assert_eq!(flow.1, "date_only");
-        assert!(!flow.2.contains('T'));
-        assert!(flow.3.contains("\"consistency_code\":\"2\""));
-
-        drop(connection);
+        db::clear_staging(&connection).unwrap();
+        let conflict = parse_archive(
+            &mut connection,
+            &archive,
+            size,
+            "74100000",
+            None,
+            StartSpec::Date(NaiveDate::from_ymd_opt(1965, 1, 1).unwrap()),
+            NaiveDate::from_ymd_opt(1965, 12, 31).unwrap(),
+            Some(&filter),
+            false,
+        )
+        .err()
+        .unwrap();
+        assert!(format!("{conflict:#}").contains("incompatible"));
         let _ = fs::remove_file(archive);
-        remove_test_db(&database_path);
+        drop(connection);
+        let _ = fs::remove_file(db_path);
     }
 
     #[test]
-    fn parses_real_discharge_summary_sediment_and_quality_measurement_excerpts() {
-        let (mut connection, database_path, request_id) = test_db();
-        let summary = include_bytes!("../../tests/fixtures/ana-74100000-resumodescarga.csv");
-        let sediment = include_bytes!("../../tests/fixtures/ana-74100000-sedimentos.csv");
-        let quality = include_bytes!("../../tests/fixtures/ana-74100000-qualagua.csv");
-        let archive = write_archive(&[
-            ("74100000_ResumoDescarga.csv", summary),
-            ("74100000_Sedimentos.csv", sediment),
-            ("74100000_QualAgua.csv", quality),
-        ]);
+    fn ignored_monthly_and_annual_summary_cells_cannot_reject_daily_imports() {
+        let mut fixture = decode_csv(include_bytes!(
+            "../../tests/fixtures/ana-74100000-cotas.csv"
+        ))
+        .unwrap();
+        let original = "17:00;0;1;236;110;141;6;25;0;0;0;;0;124";
+        assert!(fixture.contains(original));
+        fixture = fixture.replace(
+            original,
+            "17:00;0;1;bad-number;bad-number;bad-number;bad-day;bad-day;bad;bad;bad;bad-number;bad;124",
+        );
+        let archive = archive(&[("74100000_Cotas.csv", fixture.as_bytes())]);
+        let db_path = path("sqlite");
+        let mut connection = db::open(&db_path).unwrap();
+        db::clear_staging(&connection).unwrap();
+        let filter = HashSet::from(["level_daily".to_owned()]);
         let parsed = parse_archive(
             &mut connection,
             &archive,
             fs::metadata(&archive).unwrap().len(),
-            &request_id,
             "74100000",
             None,
-            StartSpec::Date(NaiveDate::from_ymd_opt(1900, 1, 1).unwrap()),
-            NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
-            None,
-        )
-        .unwrap();
-        assert_eq!(parsed.counts.parsed_rows, 11);
-        assert_eq!(parsed.counts.rejected, 1);
-        assert!(parsed.variables.contains("ana_resumodescarga_vazao"));
-        assert!(
-            parsed
-                .variables
-                .contains("ana_sedimentos_concentracaomatsuspensao")
-        );
-        assert!(
-            parsed
-                .variables
-                .contains("ana_qualagua_condutividadeespecifica")
-        );
-        assert!(parsed.warnings.iter().any(|warning| {
-            warning.contains("CondutividadeEspecifica") && warning.contains("unit_unverified")
-        }));
-
-        let summary_row: (String, String, Option<f64>, String, String) = connection
-            .query_row(
-                "SELECT o.source_record_key,o.time_basis,o.value,o.source_unit,o.quality_flags
-                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_resumodescarga_vazao'
-                   AND o.source_record_key='measurement=270'",
-                [],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .unwrap();
-        assert_eq!(summary_row.0, "measurement=270");
-        assert_eq!(summary_row.1, "source_wall_time");
-        assert_eq!(summary_row.2, Some(675.0));
-        assert_eq!(summary_row.3, "m3/s");
-        let summary_flags: serde_json::Value = serde_json::from_str(&summary_row.4).unwrap();
-        assert_eq!(summary_flags["meter_code"], "4");
-        assert_eq!(summary_flags["meter_label"], "ADCP RiverRay de 600 kHz");
-
-        let summary_same_time: Vec<String> = connection
-            .prepare(
-                "SELECT o.source_record_key FROM temp.staged_observation o
-                 JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_resumodescarga_vazao'
-                   AND s.consistency='2' AND o.observed_at='2018-02-23T10:53'
-                 ORDER BY o.source_record_key",
-            )
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(summary_same_time, ["measurement=233", "measurement=234"]);
-
-        let sediment_discharge: (String, Option<f64>, String, String) = connection
-            .query_row(
-                "SELECT o.source_record_key,o.value,o.source_time,o.quality_flags
-                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_sedimentos_cota'
-                   AND o.observed_at='2026-03-18T15:23'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(
-            sediment_discharge.0,
-            "measurement=1;sample=2026-03-18T16:35"
-        );
-        assert_eq!(sediment_discharge.1, Some(175.0));
-        assert!(sediment_discharge.2.contains("15:23"));
-        let discharge_flags: serde_json::Value =
-            serde_json::from_str(&sediment_discharge.3).unwrap();
-        assert_eq!(
-            discharge_flags["measurement_time_context"],
-            "corresponding_liquid_discharge"
-        );
-        assert_eq!(
-            discharge_flags["sediment_sample_observed_at"],
-            "2026-03-18T16:35"
-        );
-
-        let sediment_sample_level: (Option<f64>, String) = connection
-            .query_row(
-                "SELECT o.value,o.quality_flags
-                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_sedimentos_cotademedicao'
-                   AND o.observed_at='2026-03-18T16:35'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(sediment_sample_level.0, Some(169.0));
-        let sample_level_flags: serde_json::Value =
-            serde_json::from_str(&sediment_sample_level.1).unwrap();
-        assert_eq!(
-            sample_level_flags["measurement_time_context"],
-            "sediment_sample"
-        );
-        assert_eq!(
-            sample_level_flags["corresponding_discharge_observed_at"],
-            "2026-03-18T15:23"
-        );
-
-        let sediment_same_time_count: i64 = connection
-            .query_row(
-                "SELECT count(DISTINCT o.source_record_key)
-                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_sedimentos_cota'
-                   AND o.observed_at='1998-07-22T07:00'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(sediment_same_time_count, 2);
-
-        let sediment_row: (String, Option<f64>, String, String) = connection
-            .query_row(
-                "SELECT o.source_record_key,o.value,o.source_value,o.quality_flags
-                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_sedimentos_temperaturadaagua'
-                   AND o.observed_at='2022-08-23T11:32'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(sediment_row.0, "measurement=2;sample=2022-08-23T11:32");
-        assert_eq!(sediment_row.1, None);
-        assert_eq!(sediment_row.2, "");
-        let sediment_flags: serde_json::Value = serde_json::from_str(&sediment_row.3).unwrap();
-        assert_eq!(sediment_flags["source_cell_ambiguous"], true);
-        assert_eq!(
-            sediment_flags["source_value_variants"],
-            serde_json::json!(["", "0,0"])
-        );
-
-        let unaffected_sediment: Vec<(String, String)> = connection
-            .prepare(
-                "SELECT s.variable_code,o.quality_flags FROM temp.staged_observation o
-                 JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE o.source_record_key='measurement=2;sample=2022-08-23T11:32'
-                   AND o.observed_at='2022-08-23T11:32'
-                   AND s.variable_code IN (
-                       'ana_sedimentos_concentracaodaamostraextra',
-                       'ana_sedimentos_condutividadeeletrica'
-                   ) ORDER BY s.variable_code",
-            )
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(unaffected_sediment.len(), 2);
-        for (_, flags) in unaffected_sediment {
-            let flags: serde_json::Value = serde_json::from_str(&flags).unwrap();
-            assert!(flags["source_cell_ambiguous"].is_null());
-            assert!(flags["source_value_variants"].is_null());
-        }
-
-        let quality_row: (String, Option<f64>, String, String) = connection
-            .query_row(
-                "SELECT o.source_record_key,o.value,o.source_unit,o.quality_flags
-                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_qualagua_ph'
-                   AND o.observed_at='2024-08-20T15:00'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(quality_row.1, Some(7.3));
-        assert_eq!(quality_row.2, "no_unit");
-        let quality_key: serde_json::Value = serde_json::from_str(&quality_row.0).unwrap();
-        assert_eq!(quality_key["measurement_number"], "2");
-        assert_eq!(quality_key["horizontal_collection_position"], "6");
-        assert_eq!(quality_key["vertical_collection_position"], "2");
-        assert_eq!(quality_key["depth"], "0.5");
-        let quality_flags: serde_json::Value = serde_json::from_str(&quality_row.3).unwrap();
-        assert_eq!(quality_flags["source_depth"], "0,5");
-        assert_eq!(quality_flags["source_status"], "1");
-        assert_eq!(
-            quality_flags["rain_during_sampling_codes"],
-            serde_json::json!(["0"])
-        );
-
-        let status_variants: (Option<String>, String) = connection
-            .query_row(
-                "SELECT json_extract(o.quality_flags,'$.source_status'),o.quality_flags
-                 FROM temp.staged_observation o JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_qualagua_mercurio'
-                   AND o.observed_at='1993-10-28T14:01'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(status_variants.0, None);
-        let status_flags: serde_json::Value = serde_json::from_str(&status_variants.1).unwrap();
-        assert_eq!(
-            status_flags["source_status_variants"],
-            serde_json::json!([
-                {"code":"", "label":null},
-                {"code":"1", "label":"Real"}
-            ])
-        );
-
-        drop(connection);
-        let _ = fs::remove_file(archive);
-        remove_test_db(&database_path);
-    }
-
-    #[test]
-    fn quality_units_match_the_verified_dictionary_and_leave_new_fields_unverified() {
-        assert_eq!(water_quality_unit("Salmonelas"), "NMP/100 mL");
-        assert_eq!(water_quality_unit("Colifagos"), "NMP/100 mL");
-        assert_eq!(water_quality_unit("Detergentes"), "mg/L as LAS");
-        assert_eq!(water_quality_unit("AlcalinidadeTotal"), "mg/L as CaCO3");
-        assert_eq!(water_quality_unit("SolSedimentaveis"), "mg/L");
-        assert_eq!(
-            water_quality_unit("FitoplanctonQuantitativo"),
-            "unit_unverified"
-        );
-        assert_eq!(
-            water_quality_unit("CondutividadeEspecifica"),
-            "unit_unverified"
-        );
-    }
-
-    #[test]
-    fn quality_record_key_normalizes_only_numeric_depth_and_rejects_invalid_depth() {
-        let columns = HashMap::from([
-            ("NumMedicao".to_owned(), 0),
-            ("PosHorizColeta".to_owned(), 1),
-            ("PosVertColeta".to_owned(), 2),
-            ("Profundidade".to_owned(), 3),
-        ]);
-        let key = |depth: &str| {
-            water_quality_record_key(&StringRecord::from(vec!["2", "6", "2", depth]), &columns)
-        };
-        assert_eq!(key("0,5").unwrap(), key("0,50").unwrap());
-        assert_eq!(key("0,5").unwrap(), key("0.500").unwrap());
-        assert_ne!(key("0,5").unwrap(), key("0,6").unwrap());
-        let normalized: serde_json::Value = serde_json::from_str(&key("0,50").unwrap()).unwrap();
-        assert_eq!(normalized["depth"], "0.5");
-        let missing: serde_json::Value = serde_json::from_str(&key("").unwrap()).unwrap();
-        assert_eq!(missing["depth"], "");
-        for invalid in ["deep", "NaN", "inf", "-inf"] {
-            assert!(key(invalid).is_err(), "accepted invalid depth {invalid:?}");
-        }
-    }
-
-    #[test]
-    fn event_timestamps_accept_only_the_verified_hour_forms() {
-        let source_date = "20/08/2024";
-        for hour in ["15:00", "01/01/1900 15:00"] {
-            let (date, observed_at, source_time) =
-                parse_event_timestamp(source_date, hour).unwrap();
-            assert_eq!(date, NaiveDate::from_ymd_opt(2024, 8, 20).unwrap());
-            assert_eq!(observed_at, "2024-08-20T15:00");
-            assert_eq!(source_time, format!("{source_date}; {hour}"));
-        }
-        for hour in [
-            "unverified 15:00",
-            "UTC 15:00",
-            "20/08/2024 15:00",
-            "01/01/1900 15:00 UTC",
-            "1:00",
-        ] {
-            assert!(
-                parse_event_timestamp(source_date, hour).is_err(),
-                "accepted unverified hour form {hour:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn same_timestamp_measurements_survive_latest_revision_and_repeat_imports() {
-        let (mut connection, database_path, first_request) = test_db();
-        let date = NaiveDate::from_ymd_opt(2018, 2, 23).unwrap();
-        let date_text = date.format("%Y-%m-%d").to_string();
-        let filter = HashSet::from(["ana_resumodescarga_vazao".to_owned()]);
-        let source = include_bytes!("../../tests/fixtures/ana-74100000-resumodescarga.csv");
-        let summary = source
-            .split_inclusive(|byte| *byte == b'\n')
-            .filter(|line| !line.starts_with(b"74100000;1;"))
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>();
-        let original_archive = write_archive(&[("74100000_ResumoDescarga.csv", &summary)]);
-        let original_size = fs::metadata(&original_archive).unwrap().len();
-        let original = parse_archive(
-            &mut connection,
-            &original_archive,
-            original_size,
-            &first_request,
-            "74100000",
-            None,
-            StartSpec::Date(date),
-            date,
-            Some(&filter),
-        )
-        .unwrap();
-        assert_eq!(
-            original.checked.len(),
-            1,
-            "unexpected ANA checked coverage: {:?}",
-            original.checked
-        );
-        let first_staged: i64 = connection
-            .query_row("SELECT count(*) FROM temp.staged_observation", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(first_staged, 2);
-        let first_manifest = db::create_provider_manifest(
-            &connection,
-            &first_request,
-            PROVIDER,
-            ARCHIVE_PRODUCT,
-            "74100000",
-            &date_text,
-            &date_text,
-            original_archive.to_str().unwrap(),
-        )
-        .unwrap();
-        let first = apply_parsed_archive(&mut connection, &first_request, first_manifest, original)
-            .unwrap();
-        assert_eq!((first.inserted, first.updated), (2, 0));
-        let second_request = db::request_id();
-        db::create_request(
-            &connection,
-            &second_request,
-            PROVIDER,
-            STATION_TYPE,
-            "[\"74100000\"]",
-            "[\"ana_resumodescarga_vazao\"]",
-            "incremental",
-            "latest",
-            &date_text,
-        )
-        .unwrap();
-        let mut revised_source = summary.clone();
-        let old_value = b"\"1630,0\"";
-        let offset = revised_source
-            .windows(old_value.len())
-            .position(|window| window == old_value)
-            .unwrap();
-        revised_source[offset..offset + old_value.len()].copy_from_slice(b"\"1630,1\"");
-        let revised_archive = write_archive(&[("74100000_ResumoDescarga.csv", &revised_source)]);
-        let revised_size = fs::metadata(&revised_archive).unwrap().len();
-        let revised = parse_archive(
-            &mut connection,
-            &revised_archive,
-            revised_size,
-            &second_request,
-            "74100000",
-            None,
-            StartSpec::Latest,
-            date,
-            Some(&filter),
-        )
-        .unwrap();
-        assert_eq!(revised.resolved_starts.values().next().unwrap(), &date_text);
-        let second_manifest = db::create_provider_manifest(
-            &connection,
-            &second_request,
-            PROVIDER,
-            ARCHIVE_PRODUCT,
-            "74100000",
-            &date_text,
-            &date_text,
-            revised_archive.to_str().unwrap(),
-        )
-        .unwrap();
-        let second =
-            apply_parsed_archive(&mut connection, &second_request, second_manifest, revised)
-                .unwrap();
-        assert_eq!((second.inserted, second.updated), (0, 2));
-
-        let same_time: Vec<(String, Option<f64>, String)> = connection
-            .prepare(
-                "SELECT o.source_record_key,o.value,o.import_request_id
-                 FROM observed_value o JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_resumodescarga_vazao'
-                   AND s.consistency='2' AND o.observed_at='2018-02-23T10:53'
-                 ORDER BY o.source_record_key",
-            )
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(
-            same_time,
-            [
-                (
-                    "measurement=233".to_owned(),
-                    Some(1630.1),
-                    second_request.clone()
-                ),
-                (
-                    "measurement=234".to_owned(),
-                    Some(1780.0),
-                    second_request.clone()
-                ),
-            ]
-        );
-
-        db::clear_staging(&connection).unwrap();
-        let repeated = parse_archive(
-            &mut connection,
-            &revised_archive,
-            revised_size,
-            &second_request,
-            "74100000",
-            None,
-            StartSpec::Latest,
-            date,
-            Some(&filter),
-        )
-        .unwrap();
-        let repeat_manifest = db::create_provider_manifest(
-            &connection,
-            &second_request,
-            PROVIDER,
-            ARCHIVE_PRODUCT,
-            "74100000-repeat",
-            &date_text,
-            &date_text,
-            revised_archive.to_str().unwrap(),
-        )
-        .unwrap();
-        let repeat =
-            apply_parsed_archive(&mut connection, &second_request, repeat_manifest, repeated)
-                .unwrap();
-        assert_eq!((repeat.inserted, repeat.updated), (0, 2));
-        let observations: i64 = connection
-            .query_row("SELECT count(*) FROM observed_value", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(observations, 2);
-
-        drop(connection);
-        let _ = fs::remove_file(original_archive);
-        let _ = fs::remove_file(revised_archive);
-        remove_test_db(&database_path);
-    }
-
-    #[test]
-    fn equivalent_quality_depth_formats_revise_the_same_147_sample_cells() {
-        let (mut connection, database_path, first_request) = test_db();
-        let source = include_bytes!("../../tests/fixtures/ana-74100000-qualagua.csv");
-        let mut one_sample = Vec::new();
-        let mut saw_header = false;
-        for line in source.split_inclusive(|byte| *byte == b'\n') {
-            one_sample.extend_from_slice(line);
-            if !saw_header && line.starts_with(b"EstacaoCodigo;") {
-                saw_header = true;
-            } else if saw_header && line.starts_with(b"74100000;") {
-                break;
-            }
-        }
-        assert!(saw_header);
-        let marker = b";0,5;";
-        let offset = one_sample
-            .windows(marker.len())
-            .position(|window| window == marker)
-            .unwrap();
-        assert_eq!(
-            one_sample
-                .windows(marker.len())
-                .filter(|window| *window == marker)
-                .count(),
-            1
-        );
-        let first_archive = write_archive(&[("74100000_QualAgua.csv", &one_sample)]);
-        let first_size = fs::metadata(&first_archive).unwrap().len();
-        let date = NaiveDate::from_ymd_opt(2024, 8, 20).unwrap();
-        let date_text = date.format("%Y-%m-%d").to_string();
-        let first = parse_archive(
-            &mut connection,
-            &first_archive,
-            first_size,
-            &first_request,
-            "74100000",
-            None,
-            StartSpec::Date(date),
-            date,
-            None,
-        )
-        .unwrap();
-        assert_eq!(first.counts.parsed_rows, 1);
-        let first_manifest = db::create_provider_manifest(
-            &connection,
-            &first_request,
-            PROVIDER,
-            ARCHIVE_PRODUCT,
-            "qa-depth-original",
-            &date_text,
-            &date_text,
-            first_archive.to_str().unwrap(),
-        )
-        .unwrap();
-        let first_counts =
-            apply_parsed_archive(&mut connection, &first_request, first_manifest, first).unwrap();
-        assert_eq!((first_counts.inserted, first_counts.updated), (147, 0));
-
-        let second_request = db::request_id();
-        db::create_request(
-            &connection,
-            &second_request,
-            PROVIDER,
-            STATION_TYPE,
-            "[\"74100000\"]",
-            "[\"all\"]",
-            "incremental",
-            "latest",
-            &date_text,
-        )
-        .unwrap();
-        db::clear_staging(&connection).unwrap();
-        let mut revised_source = one_sample.clone();
-        revised_source.splice(offset..offset + marker.len(), b";0,50;".iter().copied());
-        let revised_archive = write_archive(&[("74100000_QualAgua.csv", &revised_source)]);
-        let revised_size = fs::metadata(&revised_archive).unwrap().len();
-        let revised = parse_archive(
-            &mut connection,
-            &revised_archive,
-            revised_size,
-            &second_request,
-            "74100000",
-            None,
-            StartSpec::Latest,
-            date,
-            None,
-        )
-        .unwrap();
-        let revised_manifest = db::create_provider_manifest(
-            &connection,
-            &second_request,
-            PROVIDER,
-            ARCHIVE_PRODUCT,
-            "qa-depth-canonical",
-            &date_text,
-            &date_text,
-            revised_archive.to_str().unwrap(),
-        )
-        .unwrap();
-        let revised_counts =
-            apply_parsed_archive(&mut connection, &second_request, revised_manifest, revised)
-                .unwrap();
-        assert_eq!((revised_counts.inserted, revised_counts.updated), (0, 147));
-        let observation_count: i64 = connection
-            .query_row("SELECT count(*) FROM observed_value", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(observation_count, 147);
-        let (record_key, flags): (String, String) = connection
-            .query_row(
-                "SELECT o.source_record_key,o.quality_flags
-                 FROM observed_value o JOIN observed_series s ON s.series_id=o.series_id
-                 WHERE s.variable_code='ana_qualagua_ph'
-                   AND o.observed_at='2024-08-20T15:00'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        let record_key: serde_json::Value = serde_json::from_str(&record_key).unwrap();
-        assert_eq!(record_key["depth"], "0.5");
-        let flags: serde_json::Value = serde_json::from_str(&flags).unwrap();
-        assert_eq!(flags["source_depth"], "0,50");
-
-        drop(connection);
-        let _ = fs::remove_file(first_archive);
-        let _ = fs::remove_file(revised_archive);
-        remove_test_db(&database_path);
-    }
-
-    #[test]
-    fn annual_mean_month_reporting_context_refreshes_at_latest_boundary() {
-        let (mut connection, database_path, request_id) = test_db();
-        let cotas = include_bytes!("../../tests/fixtures/ana-74100000-cotas.csv");
-        let archive = write_archive(&[("74100000_Cotas.csv", cotas)]);
-        let code = "ana_stage_type1_md1_hnone_annual_mean_reported";
-        let filter = HashSet::from([code.to_owned()]);
-        let archive_size = fs::metadata(&archive).unwrap().len();
-        parse_archive(
-            &mut connection,
-            &archive,
-            archive_size,
-            &request_id,
-            "74100000",
-            None,
-            StartSpec::Date(NaiveDate::from_ymd_opt(1965, 1, 1).unwrap()),
+            StartSpec::Date(NaiveDate::from_ymd_opt(2026, 5, 1).unwrap()),
             NaiveDate::from_ymd_opt(2026, 5, 31).unwrap(),
             Some(&filter),
+            false,
         )
         .unwrap();
-        let series_id: i64 = connection
-            .query_row(
-                "SELECT series_id FROM observed_series WHERE variable_code=?1 AND consistency='1'",
-                [code],
-                |row| row.get(0),
-            )
-            .unwrap();
-        connection
-            .execute(
-                "INSERT INTO sync_state(series_id,last_successful_start,last_successful_end,request_id)
-                 VALUES (?1,'1965-01-01','1965-12-01',?2)",
-                rusqlite::params![series_id, request_id],
-            )
-            .unwrap();
-        db::clear_staging(&connection).unwrap();
-        parse_archive(
-            &mut connection,
-            &archive,
-            archive_size,
-            &request_id,
-            "74100000",
-            None,
-            StartSpec::Latest,
-            NaiveDate::from_ymd_opt(2026, 5, 31).unwrap(),
-            Some(&filter),
-        )
-        .unwrap();
-        let refresh: (String, Option<f64>) = connection
-            .query_row(
-                "SELECT observed_at,value FROM temp.staged_observation
-                 WHERE series_id=?1 AND observed_at='1965-12-01'",
-                [series_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(refresh, ("1965-12-01".to_owned(), Some(244.0)));
+        assert!(parsed.variables.contains("level_daily"));
+        assert!(
+            connection
+                .query_row(
+                    "SELECT count(*) FROM temp.staged_observation WHERE variable='level_daily'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap()
+                > 0
+        );
         drop(connection);
         let _ = fs::remove_file(archive);
-        remove_test_db(&database_path);
+        let _ = fs::remove_file(db_path);
     }
 
     #[test]
-    fn reports_excluded_products_and_rejects_unknown_archive_files() {
-        let (mut connection, database_path, request_id) = test_db();
-        let known = write_archive(&[("737039_CurvaDescarga.csv", b"excluded product")]);
-        let unsupported_error = stage_archive(
-            &mut connection,
-            &request_id,
-            &known,
-            NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
-            NaiveDate::from_ymd_opt(2000, 1, 31).unwrap(),
-        )
-        .err()
-        .unwrap();
-        assert!(
-            unsupported_error
-                .to_string()
-                .contains("no supported observation products")
-        );
-
-        let rain = include_bytes!("../../tests/fixtures/ana-737039-chuvas.csv");
-        let mixed = write_archive(&[
-            ("737039_Chuvas.csv", rain),
-            ("737039_CurvaDescarga.csv", b"excluded product"),
-        ]);
-        let summary = stage_archive(
-            &mut connection,
-            &request_id,
-            &mixed,
-            NaiveDate::from_ymd_opt(1984, 1, 1).unwrap(),
-            NaiveDate::from_ymd_opt(1984, 12, 31).unwrap(),
-        )
-        .unwrap();
-        assert!(summary.warnings.iter().any(|warning| {
-            warning.contains("737039_CurvaDescarga.csv")
-                && warning.contains("excluded from observation-series parsing")
-        }));
-
-        let directory_only = fresh_path("zip");
-        let mut directory = ZipWriter::new(File::create(&directory_only).unwrap());
-        directory
-            .add_directory("737039_folder/", SimpleFileOptions::default())
-            .unwrap();
-        directory.finish().unwrap();
-        let directory_error = stage_archive(
-            &mut connection,
-            &request_id,
-            &directory_only,
-            NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
-            NaiveDate::from_ymd_opt(2000, 1, 31).unwrap(),
-        )
-        .err()
-        .unwrap();
-        assert!(
-            directory_error
-                .to_string()
-                .contains("no supported observation products")
-        );
-
-        let unknown = write_archive(&[("737039_NewMeasurement.csv", b"unknown")]);
-        assert!(
-            stage_archive(
-                &mut connection,
-                &request_id,
-                &unknown,
-                NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
-                NaiveDate::from_ymd_opt(2000, 1, 31).unwrap(),
-            )
-            .is_err()
-        );
-        drop(connection);
-        let _ = fs::remove_file(known);
-        let _ = fs::remove_file(mixed);
-        let _ = fs::remove_file(directory_only);
-        let _ = fs::remove_file(unknown);
-        remove_test_db(&database_path);
-    }
-
-    #[test]
-    fn validates_supported_level_flow_variable_shapes_before_network_access() {
-        validate_variable_filter(&HashSet::from([
-            "ana_stage_type1_md1_hnone_annual_mean_reported".to_owned(),
-            "ana_discharge_method4_md0_h0700_monthly_mean".to_owned(),
-            "ana_resumodescarga_vazao".to_owned(),
-            "ana_sedimentos_temperaturadaagua".to_owned(),
-            "ana_qualagua_condutividadeespecifica".to_owned(),
-            "ana_rain_type1_annual_total_reported".to_owned(),
-        ]))
-        .unwrap();
-        assert!(
-            validate_variable_filter(&HashSet::from([
-                "ana_stage_type7_md1_hnone_daily".to_owned()
-            ]))
-            .is_err()
-        );
-        assert!(
-            validate_variable_filter(&HashSet::from(["ana_qualagua_unknown".to_owned()])).is_err()
-        );
-    }
-
-    #[test]
-    fn paginates_catalog_with_verified_headers_and_preserves_station_metadata() {
-        let (connection, database_path, request_id) = test_db();
-        let first_page = (1..=100)
-            .map(|station| {
-                if station == 1 {
-                    serde_json::json!({
-                        "id": "00000001",
-                        "nome": "Test station",
-                        "nomeMunicipio": "Test municipality",
-                        "nomeEstado": "Rio Grande do Sul",
-                        "latitude": "-30.25",
-                        "longitude": -51.5,
-                        "altitude": 12.0
-                    })
-                } else {
-                    serde_json::json!({"id": format!("{station:08}")})
-                }
-            })
-            .collect::<Vec<_>>();
-        let pages = [
-            serde_json::json!({
-                "content": first_page,
-                "number": 0,
-                "size": 100,
-                "numberOfElements": 100,
-                "totalElements": 101,
-                "totalPages": 2,
-                "last": false
-            }),
-            serde_json::json!({
-                "content": [{"id": 48000}],
-                "number": 1,
-                "size": 100,
-                "numberOfElements": 1,
-                "totalElements": 101,
-                "totalPages": 2,
-                "last": true
-            }),
-        ]
-        .map(|page| serde_json::to_vec(&page).unwrap())
-        .to_vec();
-        let (api, server) = mock_catalog_server(pages);
-        let client = ana_hidroweb::portal_client().unwrap();
-        let portal = PortalConfig {
-            signing_key: b"test-only-mock-key".to_vec(),
-            issuer: "local-test".to_owned(),
-            permissions: vec!["read".to_owned()],
+    fn latest_coverage_through_the_requested_end_is_a_noop_and_refresh_reopens_explicit_scope() {
+        let db_path = path("sqlite");
+        let mut connection = db::open(&db_path).unwrap();
+        let station = Station {
+            code: "74100000".to_owned(),
+            name: None,
+            municipality: None,
+            region: None,
+            uf: None,
+            latitude: None,
+            longitude: None,
+            elevation_m: None,
+            founded_on: None,
         };
-        let mut limiter = RequestRateLimiter::default();
-        let stations = catalog_stations(
-            &connection,
-            &client,
-            &portal,
-            &request_id,
-            &mut limiter,
-            &api,
-        )
-        .unwrap();
-        let headers = server.join().unwrap();
-        assert_eq!(stations.len(), 101);
-        assert_eq!(stations[0].code, "00000001");
-        assert_eq!(stations[0].name.as_deref(), Some("Test station"));
-        assert_eq!(
-            stations[0].municipality.as_deref(),
-            Some("Test municipality")
-        );
-        assert_eq!(stations[0].uf.as_deref(), Some("RS"));
-        assert_eq!(stations[0].latitude, Some(-30.25));
-        assert_eq!(stations[0].longitude, Some(-51.5));
-        assert_eq!(stations[0].elevation_m, Some(12.0));
-        assert_eq!(stations[100].code, "48000");
-        let station_id = db::store_station_for(
+        let station_number = db::store_station_for(
             &connection,
             PROVIDER,
             STATION_TYPE,
             "hidroweb-conventional-csv",
-            &stations[0],
+            &station,
         )
         .unwrap();
-        let stored = connection
-            .query_row(
-                "SELECT station_name, municipality, state, latitude, longitude
-                 FROM station WHERE station_id=?1",
-                [station_id],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<f64>>(3)?,
-                        row.get::<_, Option<f64>>(4)?,
-                    ))
-                },
-            )
+        db::seed_variable(&connection, "level_daily", "cm", "Daily water level").unwrap();
+        db::ensure_station_variable_with_definition(
+            &connection,
+            &station_number,
+            "level_daily",
+            "daily",
+            "daily_mean",
+            "",
+        )
+        .unwrap();
+        db::clear_staging(&connection).unwrap();
+        let start =
+            db::midnight_boundary(&connection, NaiveDate::from_ymd_opt(2026, 5, 1).unwrap())
+                .unwrap();
+        let end = db::midnight_boundary(&connection, NaiveDate::from_ymd_opt(2026, 5, 2).unwrap())
             .unwrap();
-        assert_eq!(stored.0.as_deref(), Some("Test station"));
-        assert_eq!(stored.1.as_deref(), Some("Test municipality"));
-        assert_eq!(stored.2.as_deref(), Some("RS"));
-        assert_eq!(stored.3, Some(-30.25));
-        assert_eq!(stored.4, Some(-51.5));
-        assert_eq!(headers.len(), 2);
-        for names in headers {
-            assert!(names.contains(&"authorization".to_owned()));
-            assert!(names.contains(&"hidroweb-front".to_owned()));
-            assert!(names.contains(&"content-type".to_owned()));
-            assert!(!names.contains(&"token".to_owned()));
-        }
-        let attempts: u64 = connection
-            .query_row(
-                "SELECT count(*) FROM http_attempt WHERE request_id=?1 AND status_code=200",
-                [&request_id],
-                |row| row.get(0),
+        db::apply_staged_import(
+            &mut connection,
+            &ImportCounts::default(),
+            &[CheckedCoverage {
+                station_number,
+                variable: "level_daily".to_owned(),
+                start,
+                end,
+            }],
+        )
+        .unwrap();
+        let filter = HashSet::from(["level_daily".to_owned()]);
+        assert!(
+            !station_has_gaps(
+                &connection,
+                "74100000",
+                StartSpec::Latest,
+                NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+                Some(&filter),
+                false,
             )
-            .unwrap();
-        assert_eq!(attempts, 2);
+            .unwrap()
+        );
+        assert!(
+            station_has_gaps(
+                &connection,
+                "74100000",
+                StartSpec::Date(NaiveDate::from_ymd_opt(2026, 5, 1).unwrap()),
+                NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+                Some(&filter),
+                true,
+            )
+            .unwrap()
+        );
         drop(connection);
-        remove_test_db(&database_path);
+        let _ = fs::remove_file(db_path);
     }
 
     #[test]
-    fn expands_leap_day_and_keeps_consistency_and_measurement_type_as_identity() {
-        let (mut connection, database_path, request_id) = test_db();
-        let csv = rain_csv(&[
-            ("01/02/2020".to_owned(), "1".to_owned(), 1, 29, 2.5),
-            ("01/02/2020".to_owned(), "2".to_owned(), 1, 29, 3.5),
-            ("01/02/2020".to_owned(), "1".to_owned(), 2, 29, 4.5),
+    fn latest_mixed_progress_skips_empty_variable_scopes_with_and_without_refresh() {
+        let db_path = path("sqlite");
+        let mut connection = db::open(&db_path).unwrap();
+        db::clear_staging(&connection).unwrap();
+        let archive = archive(&[
+            (
+                "74100000_Cotas.csv",
+                include_bytes!("../../tests/fixtures/ana-74100000-cotas.csv"),
+            ),
+            (
+                "74100000_Vazoes.csv",
+                include_bytes!("../../tests/fixtures/ana-74100000-vazoes.csv"),
+            ),
         ]);
-        let archive = write_archive(&[("737039_Chuvas.csv", &csv)]);
-        stage_archive(
+        let filter = HashSet::from(["level_daily".to_owned(), "flow_daily".to_owned()]);
+        let _parsed = parse_archive(
             &mut connection,
-            &request_id,
             &archive,
-            NaiveDate::from_ymd_opt(2020, 2, 1).unwrap(),
-            NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(),
+            fs::metadata(&archive).unwrap().len(),
+            "74100000",
+            None,
+            StartSpec::Date(NaiveDate::from_ymd_opt(2026, 4, 30).unwrap()),
+            NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            Some(&filter),
+            false,
         )
         .unwrap();
-        let rows: u64 = connection.query_row(
-            "SELECT count(*) FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-             WHERE r.variable_code LIKE 'ana_rain_type%_daily' AND s.observed_at='2020-02-29'",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-        assert_eq!(rows, 3);
-        let identities: u64 = connection
-            .query_row(
-                "SELECT count(DISTINCT r.series_id) FROM temp.staged_observation s
-             JOIN observed_series r ON r.series_id=s.series_id
-             WHERE r.variable_code LIKE 'ana_rain_type%_daily' AND s.observed_at='2020-02-29'",
-                [],
-                |row| row.get(0),
+        db::clear_staging(&connection).unwrap();
+        let station_number = "ana:74100000".to_owned();
+        let coverage = [
+            ("level_daily", "2026-05-01", "2026-05-02"),
+            ("flow_daily", "2026-04-01", "2026-05-01"),
+        ]
+        .into_iter()
+        .map(|(variable, start, end)| CheckedCoverage {
+            station_number: station_number.clone(),
+            variable: variable.to_owned(),
+            start: db::midnight_boundary(
+                &connection,
+                NaiveDate::parse_from_str(start, "%Y-%m-%d").unwrap(),
             )
-            .unwrap();
-        assert_eq!(identities, 3);
-        let values: Vec<f64> = connection
-            .prepare(
-                "SELECT s.value FROM temp.staged_observation s JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code LIKE 'ana_rain_type%_daily' AND s.observed_at='2020-02-29'
-                 ORDER BY s.value",
+            .unwrap(),
+            end: db::midnight_boundary(
+                &connection,
+                NaiveDate::parse_from_str(end, "%Y-%m-%d").unwrap(),
+            )
+            .unwrap(),
+        })
+        .collect::<Vec<_>>();
+        db::apply_staged_import(&mut connection, &ImportCounts::default(), &coverage).unwrap();
+
+        assert!(
+            station_has_gaps(
+                &connection,
+                "74100000",
+                StartSpec::Latest,
+                NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+                Some(&filter),
+                false,
             )
             .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(values, vec![2.5, 3.5, 4.5]);
-        drop(connection);
-        let _ = fs::remove_file(archive);
-        remove_test_db(&database_path);
-    }
-
-    #[test]
-    fn counts_nonleap_day_omissions_and_maps_annual_rainfall_total() {
-        let (mut connection, database_path, request_id) = test_db();
-        let invalid_day = rain_csv(&[("01/02/2021".to_owned(), "1".to_owned(), 1, 29, 2.5)]);
-        let archive = write_archive(&[("737039_Chuvas.csv", &invalid_day)]);
-        let summary = stage_archive(
-            &mut connection,
-            &request_id,
-            &archive,
-            NaiveDate::from_ymd_opt(2021, 2, 1).unwrap(),
-            NaiveDate::from_ymd_opt(2021, 2, 28).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(summary.counts.rejected, 1);
-        assert!(summary.warnings.iter().any(|warning| {
-            warning.contains("1 nonempty daily fields") && warning.contains(RAIN_PRODUCT)
-        }));
-        let invalid_day_staged: u64 = connection
-            .query_row(
-                "SELECT count(*) FROM temp.staged_observation WHERE source_time LIKE '%day 29'",
-                [],
-                |row| row.get(0),
+        );
+        for refresh in [false, true] {
+            db::clear_staging(&connection).unwrap();
+            let parsed = parse_archive(
+                &mut connection,
+                &archive,
+                fs::metadata(&archive).unwrap().len(),
+                "74100000",
+                None,
+                StartSpec::Latest,
+                NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+                Some(&filter),
+                refresh,
             )
             .unwrap();
-        assert_eq!(invalid_day_staged, 0);
-        drop(connection);
-        let _ = fs::remove_file(archive);
-        remove_test_db(&database_path);
-
-        let (mut connection, database_path, request_id) = test_db();
-        let source =
-            decode_csv(include_bytes!("../../tests/fixtures/ana-737039-chuvas.csv")).unwrap();
-        let (offset, _) = parse_preamble(&source, CsvKind::Rain).unwrap();
-        let mut reader = ReaderBuilder::new()
-            .delimiter(b';')
-            .flexible(true)
-            .from_reader(&source.as_bytes()[offset..]);
-        let headers = reader.headers().unwrap().clone();
-        let columns = index_headers(&headers).unwrap();
-        let mut writer = WriterBuilder::new().delimiter(b';').from_writer(Vec::new());
-        writer.write_record(&headers).unwrap();
-        for (index, row) in reader.records().enumerate() {
-            let mut fields = row.unwrap().iter().map(str::to_owned).collect::<Vec<_>>();
-            if index == 0 {
-                fields[columns["TotalAnual"]] = "12,5".to_owned();
-                fields[columns["TotalAnualStatus"]] = "1".to_owned();
-            }
-            writer.write_record(fields).unwrap();
+            assert!(
+                parsed
+                    .checked
+                    .contains_key(&(station_number.clone(), "flow_daily".to_owned()))
+            );
+            assert!(
+                !parsed
+                    .checked
+                    .contains_key(&(station_number.clone(), "level_daily".to_owned()))
+            );
         }
-        let mut annual_source = source.as_bytes()[..offset].to_vec();
-        annual_source.extend_from_slice(&writer.into_inner().unwrap());
-        let archive = write_archive(&[("737039_Chuvas.csv", &annual_source)]);
-        let summary = stage_archive(
-            &mut connection,
-            &request_id,
-            &archive,
-            NaiveDate::from_ymd_opt(1900, 1, 1).unwrap(),
-            Utc::now().date_naive(),
-        )
-        .unwrap();
-        assert!(
-            summary
-                .variables
-                .contains("ana_rain_type1_annual_total_reported")
-        );
-        let (value, flags): (Option<f64>, String) = connection
-            .query_row(
-                "SELECT s.value, s.quality_flags FROM temp.staged_observation s
-                 JOIN observed_series r ON r.series_id=s.series_id
-                 WHERE r.variable_code='ana_rain_type1_annual_total_reported'
-                   AND s.observed_at='1984-05-01'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(value, Some(12.5));
-        assert!(flags.contains("\"aggregation_year\":1984"));
-        assert!(flags.contains("\"source_reporting_month\":\"1984-05\""));
         drop(connection);
         let _ = fs::remove_file(archive);
-        remove_test_db(&database_path);
+        let _ = fs::remove_file(db_path);
     }
 
     #[test]
-    fn reports_no_coverage_staleness_and_incremental_ranges_over_sixty_days() {
-        let mut summary = ParseSummary::default();
-        summary.streams.insert(
-            "737039/ana_climate_p11_h0700_daily consistency=1".to_owned(),
-            StreamCoverage {
-                requested_rows: 0,
-                available_through: Some("1984-12-31".to_owned()),
+    fn latest_validates_every_selected_variable_and_all_station_errors_are_collected() {
+        let db_path = path("sqlite");
+        let mut connection = db::open(&db_path).unwrap();
+        let station_number = db::store_station_for(
+            &connection,
+            PROVIDER,
+            STATION_TYPE,
+            "hidroweb-conventional-csv",
+            &Station {
+                code: "74100000".to_owned(),
+                name: None,
+                municipality: None,
+                region: None,
+                uf: None,
+                latitude: None,
+                longitude: None,
+                elevation_m: None,
+                founded_on: None,
             },
-        );
-        let end = NaiveDate::from_ymd_opt(2020, 12, 31).unwrap();
-        let historical = station_warnings(
-            "737039",
-            "historical",
-            StartSpec::Date(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()),
-            end,
-            &summary,
-        );
-        assert!(
-            historical
-                .iter()
-                .any(|warning| warning.contains("no source rows overlapped"))
-        );
-        assert!(
-            historical
-                .iter()
-                .any(|warning| warning.contains("archive coverage ends before requested end"))
-        );
+        )
+        .unwrap();
+        db::seed_variable(&connection, "level_daily", "cm", "Daily water level").unwrap();
+        db::ensure_station_variable_with_definition(
+            &connection,
+            &station_number,
+            "level_daily",
+            "daily",
+            "daily_mean",
+            "fixture",
+        )
+        .unwrap();
+        let start =
+            db::midnight_boundary(&connection, NaiveDate::from_ymd_opt(2026, 4, 1).unwrap())
+                .unwrap();
+        let end = db::midnight_boundary(&connection, NaiveDate::from_ymd_opt(2026, 5, 1).unwrap())
+            .unwrap();
+        db::clear_staging(&connection).unwrap();
+        db::apply_staged_import(
+            &mut connection,
+            &ImportCounts::default(),
+            &[CheckedCoverage {
+                station_number,
+                variable: "level_daily".to_owned(),
+                start,
+                end,
+            }],
+        )
+        .unwrap();
+        let filter = HashSet::from(["level_daily".to_owned(), "rain_daily".to_owned()]);
+        let error = station_has_gaps(
+            &connection,
+            "74100000",
+            StartSpec::Latest,
+            NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            Some(&filter),
+            false,
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("74100000/rain_daily"));
 
-        let sixty_start = end - chrono::Duration::days(60);
-        let sixty = station_warnings(
-            "737039",
-            "incremental",
-            StartSpec::Date(sixty_start),
-            end,
-            &summary,
+        let mut failures = Vec::new();
+        assert_eq!(
+            station_gap_result("74100000", Err(error), true, &mut failures).unwrap(),
+            None
         );
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("74100000/rain_daily"));
         assert!(
-            !sixty
-                .iter()
-                .any(|warning| warning.contains("incremental request spans"))
+            station_gap_result(
+                "74100000",
+                Err(anyhow::anyhow!("missing coverage")),
+                false,
+                &mut Vec::new(),
+            )
+            .is_err()
         );
+        drop(connection);
+        let _ = fs::remove_file(db_path);
+    }
 
-        let sixty_one_start = end - chrono::Duration::days(61);
-        let sixty_one = station_warnings(
-            "737039",
-            "incremental",
-            StartSpec::Date(sixty_one_start),
-            end,
-            &summary,
+    #[test]
+    fn canonical_selection_accepts_supported_variables_and_rejects_unsupported_ones() {
+        assert!(parse_variables("rain_daily,ana_climate_p11_h0700_monthly_maximum").is_err());
+        assert_eq!(
+            parse_variables("level_daily").unwrap().unwrap(),
+            HashSet::from(["level_daily".to_owned()])
         );
-        assert!(
-            sixty_one
-                .iter()
-                .any(|warning| warning.contains("incremental request spans"))
+        assert_eq!(
+            parse_variables("all").unwrap().unwrap(),
+            HashSet::from([
+                "rain_daily".to_owned(),
+                "level_daily".to_owned(),
+                "flow_daily".to_owned()
+            ])
         );
     }
 
     #[test]
-    fn retries_a_truncated_public_get_and_ledgers_partial_bytes() {
-        let (connection, database_path, request_id) = test_db();
-        let (url, server) = mock_server(vec![(5, b"ab".to_vec()), (2, b"ok".to_vec())]);
+    fn bounded_public_get_retries_a_truncated_body_without_persisting_attempt_history() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let server = thread::spawn(move || {
+            for (declared, body) in [(5, b"ab".as_slice()), (2, b"ok".as_slice())] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 1024];
+                let _ = stream.read(&mut request).unwrap();
+                seen.fetch_add(1, Ordering::SeqCst);
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
         let client = Client::builder()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
         let mut limiter = RequestRateLimiter::default();
         let body = fetch_public_text(
-            &connection,
             &client,
-            &request_id,
+            "test-run",
             &mut limiter,
-            &url,
+            &format!("http://{address}/"),
             32,
-            "test public GET",
+            "test GET",
         )
         .unwrap();
         server.join().unwrap();
         assert_eq!(body, b"ok");
-        let attempts: Vec<(i64, Option<i64>, Option<String>, i64)> = connection
-            .prepare(
-                "SELECT attempt_number, status_code, error, response_bytes FROM http_attempt
-                 WHERE request_id=?1 ORDER BY attempt_number",
-            )
-            .unwrap()
-            .query_map([&request_id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(attempts.len(), 2);
-        assert_eq!(attempts[0].0, 1);
-        assert_eq!(attempts[0].1, Some(200));
-        assert!(matches!(
-            attempts[0].2.as_deref(),
-            Some("response body read failed")
-                | Some("response ended before its declared content length")
-        ));
-        assert_eq!(attempts[0].3, 2);
-        assert_eq!(attempts[1], (2, Some(200), None, 2));
-        drop(connection);
-        remove_test_db(&database_path);
-    }
-
-    #[test]
-    fn rejects_declared_oversize_public_get_without_retrying() {
-        let (connection, database_path, request_id) = test_db();
-        let (url, server) = mock_server(vec![(100, b"".to_vec())]);
-        let client = Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap();
-        let mut limiter = RequestRateLimiter::default();
-        let error = fetch_public_text(
-            &connection,
-            &client,
-            &request_id,
-            &mut limiter,
-            &url,
-            32,
-            "test public GET",
-        )
-        .err()
-        .unwrap();
-        server.join().unwrap();
-        assert!(error.to_string().contains("size limit"));
-        let attempt_count: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM http_attempt WHERE request_id=?1",
-                [&request_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(attempt_count, 1);
-        drop(connection);
-        remove_test_db(&database_path);
-    }
-
-    #[test]
-    fn honors_retry_after_values_without_shortening_them() {
-        assert_eq!(parse_retry_after("31"), Some(Duration::from_secs(31)));
-        assert_eq!(parse_retry_after("300"), Some(MAX_RETRY_AFTER));
-        assert_eq!(parse_retry_after("301"), Some(Duration::from_secs(301)));
-        assert!(parse_retry_after("not-a-delay").is_none());
-    }
-
-    #[test]
-    fn removes_only_owned_archives_reconciled_from_interrupted_ana_requests() {
-        let (connection, database_path, abandoned_request) = test_db();
-        let downloads_dir = fresh_path("downloads");
-        fs::create_dir_all(&downloads_dir).unwrap();
-        let archive = downloads_dir.join(format!("ana-{abandoned_request}-737039.zip"));
-        let partial = PathBuf::from(format!("{}.part", archive.display()));
-        fs::write(&archive, b"abandoned archive").unwrap();
-        fs::write(&partial, b"partial archive").unwrap();
-
-        let external_dir = fresh_path("outside");
-        fs::create_dir_all(&external_dir).unwrap();
-        let external_archive = external_dir.join(format!("ana-{abandoned_request}-737039.zip"));
-        fs::write(&external_archive, b"keep outside files").unwrap();
-        db::create_provider_manifest(
-            &connection,
-            &abandoned_request,
-            PROVIDER,
-            ARCHIVE_PRODUCT,
-            "737039",
-            "1984-01-01",
-            "1984-12-31",
-            &archive.to_string_lossy(),
-        )
-        .unwrap();
-        db::create_provider_manifest(
-            &connection,
-            &abandoned_request,
-            PROVIDER,
-            ARCHIVE_PRODUCT,
-            "737039-external",
-            "1984-01-01",
-            "1984-12-31",
-            &external_archive.to_string_lossy(),
-        )
-        .unwrap();
-        db::reconcile_abandoned(&connection).unwrap();
-
-        let next_request = db::request_id();
-        db::create_request(
-            &connection,
-            &next_request,
-            PROVIDER,
-            STATION_TYPE,
-            "[]",
-            "[]",
-            "historical",
-            "1984-01-01",
-            "1984-12-31",
-        )
-        .unwrap();
-        let mut warnings = Vec::new();
-        cleanup_failed_downloads(&connection, &next_request, &downloads_dir, &mut warnings)
-            .unwrap();
-        assert!(warnings.is_empty());
-        assert!(!archive.exists());
-        assert!(!partial.exists());
-        assert!(external_archive.exists());
-
-        drop(connection);
-        let _ = fs::remove_file(external_archive);
-        let _ = fs::remove_dir(external_dir);
-        let _ = fs::remove_dir(downloads_dir);
-        remove_test_db(&database_path);
-    }
-
-    #[test]
-    fn rejects_short_rows_and_names_missing_or_unverified_columns() {
-        let (mut connection, database_path, request_id) = test_db();
-        let source =
-            decode_csv(include_bytes!("../../tests/fixtures/ana-737039-chuvas.csv")).unwrap();
-        let (offset, _) = parse_preamble(&source, CsvKind::Rain).unwrap();
-        let mut reader = ReaderBuilder::new()
-            .delimiter(b';')
-            .flexible(true)
-            .from_reader(&source.as_bytes()[offset..]);
-        let headers = reader.headers().unwrap().clone();
-        let base = reader.records().next().unwrap().unwrap();
-        let preamble = source[..offset].to_owned();
-        let mut columns = index_headers(&headers).unwrap();
-        columns.remove("TotalAnual");
-        let missing_header = validate_headers(&columns, CsvKind::Rain).unwrap_err();
-        assert!(missing_header.to_string().contains("TotalAnual"));
-
-        let mut short_writer = WriterBuilder::new()
-            .delimiter(b';')
-            .flexible(true)
-            .from_writer(Vec::new());
-        short_writer.write_record(&headers).unwrap();
-        short_writer
-            .write_record(base.iter().take(base.len() - 1))
-            .unwrap();
-        let mut short_csv = preamble.as_bytes().to_vec();
-        short_csv.extend_from_slice(&short_writer.into_inner().unwrap());
-        let short_archive = write_archive(&[("737039_Chuvas.csv", &short_csv)]);
-        let error = stage_archive(
-            &mut connection,
-            &request_id,
-            &short_archive,
-            NaiveDate::from_ymd_opt(1984, 1, 1).unwrap(),
-            NaiveDate::from_ymd_opt(1984, 12, 31).unwrap(),
-        )
-        .err()
-        .unwrap();
-        assert!(error.to_string().contains("fewer fields than its header"));
-
-        let mut extra_headers = headers.iter().map(str::to_owned).collect::<Vec<_>>();
-        extra_headers.push("UnverifiedColumn".to_owned());
-        let mut extra_fields = base.iter().map(str::to_owned).collect::<Vec<_>>();
-        extra_fields.push("unexpected".to_owned());
-        let mut extra_writer = WriterBuilder::new().delimiter(b';').from_writer(Vec::new());
-        extra_writer.write_record(&extra_headers).unwrap();
-        extra_writer.write_record(&extra_fields).unwrap();
-        let mut extra_csv = preamble.into_bytes();
-        extra_csv.extend_from_slice(&extra_writer.into_inner().unwrap());
-        let extra_archive = write_archive(&[("737039_Chuvas.csv", &extra_csv)]);
-        let error = stage_archive(
-            &mut connection,
-            &request_id,
-            &extra_archive,
-            NaiveDate::from_ymd_opt(1984, 1, 1).unwrap(),
-            NaiveDate::from_ymd_opt(1984, 12, 31).unwrap(),
-        )
-        .err()
-        .unwrap();
-        assert!(error.to_string().contains("UnverifiedColumn"));
-
-        drop(connection);
-        let _ = fs::remove_file(short_archive);
-        let _ = fs::remove_file(extra_archive);
-        remove_test_db(&database_path);
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
     }
 }

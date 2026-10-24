@@ -1,111 +1,80 @@
 # INMET automatic annual archives
 
-The CLI retrieves INMET automatic-station annual ZIP archives from 2000 onward,
-parses their station CSVs, and imports observations into SQLite. It uses public
-HTTP only. It does not request credentials or switch to another provider when
-an archive cannot be fetched.
+The implemented INMET route downloads public annual ZIP archives from 2000
+onward and parses automatic-station CSV files. It uses public HTTP only.
 
 ```sh
-cargo run -- fetch \
-  --provider inmet --station-type automatic \
+cargo run -- fetch --provider inmet --station-type automatic \
   --stations A001 --mode historical \
-  --start 2000-01-01 --end 2000-12-31 \
-  --variables all --db observations.sqlite
+  --start 2025-01-01 --end 2025-01-02 \
+  --variables rain_hourly --db observations.sqlite
 
 cargo run -- status --db observations.sqlite
 ```
 
-Use comma-separated station codes or `all`. Station codes retain leading zeroes.
-`--variables all` selects all 17 mapped observation fields; a comma-separated
-list may select canonical codes from the table below. Unknown station types,
-providers, variables, and unmapped nonempty source columns fail explicitly.
+Use comma-separated station codes or `all`; text station codes preserve leading
+zeroes. `--variables all` selects the 17 mapped variables below. Unmapped
+nonempty source columns and unknown variables fail explicitly.
 
-| Canonical variable | Unit | Source meaning |
+| Variable | Unit | Measurement |
 | --- | --- | --- |
-| `precipitation_total_hourly` | mm | Hourly precipitation total |
+| `rain_hourly` | mm | Hourly precipitation total |
 | `station_pressure_hourly` | hPa | Station pressure reading |
-| `station_pressure_max_previous_hour` | hPa | Maximum pressure in previous hour |
-| `station_pressure_min_previous_hour` | hPa | Minimum pressure in previous hour |
+| `station_pressure_max_previous_hour` | hPa | Previous-hour maximum pressure |
+| `station_pressure_min_previous_hour` | hPa | Previous-hour minimum pressure |
 | `global_radiation_hourly` | kJ/m2 | Hourly global radiation total |
 | `air_temperature_hourly` | °C | Dry-bulb temperature reading |
 | `dew_point_temperature_hourly` | °C | Dew-point temperature reading |
-| `air_temperature_max_previous_hour` | °C | Maximum air temperature in previous hour |
-| `air_temperature_min_previous_hour` | °C | Minimum air temperature in previous hour |
-| `dew_point_max_previous_hour` | °C | Maximum dew point in previous hour |
-| `dew_point_min_previous_hour` | °C | Minimum dew point in previous hour |
-| `relative_humidity_max_previous_hour` | % | Maximum relative humidity in previous hour |
-| `relative_humidity_min_previous_hour` | % | Minimum relative humidity in previous hour |
+| `air_temperature_max_previous_hour` | °C | Previous-hour maximum air temperature |
+| `air_temperature_min_previous_hour` | °C | Previous-hour minimum air temperature |
+| `dew_point_max_previous_hour` | °C | Previous-hour maximum dew point |
+| `dew_point_min_previous_hour` | °C | Previous-hour minimum dew point |
+| `relative_humidity_max_previous_hour` | % | Previous-hour maximum relative humidity |
+| `relative_humidity_min_previous_hour` | % | Previous-hour minimum relative humidity |
 | `relative_humidity_hourly` | % | Relative-humidity reading |
 | `wind_direction_hourly` | degree | Wind-direction reading |
-| `wind_gust_max_hourly` | m/s | Maximum hourly wind gust |
+| `wind_gust_max_hourly` | m/s | Maximum wind gust in the hour |
 | `wind_speed_hourly` | m/s | Wind-speed reading |
 
-Both `historical` and `incremental` modes use the annual archive source. Start
-accepts `YYYY-MM-DD` or `latest`; end accepts `YYYY-MM-DD` or `now`. `now` is
-resolved once to the current UTC date. `latest` uses the successful per-station,
-per-variable checkpoint and refreshes that boundary date inclusively. It fails
-when any selected series has no successful checkpoint, so an initial retrieval
-must use an explicit date. Incremental intervals longer than 60 elapsed days
-warn and continue; exactly 60 days does not warn. Historical intervals do not
-produce that warning.
+Both `historical` and `incremental` modes use the annual source. Start accepts
+`YYYY-MM-DD` or `latest`; end accepts `YYYY-MM-DD` or `now`. End dates are
+inclusive, and `now` is resolved in the database timezone. `latest` requires
+successful coverage for every selected station-variable pair and resumes at
+the latest covered end. A fully covered request is a successful no-op. Use
+`--refresh` to retrieve an already-covered interval. Incremental ranges longer
+than 60 elapsed days warn and continue.
 
-INMET annual archives are mutable, especially the current year. Manifest
-publication coverage records the actual source timestamps and row count per
-series, separately from the requested interval. When the requested end is later
-than the latest timestamp found for a selected series, the command warns that
-publication may lag and reports the verified boundary. If no observations occur
-in the requested interval for a selected series, it reports that separately.
-A successful import advances a series checkpoint only through its latest
-timestamp found within the requested range; it does not claim coverage through a
-future requested date. The source CSV rows are hourly UTC, but checkpoint dates
-and the public CLI's date bounds are calendar dates.
+The annual ZIP is indivisible, so when an explicit station selection has an
+uncovered gap the archive is downloaded once for that source year. Rows are
+filtered to the requested gap. Source UTC years are expanded as needed around
+the database-timezone date boundaries. Coverage records the successfully
+checked request scope, not the first or last row found. A valid station CSV
+with no observations in the gap can still cover that scope; a missing station
+CSV, malformed archive, or failed transfer cannot. Source-data lag warnings
+report when returned timestamps end before the inclusive requested end; they do
+not change the coverage boundary.
 
-Station metadata is taken from each station CSV. The parser supports the
-verified legacy `YYYY-MM-DD` / `HH:MM` export and the verified modern
-`YYYY/MM/DD` / `HHMM UTC` format. It preserves valid zero readings. Blank and
-`-9999` values become SQL `NULL`, with the original source field retained on the
-observation. Each observation retains the source timestamp, source unit, latest
-import request, and import time. Re-imports update revised values at the same
-station/product/variable/time identity. Pressure series use canonical `hPa` in
-the variable catalog while retaining the source header unit (`mB` or `hPa`) on
-each imported value.
+CSV source timestamps identify UTC hours. They are converted to the fixed
+database offset and stored with nanosecond precision. Zero remains zero; blank
+and `-9999` values become `NULL`. INMET values use `provider_raw`; source flags
+do not imply provider curation. Refreshes update returned provider values but
+do not delete omitted rows or change local curation. The parser supports the
+verified legacy `YYYY-MM-DD` / `HH:MM` and modern `YYYY/MM/DD` / `HHMM UTC`
+forms. Station-variable registration rejects a changed interval or statistic.
 
-Requests, HTTP attempts, response validators, hashes, actual coverage, counts,
-and errors are retained in SQLite. A local sibling lock file serializes
-writable CLI runs for the same canonical database path. On the next run, any
-request left resolving or running, its incomplete HTTP attempts, and its
-downloading/importing manifests are marked interrupted or failed. Downloads use
-a sibling `<database>.downloads/` directory and a `.zip.part` file. ZIP entries
-are streamed without extraction; parser staging uses temporary SQLite storage in
-batches. Completed archive files are deleted after import. Interrupted downloads
-can resume with `Range` and `If-Range` when a strong ETag or Last-Modified value
-is available. Weak ETags are not used as range validators. A full HTTP 200
-response to a range request restarts the file; a 206 response must match its
-range and validator. HTTP 416 only accepts a complete ZIP when its size and
-validator match. A complete downloaded archive can be re-imported after a
-process interruption. Transfers are deliberately serial, with at least one
-second between request starts, a 20-second connect timeout, a 10-minute request
-timeout, and at most three retries after the first attempt. The parser caps each
-actual decompressed ZIP entry at 1 GiB, total decompression per archive at 8 GiB,
-and each CSV record at 64 KiB before the CSV parser allocates it. These bounds
-avoid unbounded decompression, records, and transfer concurrency without
-claiming parallel download throughput or an agency rate quota.
+Transfers are serial, with at least one second between request starts, a
+20-second connection timeout, a 10-minute request timeout, and up to three
+retries after the initial attempt. Downloaded partial archives use HTTP
+`Range`/`If-Range` only with a strong ETag or Last-Modified validator. Validators
+are kept in a sidecar beside the partial file under ignored
+`runs/<database>.downloads/`; successful imports delete both. ZIP entries are
+streamed without extraction. The parser limits each decompressed entry to 1 GiB,
+total decompression per archive to 8 GiB, and CSV records to 64 KiB. A sibling
+run lock serializes writes to the same database.
 
 For `--stations all --start latest`, the current-year archive is scanned for
-active station codes and those are combined with stations already known in the
-local database. An archive with no supported station CSV files fails and is
-recorded as failed. The source offers no independent catalog in this workflow,
-so a retired station absent from both the current archive and local database
-cannot be discovered through this command. All-station retrieval also requires
-a successful checkpoint for every selected series when `latest` is used.
-
-The workflow has been smoke-tested against the public 2000 archive for station
-A001 and parser-tested against a small fixture extracted from the 2025 A001
-export. It has not been run across the nationwide archive set or all historical
-format variants. ANA HidroWeb conventional CSV imports support seven verified
-observation products: rainfall, climate, level, discharge, discharge summaries,
-sediments, and water quality. Rating curves and cross-sections remain outside
-observation-series import. Conventional INMET/BDMEP imports are not implemented.
-ANA telemetry retrieval and import are implemented, with unknown cadence kept
-as `as_published`, padded UTC-date windows, and older-revision refresh limits
-summarized in [ANA source status](ana-status.md).
+active station codes and combined with stations already in the database. A
+retired station absent from both sources cannot be discovered by this workflow.
+All-station and nationwide archive coverage have not been established. The
+implementation does not include INMET conventional BDMEP data or other INMET
+APIs. ANA support is documented in [ANA status](ana-status.md).

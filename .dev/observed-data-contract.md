@@ -1,9 +1,11 @@
-# Planned observed-data contract
+# Observed-data contract
 
 This supersedes the observation-model and bookkeeping
 choices in [the earlier implementation plan](implementation-plan.md).
-See [the current database documentation](../docs/database.md) for implemented
-behavior. No application changes are included in this plan.
+This contract describes the implemented application baseline. See
+[database documentation](../docs/database.md) and route-specific docs for
+current CLI behavior. It does not imply support for additional providers or
+source products.
 
 ## Inventory and variable definitions
 
@@ -14,7 +16,7 @@ catalog, and registered station–variable pairs. Store each metadata fact once.
 | --- | --- |
 | `stations` | Station identity and inventory metadata, including provider, original station number, name, location, and other useful station attributes. |
 | `variables` | Variable code, readable name, unit, and optional description. |
-| `station_variables` | Registered station–variable pairs and their measurement metadata, including interval and statistic where needed. |
+| `station_variables` | Registered station–variable pairs and their measurement metadata, including interval, statistic, and necessary source definition. |
 | `observed_value_versions` | Stored observations, separated by provider or local curation version. |
 | `retrieval_coverage` | Successfully checked station–variable periods, including periods returning no data. |
 | `database_config` | Database time convention. |
@@ -148,29 +150,13 @@ the constant offset `-03:00` (GMT−3, without daylight-saving adjustments).
   requires conversion of existing timestamps and coverage boundaries; changing
   only the setting is insufficient. Date-only observations remain dates.
 
-## Implementation follow-up
+## Future work
 
-Implementation is a separate task. Use a fresh application database and leave
-`scratch/history.sqlite` unchanged.
+This baseline does not implement additional ANA services, rating curves,
+cross-sections, ANA conventional products outside the three daily core fields,
+INMET conventional BDMEP imports, or other provider APIs. Those capabilities
+remain future work and must be described as planned until implemented.
 
-1. Replace the schema and shared database operations with the agreed tables,
-   constraints, preferred-value view, coverage operations, and timezone setting.
-2. Update all importers to register inventory, map canonical variables and
-   provider versions, normalize time, and upsert their own versions. Preserve
-   missing-value handling and valid zeroes.
-3. Update CLI retrieval decisions, including `--refresh` and existing date and
-   `latest` handling, to use successful coverage rather than observation maxima
-   or the removed bookkeeping tables.
-4. Update affected callers, fixtures, tests, and current-behavior documentation
-   when the implementation changes. Do not describe this plan as implemented.
-
-Focused verification must cover version precedence (including curated `NULL`),
-repeat-import updates, preservation of local curation, provider-qualified station
-identity, registration constraints, no-data coverage, failed retrievals, gap
-selection, interval merging, refresh behavior, atomic commits, timezone
-conversion, and date-only observations. Generated test databases and diagnostics
-belong under the ignored `runs/` directory.
-
-Exact station inventory attributes, CLI setting syntax, and the manual editing
-interface are implementation details not specified by this agreement. An edit
-audit trail and additional source-history storage are outside this plan.
+Use a fresh application database and leave `scratch/history.sqlite` unchanged.
+Generated test databases and diagnostics belong under the ignored `runs/`
+directory.
