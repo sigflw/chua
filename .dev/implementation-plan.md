@@ -1,5 +1,9 @@
 # Implementation plan
 
+The [planned observed-data contract](observed-data-contract.md), agreed on
+2026-10-24, supersedes this plan's observation-model and persistent bookkeeping
+choices. It is not implemented; the links below describe current behavior.
+
 Scope agreed on 2026-10-22; implementation state updated on 2026-10-23.
 INMET automatic annual archives, ANA conventional retrieval, and ANA telemetry
 JSON retrieval/import are implemented; see [the README](../README.md),
