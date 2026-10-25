@@ -326,13 +326,11 @@ fn catalog_stations(
         expected_pages = Some(parsed.total_pages);
         for entry in parsed.content {
             let station = parse_catalog_station(entry)?;
-            if let Some(code) = public_code {
-                ensure!(
-                    station.code == code,
-                    "ANA telemetry station lookup for public code {code} returned public code {}",
-                    station.code
-                );
-            }
+            let station = if let Some(code) = public_code {
+                station_for_requested_code(station, code)?
+            } else {
+                station
+            };
             ensure!(
                 ids.insert(station.id.clone()),
                 "ANA telemetry catalog contains a duplicate internal station ID"
@@ -352,6 +350,26 @@ fn catalog_stations(
         "ANA telemetry catalog is empty"
     );
     Ok(stations)
+}
+
+fn station_for_requested_code(
+    mut station: CatalogStation,
+    requested_code: &str,
+) -> Result<CatalogStation> {
+    ensure!(
+        public_station_codes_match(&station.code, requested_code),
+        "ANA telemetry station lookup for public code {requested_code} returned public code {}",
+        station.code
+    );
+    station.code = requested_code.to_owned();
+    station.station.code = requested_code.to_owned();
+    Ok(station)
+}
+
+fn public_station_codes_match(left: &str, right: &str) -> bool {
+    let left = left.trim_start_matches('0');
+    let right = right.trim_start_matches('0');
+    left == right || (left.is_empty() && right.is_empty())
 }
 
 fn parse_catalog_page(value: &Value, page: usize, page_size: usize) -> Result<CatalogPage<'_>> {
@@ -785,12 +803,14 @@ fn parse_measurements(
         "ANA telemetry response internal station ID does not match catalog for {}",
         station.code
     );
+    let response_code = digit_string(
+        object.get("codigoEstacao"),
+        "measurement public station code",
+    )?;
     ensure!(
-        digit_string(
-            object.get("codigoEstacao"),
-            "measurement public station code"
-        )? == station.code,
-        "ANA telemetry response public station code does not match catalog"
+        public_station_codes_match(&response_code, &station.code),
+        "ANA telemetry response public station code {response_code} does not match catalog code {}",
+        station.code
     );
     let measurements = object
         .get("medicoes")
@@ -1194,6 +1214,21 @@ mod tests {
     }
 
     #[test]
+    fn zero_padded_catalog_code_matches_and_preserves_requested_identity() {
+        let mut station = fixture_station();
+        station.code = "02753058".to_owned();
+        station.station.code = station.code.clone();
+
+        let station = station_for_requested_code(station, "2753058").unwrap();
+
+        assert_eq!(station.code, "2753058");
+        assert_eq!(station.station.code, "2753058");
+        assert!(public_station_codes_match("02753058", "2753058"));
+        assert!(!public_station_codes_match("02753058", "2753059"));
+        assert!(station_for_requested_code(fixture_station(), "2753058").is_err());
+    }
+
+    #[test]
     fn telemetry_values_use_qualified_identity_raw_version_and_database_offset() {
         let path = path();
         let connection = db::open(&path).unwrap();
@@ -1201,10 +1236,11 @@ mod tests {
         let station = fixture_station();
         let station_number = store_station(&connection, &station).unwrap();
         db::clear_staging(&connection).unwrap();
-        let response: Value = serde_json::from_slice(include_bytes!(
+        let mut response: Value = serde_json::from_slice(include_bytes!(
             "../../tests/fixtures/ana-telemetry-65310001.json"
         ))
         .unwrap();
+        response[0]["codigoEstacao"] = serde_json::json!("065310001");
         let start = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
         let starts = BTreeMap::from([(0, start), (1, start), (2, start)]);
         let gaps = gaps(&connection, start, start.succ_opt().unwrap());
