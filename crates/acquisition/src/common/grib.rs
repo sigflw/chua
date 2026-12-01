@@ -275,6 +275,11 @@ pub(crate) fn visit_native(
             .read_exact(&mut bytes[header_len..])
             .context("truncated GRIB message")?;
         let (_, edition, sections) = native_sections(&bytes)?;
+        let constant = if edition == 1 {
+            grib1_constant(&sections)?
+        } else {
+            None
+        };
         let mut file = tempfile::NamedTempFile::new_in(scratch)?;
         file.write_all(&bytes)?;
         let _scope = NativeUnits::new();
@@ -364,13 +369,37 @@ pub(crate) fn visit_native(
                 .iter()
                 .enumerate()
                 .flat_map(|(row, _)| xs.iter().map(move |x| row * width + x - first))
-                .map(|i| values[i].is_finite().then_some(values[i]))
+                .map(|i| values[i].is_finite().then(|| constant.unwrap_or(values[i])))
                 .collect(),
         })?;
         count += 1;
     }
     ensure!(count > 0, "empty GRIB file");
     Ok(())
+}
+
+// A zero-bit simple-packed GRIB1 field stores only R / 10^D. The pinned
+// terrio decoder incorrectly also multiplies R by 2^E for this case. Decode
+// the native constant directly, preserving the reader's independent bitmap mask.
+fn grib1_constant(sections: &BTreeMap<u8, Vec<u8>>) -> Result<Option<f64>> {
+    let pds = sections.get(&1).context("missing GRIB1 product section")?;
+    let bds = sections.get(&4).context("missing GRIB1 data section")?;
+    ensure!(
+        pds.len() >= 28 && bds.len() >= 11,
+        "truncated GRIB1 packing metadata"
+    );
+    if bds[3] & 0xc0 != 0 || bds[10] != 0 {
+        return Ok(None);
+    }
+    let bits = u32::from_be_bytes(bds[6..10].try_into()?);
+    let sign = if bits & 0x80000000 == 0 { 1.0 } else { -1.0 };
+    let reference = sign * f64::from(bits & 0x00ffffff) / 16777216.0
+        * 16f64.powi(((bits >> 24) & 0x7f) as i32 - 64);
+    let scale = u16::from_be_bytes(pds[26..28].try_into()?);
+    let decimal = i32::from(scale & 0x7fff) * if scale & 0x8000 == 0 { 1 } else { -1 };
+    let value = reference / 10f64.powi(decimal);
+    ensure!(value.is_finite(), "nonfinite native GRIB1 constant");
+    Ok(Some(value))
 }
 
 // GRIB unit conversion is a reader option captured at open time. The thread-local
@@ -666,6 +695,25 @@ mod native_tests {
                 &fields[0].values[..3]
             );
             assert_eq!(fields[0].cycle.to_rfc3339(), "2007-03-23T12:00:00+00:00");
+        }
+    }
+    #[test]
+    fn native_constant_uses_decimal_scale_without_binary_scale() {
+        let scratch = scratch();
+        let template =
+            std::fs::read(root().join("tests/fixtures/ecmwf/regular_ll_sfc_grib1.grib")).unwrap();
+        for (scale, expected) in [(1u16, 0.1), (0x8001, 10.0)] {
+            let mut bytes = template.clone();
+            bytes[34..36].copy_from_slice(&scale.to_be_bytes());
+            let path = scratch.path().join(format!("scale{scale}.grib"));
+            std::fs::write(&path, bytes).unwrap();
+            let fields = read_native(&path, [-1.0, -1.0, 31.0, 61.0], scratch.path()).unwrap();
+            assert!(
+                fields[0]
+                    .values
+                    .iter()
+                    .all(|value| *value == Some(expected))
+            );
         }
     }
     #[test]
