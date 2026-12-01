@@ -44,6 +44,8 @@ pub struct Request {
     pub variables: Vec<String>,
     pub bbox: Option<[f64; 4]>,
     pub cycle: Option<DateTime<Utc>>,
+    /// Selected pressure levels in hPa; empty selects all published levels.
+    pub pressure_levels: Vec<u16>,
     /// Explicit source zone for route timestamps that have no embedded offset.
     pub source_timezone: Option<Timezone>,
 }
@@ -56,11 +58,19 @@ impl Request {
             variables: Vec::new(),
             bbox: None,
             cycle: None,
+            pressure_levels: Vec::new(),
             source_timezone: None,
         }
     }
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(self.range.start <= self.range.end, "start is after end");
+        let mut levels = std::collections::HashSet::new();
+        ensure!(
+            self.pressure_levels
+                .iter()
+                .all(|level| (1..=1100).contains(level) && levels.insert(*level)),
+            "pressure levels must be distinct values in 1..=1100 hPa"
+        );
         for code in &self.stations {
             ensure!(
                 !code.is_empty()

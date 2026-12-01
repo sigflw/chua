@@ -75,6 +75,12 @@ struct Intake {
     cycle: Option<DateTime<Utc>>,
     #[arg(
         long,
+        value_delimiter = ',',
+        help = "Pressure levels in hPa; omit to select all published levels"
+    )]
+    pressure_levels: Vec<u16>,
+    #[arg(
+        long,
         help = "Timezone for source clock labels without an offset (fixed offset or IANA zone)",
         allow_hyphen_values = true
     )]
@@ -194,6 +200,7 @@ impl Intake {
             variables,
             bbox: self.bbox,
             cycle: self.cycle,
+            pressure_levels: self.pressure_levels.clone(),
             source_timezone: self.source_timezone.clone(),
         })
     }
