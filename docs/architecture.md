@@ -46,11 +46,25 @@ INMET automatic and BNDMET are separate routes; ONS hourly, IMERG Early, IFS and
 GFS each have their own route module. Shared ANA frontend authentication stays
 within the ANA namespace.
 
+CAMELS-BR, CABra and UNIPLU-BR each own their published archive and table
+formats. ERA5 Icechunk, CDS ERA5T and IFS operational analyses have separate
+ECMWF route modules. PARDIG NRT and LR have separate Google route modules.
+Route-specific catalogs, product identities and request behavior stay with the
+route; shared helpers handle native Zarr windows and GRIB field decoding.
+
 The acquisition facade dispatches `fetch` and `import_file`, filters batches and
 counts results. Common helpers handle HTTP responses, size bounds, credentials,
 date windows and series assembly. Shared GRIB decoding handles grid/array
 mechanics; IFS and GFS independently validate their parameter metadata and units.
 Common helpers do not switch between provider implementations.
+
+Zarr and Icechunk input uses native Rust storage adapters and codecs, including
+source pressure coordinates and exact integer/datetime64 timestamps. GRIB reads
+stream physical messages and retain their individual grids. The native reader
+disables automatic unit normalization in a scoped configuration; route-level
+parameter/statistic definitions supply the correct physical units. Original
+UNIPLU Parquet tables decode through bounded Arrow batches. None of these paths
+requires a Python runtime or an intermediate CSV export/import.
 
 Provider parsers produce `Batch { dataset, block }`. Native measurements are
 retained without hourly aggregation, level rounding, forecast deaccumulation,

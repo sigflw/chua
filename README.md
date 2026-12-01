@@ -51,8 +51,9 @@ replaces matching source timestamps with the newly returned values, including
 missing values, without deleting samples omitted from the new response.
 
 Timezones have one authority: an offset in each timestamp, or a fixed offset /
-IANA zone in dataset metadata. Routes with unzoned clocks require
-`--source-timezone`; date-only observations remain calendar dates. The analysis
+IANA zone in dataset metadata. Unzoned clocks need a source declaration; routes
+without published timezone metadata require `--source-timezone`. Date-only
+observations remain calendar dates. The analysis
 library's `align_time` resolves these declarations into a requested timezone,
 requiring an explicit observation-day definition for dates. See
 [time declarations and alignment](docs/time.md).
@@ -69,11 +70,25 @@ requiring an explicit observation-day definition for dates. See
 | `ons` | ONS reservoir inflow and outflow CSV |
 | `imerg` | IMERG Early V07 native half-hour precipitation rates |
 | `ecmwf`, `noaa` | IFS/GFS native surface precipitation accumulation messages |
+| `camels-br` | All CAMELS-BR v1.2 measurement products and gauge metadata |
+| `cabra` | Discharge and ENS/ERA5/REF daily climate series with outlet metadata |
+| `uniplu-br` | Original published rainfall networks, native cadences and station metadata |
+| `era5-icechunk` | Historical ERA5 surface and pressure fields from public Icechunk |
+| `era5t` | CDS surface/pressure fields; preliminary and final products remain distinct |
+| `ifs-analysis` | Operational IFS analysis fields on a provider-supplied 0.1° grid |
+| `pardig-nrt`, `pardig-lr` | Native PARDIG instantaneous precipitation rates; `pardig` aliases NRT |
 
 The acquisition and parser implementations combine this repository's ANA/INMET
 routes with provider and NetCDF functionality extracted from `mgb-ops`.
-Fixture tests exercise station and GRIB paths; this refactor has not qualified
-live endpoints or nationwide acquisition. See [provider behavior](docs/providers.md),
+Gridded routes require a bbox. ERA5, ERA5T and IFS analyses support
+`--pressure-levels 1000,850,500` in hPa; omitting it selects published levels.
+Only the forecast routes use `--cycle`. Native archives, Parquet, Zarr and
+Icechunk inputs are read directly without a Python runtime or CSV intermediary.
+
+Tests exercise retained provider records and native array formats. Small live
+ERA5 and PARDIG reads and selected CAMELS-BR/CABra release imports were verified;
+authenticated CDS/MARS retrieval and nationwide acquisition remain unqualified.
+See [provider behavior](docs/providers.md),
 [ANA limits](docs/ana-status.md) and [INMET behavior](docs/inmet-automatic.md).
 
 ## Rust libraries

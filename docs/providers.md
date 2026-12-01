@@ -35,11 +35,24 @@ for analysis conversion and observation-day requirements.
 | `ons` | `inflow`, `outflow` | Original reservoir records, including 23:59 labels and finite signed values |
 | `imerg` | `precipitation_rate` | Early V07 half-hour mean rates in mm/hr, cropped to the requested bbox |
 | `ecmwf`, `noaa` | `rain` | Native IFS/GFS surface accumulations in m / kg m^-2; no differencing, clipping or unit conversion |
+| [`camels-br`](camels-br.md) | Published discharge, meteorological and quality columns | Daily original measurement products; gauge metadata from native GeoPackages |
+| [`cabra`](cabra.md) | Discharge and ENS/ERA5/REF climate columns | Daily published series and outlet metadata; unavailable REF tables produce warnings |
+| [`uniplu-br`](uniplu-br.md) | `rain_mm` | Original ZIP/Parquet publication; native clocks, network/cadence distinctions and fixed UTC metadata |
+| [`era5-icechunk`](era5-icechunk.md) | Native time-varying surface/pressure array names | Public Earthmover ERA5 spatial groups, native values and coordinates |
+| [`era5t`](era5t.md) | Documented CDS surface/pressure catalog | Native GRIB1/2; experiment versions and forecast references remain distinct |
+| [`ifs-analysis`](ifs-analysis.md) | Documented operational surface/pressure catalog | Authenticated MARS analyses on requested 0.1° grid; forecasts are rejected |
+| [`pardig-nrt`, `pardig-lr`](pardig.md) | `precipitation` | Instantaneous native m/h rates at 15-minute cadence; NRT historical/live and LR remain distinct |
 
 BNDMET uses `INMET_API_KEY` and IMERG uses `EARTHDATA_TOKEN`, read at request time.
 Credentials are neither written to artifacts nor included in request errors.
 The ANA HidroWeb routes retain public frontend token handling from the existing
 implementation; they do not use personal credentials.
+
+ERA5 Icechunk is public. PARDIG attempts public access and can use Google
+Application Default Credentials when authentication is required. ERA5T uses
+`CDSAPI_KEY` or `.cdsapirc`; IFS analyses use `ECMWF_API_KEY` and
+`ECMWF_API_EMAIL` or `.ecmwfapirc`. The route documents describe endpoint and
+configuration options. Credential values are not stored in collection metadata.
 
 Gridded sources require `--bbox west,south,east,north`. Live forecasts also
 require an explicit UTC `--cycle`, for example `2026-07-20T00:00:00Z`. Forecast
@@ -47,6 +60,21 @@ messages retain cycle and accumulation start in dataset metadata; time labels
 identify the source valid time. Different accumulation starts remain distinct
 datasets. Retained IMERG HDF5 import uses `--cycle` as the granule start time.
 A forecast import reads source cycle metadata from the GRIB file.
+
+ERA5 Icechunk, ERA5T, IFS analyses and PARDIG require a bbox and reject a forecast
+cycle. `--pressure-levels` selects published levels in hPa for ERA5 Icechunk,
+ERA5T and IFS analyses; omitted levels select all available levels. Other sources
+reject the option. Pressure coordinates retain their source units and ordering;
+the query alone is converted when necessary. No gridded route interpolates data
+locally. MARS provides the requested 0.1° IFS analysis grid.
+
+CAMELS-BR and CABra retain calendar dates without invented observation-day
+boundaries. UNIPLU's native naive timestamps use its published fixed UTC-offset
+metadata, without geographic timezone inference. Reanalysis and PARDIG times
+carry explicit UTC offsets. PARDIG cadence does not create an integration
+interval. Native GRIB statistical processes and bounds distinguish instantaneous
+fields, means and accumulations; decoder unit labels account for those processes
+without changing encoded physical values.
 
 ```sh
 cargo run -- import --source ecmwf \
@@ -89,6 +117,13 @@ entry points. Parsers and route-specific behavior live together in:
 | `imerg` | `nasa::imerg_early` |
 | `ecmwf` | `ecmwf::ifs` |
 | `noaa` | `noaa::gfs` |
+| `camels-br` | `camels_br` |
+| `cabra` | `cabra` |
+| `uniplu-br` | `uniplu_br` |
+| `era5-icechunk` | `ecmwf::era5_icechunk` |
+| `era5t` | `ecmwf::era5t` |
+| `ifs-analysis` | `ecmwf::ifs_analysis` |
+| `pardig-nrt`, `pardig-lr` | `google::pardig_nrt`, `google::pardig_lr` |
 
 The old mixed `station`, `grid` and provider-client modules are removed.
 `ana::conventional` and `inmet::automatic` expose `parse_csv`/`parse_zip`;
