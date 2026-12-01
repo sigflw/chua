@@ -15,6 +15,7 @@ pub enum Source {
     Imerg,
     Ecmwf,
     Noaa,
+    CamelsBr,
 }
 impl FromStr for Source {
     type Err = anyhow::Error;
@@ -29,6 +30,7 @@ impl FromStr for Source {
             "imerg" => Self::Imerg,
             "ecmwf" => Self::Ecmwf,
             "noaa" => Self::Noaa,
+            "camels-br" => Self::CamelsBr,
             _ => bail!("unknown source {s:?}"),
         })
     }

@@ -72,6 +72,10 @@ pub fn fetch(collection: &mut Collection, request: &Request, path: &Path) -> Res
             providers::ecmwf::ifs::validate(request)?;
             providers::ecmwf::ifs::fetch(request, path, &mut emit)?
         }
+        Source::CamelsBr => {
+            providers::camels_br::validate(request)?;
+            providers::camels_br::fetch(request, path, &mut emit)?
+        }
         Source::Noaa => {
             providers::noaa::gfs::validate(request)?;
             providers::noaa::gfs::fetch(request, path, &mut emit)?
@@ -117,6 +121,10 @@ pub fn import_file(collection: &mut Collection, request: &Request, path: &Path) 
         Source::Ecmwf => {
             providers::ecmwf::ifs::validate(request)?;
             providers::ecmwf::ifs::import_file(request, path, &mut emit)?
+        }
+        Source::CamelsBr => {
+            providers::camels_br::validate(request)?;
+            providers::camels_br::import_file(request, path, &mut emit)?
         }
         Source::Noaa => {
             providers::noaa::gfs::validate(request)?;

@@ -226,6 +226,7 @@ fn source_matches(source: Source, provider: &str, product: &str) -> bool {
         Source::Imerg => provider == "nasa" && product == "imerg-early-v07",
         Source::Ecmwf => provider == "ecmwf",
         Source::Noaa => provider == "noaa",
+        Source::CamelsBr => provider == "camels-br",
     }
 }
 fn collection_for_intake(path: &std::path::Path) -> Result<Collection> {
