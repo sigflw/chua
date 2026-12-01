@@ -21,6 +21,9 @@ rust-hdf5 = { version = "=0.7.16", default-features = false, features = ["deflat
 terrio = { git = "https://github.com/opengeos/terrio", rev = "29fd6e78ba290e37e58aac16df61883e8ed4aed3", version = "0.8.0", default-features = false, features = ["grib"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tempfile = "3"
+arrow-array = "58.4.2"
+arrow-schema = "58.4.2"
+parquet = { version = "58.4.2", default-features = false, features = ["arrow", "snap", "brotli", "flate2-zlib-rs", "lz4", "zstd"] }
 zarrs = { version = "0.23", features = ["async", "chrono", "pcodec", "fletcher32", "zlib"] }
 zarrs_object_store = { version = "0.7", features = ["fs", "gcp", "http"] }
 zarrs_icechunk = { version = "0.6", default-features = false, features = ["object-store-s3", "object-store-fs"] }
