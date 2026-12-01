@@ -19,6 +19,7 @@ pub enum Source {
     Era5Icechunk,
     IfsAnalysis,
     Cabra,
+    Era5t,
 }
 impl FromStr for Source {
     type Err = anyhow::Error;
@@ -37,6 +38,7 @@ impl FromStr for Source {
             "era5-icechunk" => Self::Era5Icechunk,
             "ifs-analysis" => Self::IfsAnalysis,
             "cabra" => Self::Cabra,
+            "era5t" => Self::Era5t,
             _ => bail!("unknown source {s:?}"),
         })
     }
@@ -74,7 +76,10 @@ impl Request {
         ensure!(self.range.start <= self.range.end, "start is after end");
         ensure!(
             self.pressure_levels.is_empty()
-                || matches!(self.source, Source::Era5Icechunk | Source::IfsAnalysis),
+                || matches!(
+                    self.source,
+                    Source::Era5Icechunk | Source::IfsAnalysis | Source::Era5t
+                ),
             "this source does not support pressure-level selection"
         );
         let mut levels = std::collections::HashSet::new();

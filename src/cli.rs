@@ -228,6 +228,7 @@ fn source_matches(source: Source, provider: &str, product: &str) -> bool {
         Source::Era5Icechunk => provider == "era5-icechunk",
         Source::IfsAnalysis => provider == "ecmwf" && product == "ifs-analysis",
         Source::Cabra => provider == "cabra",
+        Source::Era5t => provider == "era5t",
         Source::Noaa => provider == "noaa",
         Source::CamelsBr => provider == "camels-br",
     }
