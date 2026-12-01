@@ -226,16 +226,57 @@ pub(crate) struct NativeField {
 /// Read each physical message separately: terrio otherwise shares the first grid
 /// across bands. `scratch` is the caller's ignored acquisition workspace.
 pub(crate) fn read_native(path: &Path, bbox: [f64; 4], scratch: &Path) -> Result<Vec<NativeField>> {
-    use std::io::Write;
-    validate_bbox(bbox)?;
-    let bytes = std::fs::read(path)?;
-    let mut offset = 0;
     let mut fields = Vec::new();
+    visit_native(path, bbox, scratch, &mut |field| {
+        fields.push(field);
+        Ok(())
+    })?;
+    Ok(fields)
+}
+
+pub(crate) fn visit_native(
+    path: &Path,
+    bbox: [f64; 4],
+    scratch: &Path,
+    emit: &mut dyn FnMut(NativeField) -> Result<()>,
+) -> Result<()> {
+    use std::io::{BufRead, Read, Write};
+    validate_bbox(bbox)?;
+    let mut input = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut count = 0;
     std::fs::create_dir_all(scratch)?;
-    while offset < bytes.len() {
-        let (size, edition, sections) = native_sections(&bytes[offset..])?;
+    while !input.fill_buf()?.is_empty() {
+        let mut header = [0u8; 16];
+        input
+            .read_exact(&mut header[..8])
+            .context("truncated GRIB header")?;
+        ensure!(&header[..4] == b"GRIB", "expected GRIB message");
+        let (size, header_len) = match header[7] {
+            1 => (
+                ((header[4] as usize) << 16) | ((header[5] as usize) << 8) | header[6] as usize,
+                8,
+            ),
+            2 => {
+                input.read_exact(&mut header[8..])?;
+                (
+                    usize::try_from(u64::from_be_bytes(header[8..16].try_into()?))?,
+                    16,
+                )
+            }
+            n => anyhow::bail!("unsupported GRIB edition {n}"),
+        };
+        ensure!(
+            (header_len + 4..=512 * 1024 * 1024).contains(&size),
+            "invalid or oversized GRIB message"
+        );
+        let mut bytes = vec![0; size];
+        bytes[..header_len].copy_from_slice(&header[..header_len]);
+        input
+            .read_exact(&mut bytes[header_len..])
+            .context("truncated GRIB message")?;
+        let (_, edition, sections) = native_sections(&bytes)?;
         let mut file = tempfile::NamedTempFile::new_in(scratch)?;
-        file.write_all(&bytes[offset..offset + size])?;
+        file.write_all(&bytes)?;
         let _scope = NativeUnits::new();
         let mut raster = open_raster_lazy(file.path().to_str().context("non-UTF8 GRIB path")?)
             .map_err(anyhow::Error::msg)?;
@@ -294,9 +335,9 @@ pub(crate) fn read_native(path: &Path, bbox: [f64; 4], scratch: &Path) -> Result
                 .parse()?;
             DateTime::from_timestamp(seconds, 0).context("invalid GRIB timestamp")
         };
-        fields.push(NativeField {
+        emit(NativeField {
             edition,
-            discipline: if edition == 2 { bytes[offset + 6] } else { 0 },
+            discipline: if edition == 2 { bytes[6] } else { 0 },
             sections,
             cycle: timestamp("GRIB_REF_TIME")?,
             valid: timestamp("GRIB_VALID_TIME")?,
@@ -325,11 +366,11 @@ pub(crate) fn read_native(path: &Path, bbox: [f64; 4], scratch: &Path) -> Result
                 .flat_map(|(row, _)| xs.iter().map(move |x| row * width + x - first))
                 .map(|i| values[i].is_finite().then_some(values[i]))
                 .collect(),
-        });
-        offset += size;
+        })?;
+        count += 1;
     }
-    ensure!(!fields.is_empty(), "empty GRIB file");
-    Ok(fields)
+    ensure!(count > 0, "empty GRIB file");
+    Ok(())
 }
 
 // GRIB unit conversion is a reader option captured at open time. The thread-local
@@ -411,4 +452,286 @@ fn native_sections(bytes: &[u8]) -> Result<(usize, u8, BTreeMap<u8, Vec<u8>>)> {
     }
     ensure!(p == size - 4, "invalid GRIB message length");
     Ok((size, edition, sections))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct MarsLabel {
+    pub class: u16,
+    pub kind: u16,
+    pub stream: u16,
+    pub expver: String,
+}
+#[derive(Debug)]
+pub(crate) struct NativeDescriptor {
+    /// GRIB1: table/parameter; GRIB2: discipline/category/parameter.
+    pub parameter: String,
+    pub level_type: u8,
+    pub level: f64,
+    pub pressure_hpa: Option<f64>,
+    pub statistic: &'static str,
+    pub interval_start: Option<chrono::DateTime<chrono::Utc>>,
+    pub mars: Option<MarsLabel>,
+}
+impl NativeField {
+    pub fn descriptor(&self) -> Result<NativeDescriptor> {
+        let section = |number| {
+            self.sections
+                .get(&number)
+                .context("missing GRIB identification/product section")
+        };
+        let (parameter, level_type, level, pressure_hpa, statistic, interval_start, mars) =
+            if self.edition == 1 {
+                let p = section(1)?;
+                ensure!(p.len() >= 28, "short GRIB1 product section");
+                let level = u16::from_be_bytes([p[10], p[11]]) as f64;
+                let (statistic, interval) = match p[20] {
+                    0 | 1 | 10 => ("instantaneous", None),
+                    2 => ("interval", Some(p[18] as i64)),
+                    3 => ("mean", Some(p[18] as i64)),
+                    4 => ("accumulation", Some(p[18] as i64)),
+                    5 => ("difference", Some(p[18] as i64)),
+                    n => anyhow::bail!("unsupported GRIB1 time range indicator {n}"),
+                };
+                let start = interval
+                    .map(|n| add_grib1_time(self.cycle, n, p[17]))
+                    .transpose()?;
+                let mars = if p[4] == 98 && p.len() >= 49 && p[40] != 0 {
+                    Some(MarsLabel {
+                        class: p[41] as u16,
+                        kind: p[42] as u16,
+                        stream: u16::from_be_bytes([p[43], p[44]]),
+                        expver: String::from_utf8(p[45..49].to_vec())?,
+                    })
+                } else {
+                    None
+                };
+                (
+                    format!("{}/{}", p[3], p[8]),
+                    p[9],
+                    level,
+                    (p[9] == 100).then_some(level),
+                    statistic,
+                    start,
+                    mars,
+                )
+            } else {
+                let ids = section(1)?;
+                let p = section(4)?;
+                ensure!(
+                    ids.len() >= 21 && p.len() >= 34,
+                    "short GRIB2 product section"
+                );
+                let template = u16::from_be_bytes([p[7], p[8]]);
+                let scaled = |scale: u8, value: &[u8]| {
+                    let scale = if scale & 128 != 0 {
+                        -((scale & 127) as i32)
+                    } else {
+                        scale as i32
+                    };
+                    u32::from_be_bytes(value.try_into().unwrap()) as f64 * 10f64.powi(-scale)
+                };
+                let level = if p[23..28].iter().all(|v| *v == 255) {
+                    0.0
+                } else {
+                    scaled(p[23], &p[24..28])
+                };
+                ensure!(p[28] == 255, "GRIB layers are unsupported");
+                let (statistic, start) = match template {
+                    0 => ("instantaneous", None),
+                    8 => {
+                        ensure!(
+                            p.len() >= 58 && p[41] == 1,
+                            "unsupported GRIB2 statistical ranges"
+                        );
+                        let statistic = match p[46] {
+                            0 => "mean",
+                            1 => "accumulation",
+                            2 => "maximum",
+                            3 => "minimum",
+                            4 => "difference",
+                            n => anyhow::bail!("unsupported GRIB2 statistical process {n}"),
+                        };
+                        let lead = u32::from_be_bytes(p[18..22].try_into()?) as i64;
+                        (statistic, Some(add_grib_time(self.cycle, lead, p[17])?))
+                    }
+                    n => anyhow::bail!("unsupported GRIB2 product template {n}"),
+                };
+                let mars = if u16::from_be_bytes([ids[5], ids[6]]) == 98 {
+                    self.sections
+                        .get(&2)
+                        .filter(|p| p.len() >= 17 && p[5..7] != [0, 0])
+                        .map(|p| -> Result<_> {
+                            Ok(MarsLabel {
+                                class: u16::from_be_bytes([p[7], p[8]]),
+                                kind: u16::from_be_bytes([p[9], p[10]]),
+                                stream: u16::from_be_bytes([p[11], p[12]]),
+                                expver: String::from_utf8(p[13..17].to_vec())?,
+                            })
+                        })
+                        .transpose()?
+                } else {
+                    None
+                };
+                (
+                    format!("{}/{}/{}", self.discipline, p[9], p[10]),
+                    p[22],
+                    level,
+                    (p[22] == 100).then_some(level / 100.0),
+                    statistic,
+                    start,
+                    mars,
+                )
+            };
+        if let Some(start) = interval_start {
+            ensure!(start <= self.valid, "invalid GRIB interval");
+        }
+        Ok(NativeDescriptor {
+            parameter,
+            level_type,
+            level,
+            pressure_hpa,
+            statistic,
+            interval_start,
+            mars,
+        })
+    }
+}
+fn add_grib1_time(
+    time: chrono::DateTime<chrono::Utc>,
+    n: i64,
+    unit: u8,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    match unit {
+        13 | 14 | 254 => {
+            let seconds = match unit {
+                13 => 900,
+                14 => 1800,
+                _ => 1,
+            };
+            time.checked_add_signed(chrono::Duration::seconds(
+                n.checked_mul(seconds).context("GRIB time overflow")?,
+            ))
+            .context("GRIB time outside timestamp range")
+        }
+        _ => add_grib_time(time, n, unit),
+    }
+}
+fn add_grib_time(
+    time: chrono::DateTime<chrono::Utc>,
+    n: i64,
+    unit: u8,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    let seconds = match unit {
+        0 => 60,
+        1 => 3600,
+        2 => 86400,
+        10 => 10800,
+        11 => 21600,
+        12 => 43200,
+        13 => 1,
+        n => anyhow::bail!("unsupported GRIB time unit {n}"),
+    };
+    time.checked_add_signed(chrono::Duration::seconds(
+        n.checked_mul(seconds).context("GRIB time overflow")?,
+    ))
+    .context("GRIB time outside timestamp range")
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    fn root() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+    fn scratch() -> tempfile::TempDir {
+        let path = root().join("runs/grib-tests");
+        std::fs::create_dir_all(&path).unwrap();
+        tempfile::tempdir_in(path).unwrap()
+    }
+    #[test]
+    fn native_editions_retain_kelvin_and_restore_reader_options() {
+        let scratch = scratch();
+        for (name, value) in [
+            ("regular_ll_sfc_grib1", 1.0),
+            ("regular_ll_sfc_grib2", 273.1499938964844),
+        ] {
+            let path = root().join(format!("tests/fixtures/ecmwf/{name}.grib"));
+            let before = terrio::config::get("GRIB_NORMALIZE_UNITS");
+            let fields = read_native(&path, [-1.0, -1.0, 31.0, 61.0], scratch.path()).unwrap();
+            assert_eq!(terrio::config::get("GRIB_NORMALIZE_UNITS"), before);
+            assert_eq!(fields[0].metadata["GRIB_UNIT"], "[K]");
+            assert!(
+                fields[0].values.iter().all(|v| *v == Some(value)),
+                "{name}: {:?}",
+                &fields[0].values[..3]
+            );
+            assert_eq!(fields[0].cycle.to_rfc3339(), "2007-03-23T12:00:00+00:00");
+        }
+    }
+    #[test]
+    fn bitmap_missing_values_are_none_in_both_editions() {
+        let scratch = scratch();
+        for edition in [1, 2] {
+            let mut bytes = std::fs::read(root().join(format!(
+                "tests/fixtures/ecmwf/regular_ll_sfc_grib{edition}.grib"
+            )))
+            .unwrap();
+            if edition == 1 {
+                bytes[15] |= 64;
+                let mut bitmap = vec![0, 0, 68, 0, 0, 0];
+                bitmap.extend([255; 62]);
+                bitmap[6] = 127;
+                bytes.splice(92..92, bitmap);
+                let n = bytes.len() as u32;
+                bytes[4..7].copy_from_slice(&n.to_be_bytes()[1..]);
+            } else {
+                let mut bitmap = vec![0, 0, 0, 68, 6, 0];
+                bitmap.extend([255; 62]);
+                bitmap[6] = 127;
+                bytes.splice(164..170, bitmap);
+                bytes[148..152].copy_from_slice(&495u32.to_be_bytes());
+                let n = bytes.len() as u64;
+                bytes[8..16].copy_from_slice(&n.to_be_bytes());
+            }
+            let path = scratch.path().join(format!("bitmap{edition}.grib"));
+            std::fs::write(&path, bytes).unwrap();
+            let fields = read_native(&path, [-1.0, -1.0, 31.0, 61.0], scratch.path()).unwrap();
+            assert_eq!(
+                fields[0].values.iter().filter(|v| v.is_none()).count(),
+                1,
+                "edition {edition}"
+            );
+            assert_eq!(fields[0].values[0], None);
+        }
+    }
+    #[test]
+    fn mixed_grids_keep_their_own_coordinates_and_callback_is_incremental() {
+        let scratch = scratch();
+        let mut a =
+            std::fs::read(root().join("tests/fixtures/ecmwf/regular_ll_sfc_grib1.grib")).unwrap();
+        let mut b = a.clone();
+        // Shift the GRIB1 grid north by one degree (millidegrees).
+        for range in [70..73, 77..80] {
+            let n = u32::from_be_bytes([0, b[range.start], b[range.start + 1], b[range.start + 2]])
+                + 1000;
+            b[range].copy_from_slice(&n.to_be_bytes()[1..]);
+        }
+        a.extend(b);
+        let path = scratch.path().join("mixed.grib");
+        std::fs::write(&path, a).unwrap();
+        let fields = read_native(&path, [-1.0, -2.0, 31.0, 62.0], scratch.path()).unwrap();
+        assert_eq!(fields.len(), 2);
+        assert_eq!(
+            fields[1].axes[0].values[0],
+            fields[0].axes[0].values[0] + 1.0
+        );
+        let mut count = 0;
+        let result = visit_native(&path, [-1.0, -2.0, 31.0, 62.0], scratch.path(), &mut |_| {
+            count += 1;
+            anyhow::bail!("stop")
+        });
+        assert!(result.is_err());
+        assert_eq!(count, 1);
+        assert!(terrio::config::get("GRIB_NORMALIZE_UNITS").is_none());
+    }
 }
