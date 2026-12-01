@@ -15,38 +15,16 @@ use zarrs_object_store::{
     },
 };
 
+/// Concrete product and coverage declarations are owned by each route module.
 #[derive(Clone, Copy)]
-pub(super) enum Variant {
-    Nrt,
-    Lr,
+pub(super) struct Route {
+    pub product: &'static str,
+    pub archive: &'static str,
+    pub first_year: i32,
+    pub last_archive_year: i32,
+    pub live_prefix: Option<&'static str>,
 }
-impl Variant {
-    fn product(self) -> &'static str {
-        match self {
-            Self::Nrt => "pardig-nrt",
-            Self::Lr => "pardig-lr",
-        }
-    }
-    fn archive(self) -> &'static str {
-        match self {
-            Self::Nrt => "NRT/zarr/2016_to_2025/predictions.zarr",
-            Self::Lr => "LR/zarr/1999_to_2023/predictions.zarr",
-        }
-    }
-    fn first_year(self) -> i32 {
-        match self {
-            Self::Nrt => 2016,
-            Self::Lr => 1999,
-        }
-    }
-    fn last_archive_year(self) -> i32 {
-        match self {
-            Self::Nrt => 2025,
-            Self::Lr => 2023,
-        }
-    }
-}
-fn validate(variant: Variant, request: &Request) -> Result<()> {
+fn validate(route: Route, request: &Request) -> Result<()> {
     request.reject_source_timezone()?;
     grib::validate_bbox(request.bbox.context("PARDIG requires bbox")?)?;
     ensure!(
@@ -63,32 +41,34 @@ fn validate(variant: Variant, request: &Request) -> Result<()> {
     );
     request.variables(&["precipitation"])?;
     ensure!(
-        request.range.start.year() >= variant.first_year(),
+        request.range.start.year() >= route.first_year,
         "request precedes published PARDIG coverage"
     );
-    if matches!(variant, Variant::Lr) {
-        ensure!(request.range.end.year() <= 2023, "PARDIG-LR ends in 2023");
+    if route.live_prefix.is_none() {
+        ensure!(
+            request.range.end.year() <= route.last_archive_year,
+            "{} ends in {}",
+            route.product.to_uppercase(),
+            route.last_archive_year
+        );
     }
     Ok(())
 }
-fn paths(variant: Variant, request: &Request) -> impl Iterator<Item = String> + '_ {
-    let archive = (request.range.start.year() <= variant.last_archive_year())
-        .then(|| variant.archive().to_owned());
+fn paths(route: Route, request: &Request) -> impl Iterator<Item = String> + '_ {
+    let archive =
+        (request.range.start.year() <= route.last_archive_year).then(|| route.archive.to_owned());
     let first = request
         .range
         .start
-        .max(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
+        .max(NaiveDate::from_ymd_opt(route.last_archive_year + 1, 1, 1).unwrap())
         .and_hms_opt(0, 0, 0)
         .unwrap();
     let end = request.range.end.and_hms_opt(23, 45, 0).unwrap();
-    let live = std::iter::successors(Some(first), |t| t.checked_add_signed(Duration::minutes(15)))
-        .take_while(move |t| matches!(variant, Variant::Nrt) && *t <= end)
-        .map(|t| {
-            format!(
-                "NRT/zarr/2026_to_present/{}/predictions.zarr",
-                t.format("%Y%m%dT%H%M%S")
-            )
-        });
+    let live = route.live_prefix.into_iter().flat_map(move |prefix| {
+        std::iter::successors(Some(first), |t| t.checked_add_signed(Duration::minutes(15)))
+            .take_while(move |t| *t <= end)
+            .map(move |t| format!("{prefix}/{}/predictions.zarr", t.format("%Y%m%dT%H%M%S")))
+    });
     archive.into_iter().chain(live)
 }
 fn cloud_error(error: &object_store::Error) -> &'static str {
@@ -100,12 +80,12 @@ fn cloud_error(error: &object_store::Error) -> &'static str {
     }
 }
 pub(super) fn fetch(
-    variant: Variant,
+    route: Route,
     request: &Request,
     _path: &Path,
     emit: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<Vec<String>> {
-    validate(variant, request)?;
+    validate(route, request)?;
     tokio::runtime::Runtime::new()?.block_on(async {
         // Public HTTP avoids consulting credentials at all on the anonymous path.
         let public = object_store::http::HttpBuilder::new()
@@ -113,11 +93,11 @@ pub(super) fn fetch(
             .build().map_err(|_| anyhow::anyhow!("cannot configure public PARDIG HTTP access"))?;
         let authenticate = || GoogleCloudStorageBuilder::from_env().with_bucket_name("pardig_1").build()
             .map(|s| Arc::new(s) as Arc<dyn ObjectStore>).map_err(|_| anyhow::anyhow!("cannot configure PARDIG GCS credentials; check Application Default Credentials"));
-        fetch_cloud(variant, request, Arc::new(public), authenticate, emit).await
+        fetch_cloud(route, request, Arc::new(public), authenticate, emit).await
     })
 }
 async fn fetch_cloud(
-    variant: Variant,
+    route: Route,
     request: &Request,
     mut bucket: Arc<dyn ObjectStore>,
     authenticate: impl Fn() -> Result<Arc<dyn ObjectStore>>,
@@ -125,7 +105,7 @@ async fn fetch_cloud(
 ) -> Result<Vec<String>> {
     let mut authenticated = false;
     let mut missing = 0;
-    for path in paths(variant, request) {
+    for path in paths(route, request) {
         let key = object_store::path::Path::from(format!("{path}/zarr.json"));
         let mut result = bucket.get(&key).await;
         if matches!(
@@ -140,7 +120,7 @@ async fn fetch_cloud(
         }
         match result {
             Ok(_) => {}
-            Err(object_store::Error::NotFound { .. }) if path != variant.archive() => {
+            Err(object_store::Error::NotFound { .. }) if path != route.archive => {
                 missing += 1;
                 continue;
             }
@@ -152,7 +132,7 @@ async fn fetch_cloud(
         )));
         // Do not expose upstream response bodies or credential endpoint errors.
         let mut emission_error = None;
-        let result = read(variant, store, request, &mut |batch| match emit(batch) {
+        let result = read(route, store, request, &mut |batch| match emit(batch) {
             Ok(()) => Ok(()),
             Err(e) => {
                 emission_error = Some(e);
@@ -167,26 +147,27 @@ async fn fetch_cloud(
     }
     Ok(if missing > 0 {
         vec![format!(
-            "{missing} requested PARDIG-NRT frames are unpublished or missing (404); skipped without filling"
+            "{missing} requested {} frames are unpublished or missing (404); skipped without filling",
+            route.product.to_uppercase()
         )]
     } else {
         vec![]
     })
 }
 pub(super) fn import_file(
-    variant: Variant,
+    route: Route,
     request: &Request,
     path: &Path,
     emit: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<Vec<String>> {
-    validate(variant, request)?;
+    validate(route, request)?;
     ensure!(
         path.is_dir(),
         "PARDIG import requires a retained native Zarr directory"
     );
     let store = object_store::local::LocalFileSystem::new_with_prefix(path)?;
     tokio::runtime::Runtime::new()?.block_on(read(
-        variant,
+        route,
         Arc::new(AsyncObjectStore::new(store)),
         request,
         emit,
@@ -194,7 +175,7 @@ pub(super) fn import_file(
     Ok(vec![])
 }
 async fn read<T: ?Sized + AsyncReadableStorageTraits + 'static>(
-    variant: Variant,
+    route: Route,
     store: Arc<T>,
     request: &Request,
     emit: &mut dyn FnMut(Batch) -> Result<()>,
@@ -219,11 +200,11 @@ async fn read<T: ?Sized + AsyncReadableStorageTraits + 'static>(
     let dataset = Dataset {
         id: format!(
             "google/{}/precipitation/bbox={}",
-            variant.product(),
+            route.product,
             grib::bbox_key(request.bbox.unwrap())
         ),
         provider: "google".into(),
-        product: variant.product().into(),
+        product: route.product.into(),
         station: None,
         variable: "precipitation".into(),
         units: "m h**-1".into(),
@@ -245,6 +226,7 @@ async fn read<T: ?Sized + AsyncReadableStorageTraits + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{pardig_lr, pardig_nrt};
     use super::*;
     use crate::{DateRange, Source};
     use chua_store::{Collection, Selection};
@@ -328,16 +310,16 @@ mod tests {
         assert_eq!("pardig-lr".parse::<Source>()?, Source::PardigLr);
         let mut r = request(Source::PardigNrt, "2025-12-31");
         r.range.end = "2026-01-01".parse()?;
-        let paths = paths(Variant::Nrt, &r).collect::<Vec<_>>();
+        let paths = paths(pardig_nrt::ROUTE, &r).collect::<Vec<_>>();
         assert_eq!(paths.len(), 97);
-        assert_eq!(paths[0], Variant::Nrt.archive());
+        assert_eq!(paths[0], pardig_nrt::ROUTE.archive);
         assert_eq!(
             paths[1],
             "NRT/zarr/2026_to_present/20260101T000000/predictions.zarr"
         );
         assert!(paths[96].contains("20260101T234500"));
-        assert!(validate(Variant::Lr, &r).is_err());
-        assert!(validate(Variant::Nrt, &request(Source::PardigNrt, "2015-12-31")).is_err());
+        assert!(validate(pardig_lr::ROUTE, &r).is_err());
+        assert!(validate(pardig_nrt::ROUTE, &request(Source::PardigNrt, "2015-12-31")).is_err());
         for invalid in 0..6 {
             let mut r = r.clone();
             match invalid {
@@ -348,7 +330,7 @@ mod tests {
                 4 => r.source_timezone = Some("UTC".parse()?),
                 _ => r.variables.push("rain".into()),
             }
-            assert!(validate(Variant::Nrt, &r).is_err());
+            assert!(validate(pardig_nrt::ROUTE, &r).is_err());
         }
         Ok(())
     }
@@ -432,9 +414,8 @@ mod tests {
     }
     // A protocol-level mock: all paths are absent or denied and response bodies
     // deliberately contain credential-looking data that must never reach errors.
-    fn mock_http(
-        status: u16,
-    ) -> Result<(Arc<dyn ObjectStore>, std::thread::JoinHandle<Vec<String>>)> {
+    type MockCloud = (Arc<dyn ObjectStore>, std::thread::JoinHandle<Vec<String>>);
+    fn mock_http(status: u16) -> Result<MockCloud> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}", listener.local_addr()?);
         let count = if status == 404 { 96 } else { 1 };
@@ -473,7 +454,7 @@ mod tests {
         let r = request(Source::PardigNrt, "2026-01-01");
         let (store, task) = mock_http(404)?;
         let warnings = runtime.block_on(fetch_cloud(
-            Variant::Nrt,
+            pardig_nrt::ROUTE,
             &r,
             store,
             || bail!("unexpected auth"),
@@ -490,7 +471,7 @@ mod tests {
             let auth_called = std::cell::Cell::new(false);
             let error = runtime
                 .block_on(fetch_cloud(
-                    Variant::Nrt,
+                    pardig_nrt::ROUTE,
                     &r,
                     store.clone(),
                     || {
@@ -511,15 +492,15 @@ mod tests {
     #[test]
     #[ignore = "reads public GCS PARDIG archive and live frame chunks"]
     fn live_first_frames() -> Result<()> {
-        for (source, variant, date) in [
-            (Source::PardigLr, Variant::Lr, "1999-01-01"),
-            (Source::PardigNrt, Variant::Nrt, "2016-01-01"),
-            (Source::PardigNrt, Variant::Nrt, "2026-09-01"),
+        for (source, route, date) in [
+            (Source::PardigLr, pardig_lr::ROUTE, "1999-01-01"),
+            (Source::PardigNrt, pardig_nrt::ROUTE, "2016-01-01"),
+            (Source::PardigNrt, pardig_nrt::ROUTE, "2026-09-01"),
         ] {
             let mut request = request(source, date);
             request.bbox = Some([0., 0., 0.01, 0.01]);
             let mut first = None;
-            let error = fetch(variant, &request, Path::new("."), &mut |batch| {
+            let error = fetch(route, &request, Path::new("."), &mut |batch| {
                 first = Some(batch);
                 bail!("first-frame-complete")
             })
@@ -530,9 +511,7 @@ mod tests {
             assert_eq!(batch.dataset.units, "m h**-1");
             println!(
                 "{} {} {:?}",
-                variant.product(),
-                batch.block.times[0],
-                batch.block.values
+                route.product, batch.block.times[0], batch.block.values
             );
         }
         Ok(())
