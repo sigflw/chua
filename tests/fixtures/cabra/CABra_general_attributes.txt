@@ -1,0 +1,12 @@
+CABra dataset - General attributes
+ 
+gauge_hreg, gauge_biome, and gauge_state are the hydrographic region, biome and Brazilian state which is located the streamflow gauge.
+missing_data is the percentage of missing data in the daily time series records of the catchment.
+series_length is the number of complete years of records in the catchment.
+quality_index is the integrity of data records in the streamflow, considering the two previous attributes (missing_data and series_length).
+ 
+  CABra ID	     ANA ID	  longitude	   latitude	                     gauge_hreg	          gauge_biome	 gauge_state	 missing_data	 series_length	   quality_index
+          	           	         dd	         dd	                               	                     	          	            %	        years	                
+       100	   33205000	    -45.982	     -5.767	     Eastern Northeast Atlantic	              Cerrado	        MA	         0.00	           30	          100.00
+       106	   33321000	    -46.145	     -5.818	     Eastern Northeast Atlantic	              Cerrado	        MA	         1.74	           27	           98.43
+       658	   41380000	    -43.905	    -19.463	                  São Francisco	              Cerrado	        MG	         0.81	           27	           99.27

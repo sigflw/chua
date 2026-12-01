@@ -1,0 +1,13 @@
+CABra dataset - Topography attributes
+ 
+catch_area is the area of the catchment.
+elev_mean, elev_min, and elev_max are the mean, minimum and maximum elevation of the catchment.
+elev_gauge is the elevation of the streamflow gauge.
+catch_slope is the mean slope of the catchment.
+catch_order is the catchment order as well as the highest stream network order.
+ 
+  CABra ID	     ANA ID	      catch_area	  elev_mean	   elev_min	   elev_max	 elev_gauge	  catch_slope	  catch_order
+          	           	             km²	          m	          m	          m	          m	            %	             
+       100	   33205000	        3768.735	     336.40	     161.80	     682.37	     161.80	         5.68	            3
+       106	   33321000	        4542.636	     305.33	     140.13	     677.05	     139.76	         4.51	            3
+       658	   41380000	         570.768	     842.36	     649.49	    1617.55	     649.49	        12.23	            3

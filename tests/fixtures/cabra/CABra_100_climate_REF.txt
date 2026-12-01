@@ -1,0 +1,19 @@
+CABra ID  	 100
+ANA ID    	 33205000
+Longitude 	 -45.982   	 dd
+Latitude  	 -5.767    	 dd
+Area      	 3768.73   	 km²
+Elevation 	 336.40    	 m
+ 
+p_ref, tmin_ref, tmax_ref, rh_ref, wnd_ref and srad_ref product are derived from the Xavier et al. (2016) dataset
+et_ref product is derived from the GLEAM dataset
+pet_pm was estimated by Penman-Monteith method
+pet_pt was estimated by Priestley & Taylor method
+pet_hg was estimated by Hargreaves method
+ 
+ Year	 Month	   Day	    p_ref	   tmin_ref	   tmax_ref	     rh_ref	    wnd_ref	   srad_ref	   et_ref	   pet_pm	   pet_pt	   pet_hg
+     	      	      	       mm	         °C	         °C	          %	      m s¯¹	     MJ m¯²	       mm	       mm	       mm	       mm
+ 1980	     1	     1	    1.202	     22.146	     31.645	     81.033	      0.962	     18.702	    3.394	    4.043	    5.785	    4.604
+ 1980	     1	     2	    2.467	     22.589	     29.836	     82.035	      1.480	     13.810	    3.000	    3.360	    4.405	    3.350
+ 1980	     1	     3	    4.093	     22.155	     29.648	     86.856	      0.930	     12.809	    1.323	    2.856	    4.115	    3.083
+ 1980	     1	     4	    6.798	     22.493	     30.341	     83.524	      1.361	     14.189	    2.091	    3.362	    4.514	    3.456
