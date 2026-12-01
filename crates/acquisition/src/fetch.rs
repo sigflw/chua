@@ -40,6 +40,10 @@ pub fn fetch(collection: &mut Collection, request: &Request, path: &Path) -> Res
     let mut report = Report::default();
     let mut emit = |batch| store(request, collection, &mut report, batch);
     let warnings = match request.source {
+        Source::Cabra => {
+            providers::cabra::validate(request)?;
+            providers::cabra::fetch(request, path, &mut emit)?
+        }
         Source::IfsAnalysis => {
             providers::ecmwf::ifs_analysis::validate(request)?;
             providers::ecmwf::ifs_analysis::fetch(request, path, &mut emit)?
@@ -98,6 +102,10 @@ pub fn import_file(collection: &mut Collection, request: &Request, path: &Path) 
     let mut report = Report::default();
     let mut emit = |batch| store(request, collection, &mut report, batch);
     let warnings = match request.source {
+        Source::Cabra => {
+            providers::cabra::validate(request)?;
+            providers::cabra::import_file(request, path, &mut emit)?
+        }
         Source::IfsAnalysis => {
             providers::ecmwf::ifs_analysis::validate(request)?;
             providers::ecmwf::ifs_analysis::import_file(request, path, &mut emit)?
