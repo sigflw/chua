@@ -1,0 +1,4 @@
+year month day streamflow_m3s streamflow_mm qual_control_by_ana qual_flag
+1980 1 1 nan nan nan nan
+1980 1 2 nan nan nan nan
+1980 1 3 nan nan nan nan

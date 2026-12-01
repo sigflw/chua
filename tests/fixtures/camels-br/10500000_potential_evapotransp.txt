@@ -1,0 +1,4 @@
+year month day pet_gleam pet_era5land
+1980 1 1 2.275 3.244
+1980 1 2 2.591 5.679
+1980 1 3 3.222 9.386

@@ -1,0 +1,4 @@
+year month day tmax_cpc tmax_era5land tmax_brdwgd tmean_era5land tmin_cpc tmin_era5land tmin_brdwgd
+1980 1 1 25.66 26.80 nan 23.89 21.55 22.54 nan
+1980 1 2 25.35 26.26 nan 23.37 20.94 21.68 nan
+1980 1 3 29.12 27.72 nan 24.24 21.34 21.78 nan

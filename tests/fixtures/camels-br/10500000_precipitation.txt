@@ -1,0 +1,4 @@
+year month day p_brdwgd p_chirps p_cpc p_era5land p_mswep
+1980 1 1 nan nan 52.059 27.515 29.450
+1980 1 2 nan nan 23.102 12.997 18.207
+1980 1 3 nan nan 0.022 3.317 2.113

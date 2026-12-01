@@ -1,0 +1,4 @@
+year month day simulated_streamflow_m3s
+1980 01 01 2280.9443
+1980 01 02 2399.0205
+1980 01 03 2504.0481

@@ -1,0 +1,4 @@
+year month day sm_surface_gleam sm_rootzone_gleam sm_layer1_era5land sm_layer2_era5land sm_layer3_era5land sm_layer4_era5land
+1980 1 1 0.447 0.426 0.461 0.470 0.470 0.468
+1980 1 2 0.439 0.427 0.467 0.469 0.481 0.471
+1980 1 3 0.421 0.425 0.458 0.462 0.481 0.473

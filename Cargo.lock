@@ -490,6 +490,7 @@ dependencies = [
  "reqwest 0.12.28",
  "ring",
  "roxmltree",
+ "rusqlite",
  "rust-hdf5",
  "serde",
  "serde_json",

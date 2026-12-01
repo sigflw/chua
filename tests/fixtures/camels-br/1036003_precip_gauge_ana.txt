@@ -1,0 +1,4 @@
+year month day p_ana_gauge qual_control_by_ana qual_flag
+1963 2 1 0.0 0 1
+1963 2 2 2.7 0 1
+1963 2 3 1.5 0 1
