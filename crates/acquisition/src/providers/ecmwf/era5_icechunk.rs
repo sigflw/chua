@@ -118,8 +118,9 @@ async fn read_repository(
     let levels = if request.pressure_levels.is_empty() {
         "all".into()
     } else {
-        request
-            .pressure_levels
+        let mut levels = request.pressure_levels.clone();
+        levels.sort_unstable();
+        levels
             .iter()
             .map(u16::to_string)
             .collect::<Vec<_>>()

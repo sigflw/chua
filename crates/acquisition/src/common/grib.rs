@@ -225,6 +225,7 @@ pub(crate) struct NativeField {
 
 /// Read each physical message separately: terrio otherwise shares the first grid
 /// across bands. `scratch` is the caller's ignored acquisition workspace.
+#[cfg(test)]
 pub(crate) fn read_native(path: &Path, bbox: [f64; 4], scratch: &Path) -> Result<Vec<NativeField>> {
     let mut fields = Vec::new();
     visit_native(path, bbox, scratch, &mut |field| {

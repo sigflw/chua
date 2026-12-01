@@ -205,12 +205,11 @@ fn batch(field: NativeField, request: &Request) -> Result<Option<Batch>> {
     if !request.variables.is_empty() && !request.variables.iter().any(|v| v == p.name) {
         return Ok(None);
     }
-    if let Some(level) = d.pressure_hpa {
-        if !request.pressure_levels.is_empty()
-            && !request.pressure_levels.iter().any(|v| *v as f64 == level)
-        {
-            return Ok(None);
-        }
+    if let Some(level) = d.pressure_hpa
+        && !request.pressure_levels.is_empty()
+        && !request.pressure_levels.iter().any(|v| *v as f64 == level)
+    {
+        return Ok(None);
     }
     if !request.range.contains(field.valid.date_naive()) {
         return Ok(None);

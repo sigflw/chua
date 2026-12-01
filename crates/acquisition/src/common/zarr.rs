@@ -425,6 +425,7 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
                 source += (selection[i][index] - ranges[i].start as usize) * strides[i];
             }
             let v = raw[source];
+            ensure!(!v.is_infinite(), "infinite Zarr measurement");
             let physical = if v.is_finite() && !missing.contains(&v) {
                 Some(v * scale + offset)
             } else {

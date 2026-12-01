@@ -70,6 +70,11 @@ impl Request {
     }
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(self.range.start <= self.range.end, "start is after end");
+        ensure!(
+            self.pressure_levels.is_empty()
+                || matches!(self.source, Source::Era5Icechunk | Source::IfsAnalysis),
+            "this source does not support pressure-level selection"
+        );
         let mut levels = std::collections::HashSet::new();
         ensure!(
             self.pressure_levels
