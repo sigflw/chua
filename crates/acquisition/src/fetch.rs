@@ -40,6 +40,10 @@ pub fn fetch(collection: &mut Collection, request: &Request, path: &Path) -> Res
     let mut report = Report::default();
     let mut emit = |batch| store(request, collection, &mut report, batch);
     let warnings = match request.source {
+        Source::Era5Icechunk => {
+            providers::ecmwf::era5_icechunk::validate(request)?;
+            providers::ecmwf::era5_icechunk::fetch(request, path, &mut emit)?
+        }
         Source::AnaConventional => {
             providers::ana::conventional::validate(request)?;
             providers::ana::conventional::fetch(request, path, &mut emit)?
@@ -90,6 +94,10 @@ pub fn import_file(collection: &mut Collection, request: &Request, path: &Path) 
     let mut report = Report::default();
     let mut emit = |batch| store(request, collection, &mut report, batch);
     let warnings = match request.source {
+        Source::Era5Icechunk => {
+            providers::ecmwf::era5_icechunk::validate(request)?;
+            providers::ecmwf::era5_icechunk::import_file(request, path, &mut emit)?
+        }
         Source::AnaConventional => {
             providers::ana::conventional::validate(request)?;
             providers::ana::conventional::import_file(request, path, &mut emit)?
