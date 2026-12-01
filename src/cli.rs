@@ -233,6 +233,7 @@ fn source_matches(source: Source, provider: &str, product: &str) -> bool {
         Source::CamelsBr => provider == "camels-br",
         Source::PardigNrt => provider == "google" && product == "pardig-nrt",
         Source::PardigLr => provider == "google" && product == "pardig-lr",
+        Source::UnipluBr => provider == "uniplu-br",
     }
 }
 fn collection_for_intake(path: &std::path::Path) -> Result<Collection> {

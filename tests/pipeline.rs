@@ -436,3 +436,59 @@ fn inmet_zip_empty_scopes_and_changed_unit_spelling_are_supported() {
     }
     assert_eq!(c.list().unwrap().len(), 17);
 }
+
+#[test]
+fn uniplu_br_original_archive_keeps_native_networks_clocks_and_values() {
+    let dir = directory();
+    let mut collection = Collection::create(&dir).unwrap();
+    let mut request = Request::new(Source::UnipluBr, range("1961-01-01", "1961-01-03"));
+    request.variables = vec!["rain_mm".into()];
+    let file = fixture("uniplu-br/AC_1961.zip");
+    let report = acquisition::import_file(&mut collection, &request, &file).unwrap();
+    assert!(report.samples > 0);
+    let entries = collection.list().unwrap();
+    assert_eq!(entries.len(), 2);
+    let networks: BTreeSet<_> = entries
+        .iter()
+        .map(|e| e.dataset.attributes["network"].as_str())
+        .collect();
+    assert_eq!(
+        networks,
+        ["Hidroweb diário", "INMET diário"].into_iter().collect()
+    );
+    for entry in &entries {
+        assert_eq!(
+            entry.dataset.time_basis,
+            TimeBasis::LocalDateTime {
+                timezone: Timezone::FixedOffset(-18000)
+            }
+        );
+        assert_eq!(entry.dataset.attributes["time_step"], "1440");
+        let station = entry.dataset.station.as_ref().unwrap();
+        assert!(station.latitude.is_some() && station.longitude.is_some());
+        let data = collection
+            .read(&entry.dataset.id, &Selection::default())
+            .unwrap();
+        assert!(
+            data.times
+                .iter()
+                .all(|t| t.ends_with("T00:00:00.000000000"))
+        );
+        assert!(data.times.iter().all(|t| t[..10] <= *"1961-01-03"));
+    }
+    acquisition::import_file(&mut collection, &request, &file).unwrap();
+    assert_eq!(
+        collection
+            .list()
+            .unwrap()
+            .iter()
+            .map(|e| e.samples)
+            .sum::<usize>(),
+        report.samples
+    );
+    request.stations = vec![entries[0].dataset.station.as_ref().unwrap().code.clone()];
+    let selected = directory();
+    let mut selected = Collection::create(selected).unwrap();
+    acquisition::import_file(&mut selected, &request, &file).unwrap();
+    assert_eq!(selected.list().unwrap().len(), 1);
+}
