@@ -48,6 +48,8 @@ pub fn fetch(collection: &mut Collection, request: &Request, path: &Path) -> Res
             providers::cabra::validate(request)?;
             providers::cabra::fetch(request, path, &mut emit)?
         }
+        Source::PardigNrt => providers::google::pardig_nrt::fetch(request, path, &mut emit)?,
+        Source::PardigLr => providers::google::pardig_lr::fetch(request, path, &mut emit)?,
         Source::IfsAnalysis => {
             providers::ecmwf::ifs_analysis::validate(request)?;
             providers::ecmwf::ifs_analysis::fetch(request, path, &mut emit)?
@@ -114,6 +116,8 @@ pub fn import_file(collection: &mut Collection, request: &Request, path: &Path) 
             providers::cabra::validate(request)?;
             providers::cabra::import_file(request, path, &mut emit)?
         }
+        Source::PardigNrt => providers::google::pardig_nrt::import_file(request, path, &mut emit)?,
+        Source::PardigLr => providers::google::pardig_lr::import_file(request, path, &mut emit)?,
         Source::IfsAnalysis => {
             providers::ecmwf::ifs_analysis::validate(request)?;
             providers::ecmwf::ifs_analysis::import_file(request, path, &mut emit)?

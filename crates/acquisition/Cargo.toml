@@ -22,6 +22,7 @@ terrio = { git = "https://github.com/opengeos/terrio", rev = "29fd6e78ba290e37e5
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tempfile = "3"
 zarrs = { version = "0.23", features = ["async", "chrono", "pcodec", "fletcher32", "zlib"] }
+zarrs_object_store = { version = "0.7", features = ["fs", "gcp", "http"] }
 zarrs_icechunk = { version = "0.6", default-features = false, features = ["object-store-s3", "object-store-fs"] }
 icechunk = { version = "~2.3.0", default-features = false, features = ["object-store-s3", "object-store-fs"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
