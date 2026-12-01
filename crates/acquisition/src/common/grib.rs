@@ -208,3 +208,207 @@ fn validate_grids(path: &Path) -> Result<()> {
     ensure!(offset > 0, "empty GRIB file");
     Ok(())
 }
+
+/// One native GRIB field. Sections retain edition-specific identification, parameter,
+/// level and statistical descriptors so routes can enforce their archive semantics.
+#[derive(Debug)]
+pub(crate) struct NativeField {
+    pub edition: u8,
+    pub discipline: u8,
+    pub sections: BTreeMap<u8, Vec<u8>>,
+    pub metadata: BTreeMap<String, String>,
+    pub cycle: chrono::DateTime<chrono::Utc>,
+    pub valid: chrono::DateTime<chrono::Utc>,
+    pub axes: Vec<Axis>,
+    pub values: Vec<Option<f64>>,
+}
+
+/// Read each physical message separately: terrio otherwise shares the first grid
+/// across bands. `scratch` is the caller's ignored acquisition workspace.
+pub(crate) fn read_native(path: &Path, bbox: [f64; 4], scratch: &Path) -> Result<Vec<NativeField>> {
+    use std::io::Write;
+    validate_bbox(bbox)?;
+    let bytes = std::fs::read(path)?;
+    let mut offset = 0;
+    let mut fields = Vec::new();
+    std::fs::create_dir_all(scratch)?;
+    while offset < bytes.len() {
+        let (size, edition, sections) = native_sections(&bytes[offset..])?;
+        let mut file = tempfile::NamedTempFile::new_in(scratch)?;
+        file.write_all(&bytes[offset..offset + size])?;
+        let _scope = NativeUnits::new();
+        let mut raster = open_raster_lazy(file.path().to_str().context("non-UTF8 GRIB path")?)
+            .map_err(anyhow::Error::msg)?;
+        let metadata = raster.band_metadata().to_vec();
+        ensure!(metadata.len() == 1, "expected one field per GRIB message");
+        let gt = raster.geo_transform();
+        ensure!(
+            raster.crs().is_geographic()
+                && gt.iter().all(|v| v.is_finite())
+                && gt[1] > 0.0
+                && gt[5] < 0.0
+                && gt[2] == 0.0
+                && gt[4] == 0.0,
+            "expected a regular geographic GRIB grid"
+        );
+        // Convert the published 0..360 longitudes only for geographic selection;
+        // the stored coordinates remain exactly those supplied by the reader.
+        let xs: Vec<_> = (0..raster.width())
+            .filter(|i| {
+                let x = gt[0] + (*i as f64 + 0.5) * gt[1];
+                let x = if x > 180.0 { x - 360.0 } else { x };
+                x >= bbox[0] && x <= bbox[2]
+            })
+            .collect();
+        let ys: Vec<_> = (0..raster.height())
+            .filter(|i| {
+                let y = gt[3] + (*i as f64 + 0.5) * gt[5];
+                y >= bbox[1] && y <= bbox[3]
+            })
+            .collect();
+        ensure!(
+            !xs.is_empty() && !ys.is_empty(),
+            "crop does not intersect GRIB grid"
+        );
+        let first = *xs.iter().min().unwrap();
+        let last = *xs.iter().max().unwrap();
+        let width = last - first + 1;
+        let values = raster
+            .read_window_f64(
+                Window::new(first, ys[0], width, ys.len()),
+                &FloatReadOptions {
+                    bands: vec![1],
+                    ..Default::default()
+                },
+            )
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            !values.iter().any(|v| v.is_infinite()),
+            "infinite GRIB value"
+        );
+        let metadata: BTreeMap<_, _> = metadata[0].items.iter().cloned().collect();
+        let timestamp = |key: &str| -> Result<_> {
+            let seconds = metadata
+                .get(key)
+                .with_context(|| format!("missing {key}"))?
+                .parse()?;
+            DateTime::from_timestamp(seconds, 0).context("invalid GRIB timestamp")
+        };
+        fields.push(NativeField {
+            edition,
+            discipline: if edition == 2 { bytes[offset + 6] } else { 0 },
+            sections,
+            cycle: timestamp("GRIB_REF_TIME")?,
+            valid: timestamp("GRIB_VALID_TIME")?,
+            metadata,
+            axes: vec![
+                Axis {
+                    name: "latitude".into(),
+                    units: "degrees_north".into(),
+                    values: ys
+                        .iter()
+                        .map(|i| gt[3] + (*i as f64 + 0.5) * gt[5])
+                        .collect(),
+                },
+                Axis {
+                    name: "longitude".into(),
+                    units: "degrees_east".into(),
+                    values: xs
+                        .iter()
+                        .map(|i| gt[0] + (*i as f64 + 0.5) * gt[1])
+                        .collect(),
+                },
+            ],
+            values: ys
+                .iter()
+                .enumerate()
+                .flat_map(|(row, _)| xs.iter().map(move |x| row * width + x - first))
+                .map(|i| values[i].is_finite().then_some(values[i]))
+                .collect(),
+        });
+        offset += size;
+    }
+    ensure!(!fields.is_empty(), "empty GRIB file");
+    Ok(fields)
+}
+
+// GRIB unit conversion is a reader option captured at open time. The thread-local
+// scope is restored on every return path, including errors and unwinding.
+struct NativeUnits;
+impl NativeUnits {
+    fn new() -> Self {
+        terrio::config::push_scope(std::collections::HashMap::from([(
+            "GRIB_NORMALIZE_UNITS".into(),
+            Some("NO".into()),
+        )]));
+        Self
+    }
+}
+impl Drop for NativeUnits {
+    fn drop(&mut self) {
+        terrio::config::pop_scope();
+    }
+}
+
+fn native_sections(bytes: &[u8]) -> Result<(usize, u8, BTreeMap<u8, Vec<u8>>)> {
+    ensure!(
+        bytes.len() >= 12 && &bytes[..4] == b"GRIB",
+        "expected GRIB message"
+    );
+    let edition = bytes[7];
+    let size = match edition {
+        1 => ((bytes[4] as usize) << 16) | ((bytes[5] as usize) << 8) | bytes[6] as usize,
+        2 => {
+            ensure!(bytes.len() >= 20, "truncated GRIB2 header");
+            usize::try_from(u64::from_be_bytes(bytes[8..16].try_into()?))?
+        }
+        _ => anyhow::bail!("unsupported GRIB edition {edition}"),
+    };
+    ensure!(
+        size >= 12 && size <= bytes.len() && &bytes[size - 4..size] == b"7777",
+        "truncated GRIB message"
+    );
+    let mut sections = BTreeMap::new();
+    let mut p = if edition == 1 { 8 } else { 16 };
+    if edition == 1 {
+        let length =
+            |p: usize| -> Result<usize> {
+                ensure!(p + 3 <= size - 4, "truncated GRIB1 section");
+                Ok(((bytes[p] as usize) << 16)
+                    | ((bytes[p + 1] as usize) << 8)
+                    | bytes[p + 2] as usize)
+            };
+        let n = length(p)?;
+        ensure!(
+            n >= 28 && p + n <= size - 4,
+            "invalid GRIB1 product section"
+        );
+        let flags = bytes[p + 7];
+        sections.insert(1, bytes[p..p + n].to_vec());
+        p += n;
+        for number in [2, 3, 4] {
+            if (number == 2 && flags & 128 == 0) || (number == 3 && flags & 64 == 0) {
+                continue;
+            }
+            let n = length(p)?;
+            ensure!(n >= 3 && n <= size - 4 - p, "invalid GRIB1 section length");
+            sections.insert(number, bytes[p..p + n].to_vec());
+            p += n;
+        }
+    } else {
+        while p < size - 4 {
+            ensure!(p + 5 <= size - 4, "truncated GRIB2 section");
+            let n = u32::from_be_bytes(bytes[p..p + 4].try_into()?) as usize;
+            ensure!(n >= 5 && n <= size - 4 - p, "invalid GRIB2 section length");
+            ensure!(
+                sections
+                    .insert(bytes[p + 4], bytes[p..p + n].to_vec())
+                    .is_none(),
+                "multiple fields in one GRIB2 message are unsupported"
+            );
+            p += n;
+        }
+    }
+    ensure!(p == size - 4, "invalid GRIB message length");
+    Ok((size, edition, sections))
+}
