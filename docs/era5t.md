@@ -1,0 +1,101 @@
+# ERA5T through CDS
+
+`--source era5t` fetches native GRIB from the CDS
+[ERA5 single levels](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels)
+and [ERA5 pressure levels](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-pressure-levels)
+reanalysis products. Local native GRIB1 and GRIB2 files can also be imported.
+This route is independent of the public ERA5 Icechunk repository and IFS analyses.
+
+CDS combines preliminary ERA5T and final ERA5 in these datasets. Its selection
+form does not expose a preliminary-only experiment selector. Chua reads the
+native ECMWF MARS experiment label: `0005` becomes product `preliminary`, and
+`0001` becomes product `final`, with separate dataset identifiers. Final data is
+never labelled ERA5T preliminary. See the official
+[ERA5 data documentation](https://confluence.ecmwf.int/pages/viewpage.action?pageId=181128119)
+for the native experiment labels. Other experiment versions, archives other than
+class `ea` / stream `oper`, and ensemble fields are rejected. This route does
+not stitch the products or choose one version over another.
+
+Configure the current CDS personal access token through `CDSAPI_KEY`, or the
+`key:` entry in `~/.cdsapirc` (`CDSAPI_RC` selects another configuration file).
+`CDSAPI_URL` / `url:` may override the default
+`https://cds.climate.copernicus.eu/api`. Environment values take precedence.
+Legacy `UID:KEY` credentials are rejected. Tokens are sensitive headers and are
+not included in errors; signed download URLs are not logged and do not receive
+the CDS token. Accept the datasets' licences manually in CDS before fetching.
+See [CDS API setup](https://cds.climate.copernicus.eu/how-to-api).
+
+```sh
+chua fetch --source era5t --collection runs/era5t-collection \
+  --start 2026-11-20 --end 2026-11-20 --bbox=-45,-24,-44,-23 \
+  --variables t2m,tp,t --pressure-levels 500,850
+```
+
+The collection must already exist (`chua init --collection runs/era5t-collection`).
+A bbox is required in west,south,east,north order. Station selection, a source
+timezone, and a forecast cycle are rejected. The selected dates are inclusive
+UTC validity dates. Omit variables to request every implemented variable below;
+omit pressure levels to request the 37 CDS levels (1 through 1000 hPa). Each
+request contains one variable, one day, all 24 native hourly times, and the bbox.
+Results stream to scratch files, with a 512 MiB limit per result; narrow the bbox
+or pressure selection if necessary. Jobs poll every 10 seconds for up to 24
+hours, then fail locally without deleting the remote job. Failed/rejected jobs
+and HTTP errors stop the operation. API redirects and authenticated links to
+other origins are rejected; signed asset downloads can follow redirects.
+
+## Implemented variables
+
+Names use native ECMWF short names. Unsupported names or native parameters fail
+explicitly. This is a supported catalog, not a claim to cover every CDS field.
+
+| Surface/single level | CDS variable |
+| --- | --- |
+| z | geopotential |
+| t2m | 2m_temperature |
+| d2m | 2m_dewpoint_temperature |
+| u10, v10 | 10m_u_component_of_wind, 10m_v_component_of_wind |
+| sp, msl | surface_pressure, mean_sea_level_pressure |
+| tp, sf | total_precipitation, snowfall |
+| sd, skt | snow_depth, skin_temperature |
+| stl1, swvl1 | soil_temperature_level_1, volumetric_soil_water_layer_1 |
+| ssrd, strd | surface_solar_radiation_downwards, surface_thermal_radiation_downwards |
+| ssr, str | surface_net_solar_radiation, surface_net_thermal_radiation |
+| e, ro | evaporation, runoff |
+| tcc, tcwv | total_cloud_cover, total_column_water_vapour |
+
+| Pressure level | CDS variable |
+| --- | --- |
+| z, t | geopotential, temperature |
+| u, v | u_component_of_wind, v_component_of_wind |
+| q, r | specific_humidity, relative_humidity |
+| w | vertical_velocity |
+| vo, d | vorticity, divergence |
+| o3 | ozone_mass_mixing_ratio |
+| clwc, ciwc | specific_cloud_liquid_water_content, specific_cloud_ice_water_content |
+| cc | fraction_of_cloud_cover |
+
+The route preserves decoded published values, units (including Kelvin), missing
+masks, UTC validity labels, native statistics, and accumulation interval starts.
+Native parameter codes are part of dataset identity, keeping distinct encodings
+with different native units separate (for example GRIB2 total precipitation
+`0/1/52` in mass per area and ECMWF `0/1/193` in metres).
+Each pressure level has a numeric singleton `pressure` axis in hPa and a distinct
+dataset identifier. Intervals retain their reference time and interval start in
+dataset identity and attributes. No temporal aggregation, deaccumulation,
+quality control, unit conversion, interpolation, or CSV intermediary is applied.
+For registered ECMWF local parameters missing from the decoder's unit tables,
+native unit labels come from the official
+[ecCodes ECMWF units definitions](https://github.com/ecmwf/eccodes/blob/develop/definitions/grib2/localConcepts/ecmf/units.def);
+values remain unchanged.
+Native archive imports are checked; generic unlabeled GRIB files are rejected.
+
+Protocol implementation follows the official
+[datastores client processing code](https://github.com/ecmwf/ecmwf-datastores-client/blob/main/ecmwf/datastores/processing.py)
+(`POST /retrieve/v1/processes/{dataset}/execution` with `inputs`, `PRIVATE-TOKEN`
+authentication, monitor status links, and `asset.value` results). Rust handles
+requests and native GRIB reading; Python is not required at runtime.
+
+Tests use a local HTTP server and the repository's public
+[ecCodes GRIB samples](../tests/fixtures/ecmwf/README.md), altering archive labels
+only in ignored `runs/` directories. Authenticated live CDS access has not been
+verified without user credentials.
