@@ -465,6 +465,14 @@ fn uniplu_br_original_archive_keeps_native_networks_clocks_and_values() {
         );
         assert_eq!(entry.dataset.attributes["time_step"], "1440");
         let station = entry.dataset.station.as_ref().unwrap();
+        assert!(entry.dataset.id.contains(&format!("/{}/", station.code)));
+        assert!(
+            entry
+                .dataset
+                .id
+                .contains(&entry.dataset.attributes["network"])
+        );
+        assert!(entry.dataset.id.contains("cadence=1440"));
         assert!(station.latitude.is_some() && station.longitude.is_some());
         let data = collection
             .read(&entry.dataset.id, &Selection::default())

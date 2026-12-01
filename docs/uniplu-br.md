@@ -32,8 +32,11 @@ calendar date. Bbox, forecast cycles, pressure levels, other variables, and
 The reader accepts every published network and cadence without a network
 allowlist: CEMADEN, ICEA, Telemetria, Hidroweb diário, INMET diário and INMET
 subdiário are represented by the native metadata. Products encode network,
-`time_step`, station UTC offset and native time kind. Reversible hexadecimal
-encoding keeps punctuation, accents and arbitrary source identifiers distinct.
+`time_step`, native time kind and, for naive timestamps, the station UTC offset.
+IDs keep the native gauge code and readable network/cadence labels, for example
+`uniplu-br/network=INMET diário;cadence=1440;utc=-18000;time=local_datetime/82704/rain_mm`.
+Only delimiters, percent signs and traversal components are escaped reversibly;
+the store independently escapes filesystem names.
 Station city, state, latitude, longitude and elevation are retained; network,
 responsible agency, `time_step` and `UTC` are dataset attributes. The store's
 station registry keeps current metadata per provider/gauge code.
@@ -48,7 +51,12 @@ cadence remains a timestamp. `time_step` is descriptive metadata and does not
 invent interval bounds or an observation-day definition. Native Parquet date
 fields remain calendar dates. If a Parquet timestamp explicitly embeds a
 timezone, that declaration is the authority and its labels carry offsets;
-station UTC is then descriptive metadata only.
+station UTC is then descriptive metadata only. Date-only and embedded-zone
+inputs accept missing or invalid station UTC declarations; valid ancillary UTC
+metadata is retained. Naive timestamps require a valid station UTC offset.
+Historical embedded IANA offsets containing seconds are explicitly rejected:
+the collection's offset labels cannot represent those offsets without changing
+the instant. The original publication's naive fixed-offset clocks are unaffected.
 
 Zero, positive and negative values are retained. Parquet nulls and IEEE NaN
 missing measurements become recorded missing values. No additional QC,

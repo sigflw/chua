@@ -3,8 +3,8 @@ use crate::{Batch, Request, SeriesBuilder};
 use anyhow::{Context, Result, bail, ensure};
 use arrow_array::{
     Array, Date32Array, Date64Array, Float64Array, Int64Array, LargeStringArray, RecordBatch,
-    StringArray, TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray,
+    RecordBatchReader, StringArray, TimestampMicrosecondArray, TimestampMillisecondArray,
+    TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow_schema::{DataType, TimeUnit};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
@@ -75,16 +75,28 @@ fn batches(path: &Path) -> Result<parquet::arrow::arrow_reader::ParquetRecordBat
         .with_batch_size(CHUNK)
         .build()?)
 }
-// Reversible byte encoding keeps all source network/cadence labels distinct.
+// Keep source labels readable. Escape only ID/product delimiters and traversal
+// components; the store handles filesystem escaping independently.
 fn component(s: &str) -> String {
-    s.bytes().map(|b| format!("{b:02x}")).collect()
+    if s == "." || s == ".." {
+        return s.replace('.', "%2E");
+    }
+    s.chars()
+        .map(|c| match c {
+            '%' => "%25".into(),
+            '/' => "%2F".into(),
+            ';' => "%3B".into(),
+            '=' => "%3D".into(),
+            c => c.to_string(),
+        })
+        .collect()
 }
 #[derive(Debug)]
 struct Gauge {
     dataset: Dataset,
-    utc: i32,
+    utc: Option<i32>,
 }
-fn metadata(r: &Request, path: &Path) -> Result<BTreeMap<String, Gauge>> {
+fn metadata(r: &Request, path: &Path, datetime_type: &DataType) -> Result<BTreeMap<String, Gauge>> {
     let mut gauges = BTreeMap::<String, Gauge>::new();
     for batch in batches(path)? {
         let b = batch?;
@@ -95,17 +107,34 @@ fn metadata(r: &Request, path: &Path) -> Result<BTreeMap<String, Gauge>> {
             }
             let network = text(&b, "network", i)?;
             let cadence = text(&b, "time_step", i)?;
-            let utc = number(&b, "UTC", i)?.context("missing UTC offset")?;
-            ensure!(
-                utc.fract() == 0.0 && (-23.0..=23.0).contains(&utc),
-                "invalid UTC hour offset"
-            );
-            let utc = (utc * 3600.0) as i32;
-            let product = format!(
-                "network-{}-cadence-{}-utc-{utc}",
+            // UTC is ancillary for embedded-zone timestamps and calendar dates.
+            // Only a naive timestamp requires a valid station declaration.
+            let utc_hours = number(&b, "UTC", i)
+                .ok()
+                .flatten()
+                .filter(|utc| utc.fract() == 0.0 && (-23.0..=23.0).contains(utc));
+            let utc = utc_hours.map(|hours| (hours * 3600.0) as i32);
+            let basis = match datetime_type {
+                DataType::Timestamp(_, None) => TimeBasis::LocalDateTime {
+                    timezone: Timezone::FixedOffset(
+                        utc.context("missing or invalid UTC offset for naive datetime")?,
+                    ),
+                },
+                DataType::Timestamp(_, Some(_)) => TimeBasis::OffsetTimestamps,
+                DataType::Date32 | DataType::Date64 => TimeBasis::calendar_dates(),
+                other => bail!("unsupported datetime type {other:?}"),
+            };
+            let mut product = format!(
+                "network={};cadence={}",
                 component(&network),
                 component(&cadence)
             );
+            if let TimeBasis::LocalDateTime {
+                timezone: Timezone::FixedOffset(seconds),
+            } = &basis
+            {
+                product.push_str(&format!(";utc={seconds}"));
+            }
             let mut builder = SeriesBuilder::new(
                 &format!("uniplu-br/{product}/{}/rain_mm", component(&code)),
                 "uniplu-br",
@@ -114,9 +143,7 @@ fn metadata(r: &Request, path: &Path) -> Result<BTreeMap<String, Gauge>> {
                 "rain_mm",
                 "mm",
                 "as_published",
-                TimeBasis::LocalDateTime {
-                    timezone: Timezone::FixedOffset(utc),
-                },
+                basis,
             );
             let s = builder.dataset.station.as_mut().unwrap();
             s.municipality = optional_text(&b, "city", i)?;
@@ -124,12 +151,14 @@ fn metadata(r: &Request, path: &Path) -> Result<BTreeMap<String, Gauge>> {
             s.latitude = number(&b, "lat", i)?;
             s.longitude = number(&b, "long", i)?;
             s.elevation_m = number(&b, "elevation", i)?;
-            for (name, value) in [
-                ("network", network),
-                ("time_step", cadence),
-                ("UTC", (utc / 3600).to_string()),
-            ] {
+            for (name, value) in [("network", network), ("time_step", cadence)] {
                 builder.dataset.attributes.insert(name.into(), value);
+            }
+            if let Some(hours) = utc_hours {
+                builder
+                    .dataset
+                    .attributes
+                    .insert("UTC".into(), hours.to_string());
             }
             if let Some(value) = optional_text(&b, "responsible", i)? {
                 builder
@@ -152,12 +181,9 @@ fn metadata(r: &Request, path: &Path) -> Result<BTreeMap<String, Gauge>> {
     }
     Ok(gauges)
 }
-fn time(b: &RecordBatch, i: usize, utc: i32) -> Result<(String, TimeBasis, NaiveDate)> {
+fn time(b: &RecordBatch, i: usize, utc: Option<i32>) -> Result<(String, TimeBasis, NaiveDate)> {
     let a = b.column_by_name("datetime").context("missing datetime")?;
     ensure!(!a.is_null(i), "null datetime");
-    let naive = TimeBasis::LocalDateTime {
-        timezone: Timezone::FixedOffset(utc),
-    };
     let (seconds, nanos, precision, zone) = match a.data_type() {
         DataType::Timestamp(unit, zone) => {
             let (v, factor, precision) = match unit {
@@ -235,6 +261,10 @@ fn time(b: &RecordBatch, i: usize, utc: i32) -> Result<(String, TimeBasis, Naive
             ),
             Timezone::Iana(zone) => clock.with_timezone(&zone).fixed_offset(),
         };
+        ensure!(
+            clock.offset().local_minus_utc().rem_euclid(60) == 0,
+            "embedded Parquet timezone has a historical offset with seconds; cannot represent it without changing the instant"
+        );
         let mut label = clock.format("%Y-%m-%dT%H:%M:%S").to_string();
         if precision > 0 {
             label.push_str(&format!(".{:09}", nanos)[..precision + 1]);
@@ -242,8 +272,11 @@ fn time(b: &RecordBatch, i: usize, utc: i32) -> Result<(String, TimeBasis, Naive
         label.push_str(&clock.format("%:z").to_string());
         return Ok((label, TimeBasis::OffsetTimestamps, clock.date_naive()));
     }
-    // A timezone-bearing Arrow timestamp denotes an instant. Its embedded zone
-    // alone determines clock labels; station UTC remains descriptive metadata.
+    let naive = TimeBasis::LocalDateTime {
+        timezone: Timezone::FixedOffset(
+            utc.context("missing or invalid UTC offset for naive datetime")?,
+        ),
+    };
     let mut label = clock.format("%Y-%m-%dT%H:%M:%S").to_string();
     if precision > 0 {
         label.push_str(&format!(".{:09}", nanos)[..precision + 1]);
@@ -256,8 +289,14 @@ fn tables(
     data: &Path,
     emit: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<()> {
-    let gauges = metadata(r, info)?;
-    for batch in batches(data)? {
+    let reader = batches(data)?;
+    let schema = reader.schema();
+    let datetime_type = schema
+        .field_with_name("datetime")
+        .context("missing datetime")?
+        .data_type();
+    let gauges = metadata(r, info, datetime_type)?;
+    for batch in reader {
         let b = batch?;
         let mut builders = BTreeMap::<String, SeriesBuilder>::new();
         for i in 0..b.num_rows() {
@@ -290,7 +329,7 @@ fn tables(
                 builder
                     .dataset
                     .product
-                    .push_str(&format!("-{}", basis.kind()));
+                    .push_str(&format!(";time={}", basis.kind()));
                 builder.dataset.id = format!(
                     "uniplu-br/{}/{}/rain_mm",
                     builder.dataset.product,
@@ -723,10 +762,14 @@ mod tests {
         columns[index].1 = Arc::new(Int64Array::from(vec![-25, -4, -3, 0, 1, 2]));
         write(&info, columns);
         assert!(
-            metadata(&request(), &info)
-                .unwrap_err()
-                .to_string()
-                .contains("invalid UTC")
+            metadata(
+                &request(),
+                &info,
+                &DataType::Timestamp(TimeUnit::Nanosecond, None)
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("invalid UTC")
         );
         native(temp.path(), 12);
         let b = batches(&info).unwrap().next().unwrap().unwrap();
@@ -741,10 +784,14 @@ mod tests {
         columns[index].1 = Arc::new(StringArray::from(vec!["1", "1", "3", "4", "5", "6"]));
         write(&info, columns);
         assert!(
-            metadata(&request(), &info)
-                .unwrap_err()
-                .to_string()
-                .contains("ambiguous metadata")
+            metadata(
+                &request(),
+                &info,
+                &DataType::Timestamp(TimeUnit::Nanosecond, None)
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous metadata")
         );
         let mut r = request();
         r.bbox = Some([-70., -10., -69., -9.]);
@@ -752,6 +799,135 @@ mod tests {
         r.bbox = None;
         r.pressure_levels = vec![1000];
         assert!(validate(&r).is_err());
+    }
+    #[test]
+    fn readable_components_preserve_source_names_and_distinctions() {
+        for name in ["82704", "INMET diário", "1440", "network-with-punctuation!"] {
+            assert_eq!(component(name), name);
+        }
+        assert_eq!(component("a/b;cadence=1440%"), "a%2Fb%3Bcadence%3D1440%25");
+        assert_ne!(component("a/b"), component("a%2Fb"));
+        assert_eq!(component(".."), "%2E%2E");
+        assert_ne!(component(".."), component("%2E%2E"));
+    }
+    #[test]
+    fn native_dates_and_embedded_zones_do_not_require_station_utc() {
+        let temp = temp();
+        let stamp = 1_577_836_800_000_000_123;
+        let clocks: Vec<Arc<dyn Array>> = vec![
+            Arc::new(Date32Array::from(vec![18262])),
+            Arc::new(Date64Array::from(vec![1_577_836_800_000])),
+            Arc::new(TimestampNanosecondArray::from(vec![stamp]).with_timezone("-03:00")),
+        ];
+        for array in clocks {
+            for utc_case in ["absent", "null", "invalid", "valid"] {
+                native(temp.path(), 1);
+                let info = temp.path().join("table_info.parquet");
+                let b = batches(&info).unwrap().next().unwrap().unwrap();
+                let schema = b.schema();
+                let mut columns: Vec<_> = schema
+                    .fields()
+                    .iter()
+                    .zip(b.columns())
+                    .filter(|(f, _)| utc_case != "absent" || f.name() != "UTC")
+                    .map(|(f, a)| (f.name().as_str(), a.clone()))
+                    .collect();
+                if let Some((_, values)) = columns.iter_mut().find(|(name, _)| *name == "UTC") {
+                    if utc_case == "null" {
+                        *values = Arc::new(Int64Array::from(vec![None::<i64>; 6]));
+                    }
+                    if utc_case == "invalid" {
+                        *values = Arc::new(Int64Array::from(vec![-25; 6]));
+                    }
+                }
+                write(&info, columns);
+                let data = temp.path().join("table_data.parquet");
+                write(
+                    &data,
+                    vec![
+                        ("gauge_code", Arc::new(StringArray::from(vec!["1"]))),
+                        ("datetime", array.clone()),
+                        ("rain_mm", Arc::new(Float64Array::from(vec![0.]))),
+                    ],
+                );
+                let mut output = Vec::new();
+                tables(&request(), &info, &data, &mut |b| {
+                    output.push(b);
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(output.len(), 1);
+                assert!(!output[0].dataset.product.contains(";utc="));
+                assert_eq!(
+                    output[0].dataset.attributes.get("UTC").map(String::as_str),
+                    (utc_case == "valid").then_some("-5")
+                );
+                if matches!(array.data_type(), DataType::Date32 | DataType::Date64) {
+                    assert_eq!(output[0].dataset.time_basis, TimeBasis::calendar_dates());
+                    assert_eq!(output[0].block.times, ["2020-01-01"]);
+                } else {
+                    assert_eq!(output[0].dataset.time_basis, TimeBasis::OffsetTimestamps);
+                    assert_eq!(
+                        output[0].block.times,
+                        ["2019-12-31T21:00:00.000000123-03:00"]
+                    );
+                }
+                if utc_case != "valid" {
+                    write(
+                        &data,
+                        vec![
+                            ("gauge_code", Arc::new(StringArray::from(vec!["1"]))),
+                            (
+                                "datetime",
+                                Arc::new(TimestampNanosecondArray::from(vec![stamp])),
+                            ),
+                            ("rain_mm", Arc::new(Float64Array::from(vec![0.]))),
+                        ],
+                    );
+                    let error = tables(&request(), &info, &data, &mut |_| Ok(())).unwrap_err();
+                    assert!(error.to_string().contains("UTC offset for naive datetime"));
+                }
+            }
+        }
+    }
+    #[test]
+    fn historical_embedded_offsets_with_seconds_are_rejected() {
+        let stamp = DateTime::parse_from_rfc3339("1900-01-01T00:00:00+00:00")
+            .unwrap()
+            .timestamp_nanos_opt()
+            .unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "datetime",
+            DataType::Timestamp(TimeUnit::Nanosecond, Some("America/Sao_Paulo".into())),
+            false,
+        )]));
+        let b = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(
+                TimestampNanosecondArray::from(vec![stamp]).with_timezone("America/Sao_Paulo"),
+            )],
+        )
+        .unwrap();
+        assert!(
+            time(&b, 0, None)
+                .unwrap_err()
+                .to_string()
+                .contains("historical offset with seconds")
+        );
+        let b = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new(
+                "datetime",
+                DataType::Timestamp(TimeUnit::Nanosecond, None),
+                false,
+            )])),
+            vec![Arc::new(TimestampNanosecondArray::from(vec![stamp]))],
+        )
+        .unwrap();
+        assert_eq!(
+            time(&b, 0, Some(-18000)).unwrap().0,
+            "1900-01-01T00:00:00.000000000"
+        );
+        assert!(time(&b, 0, None).is_err());
     }
     #[test]
     fn date_only_and_embedded_offset_have_single_authority() {
@@ -767,13 +943,13 @@ mod tests {
             .unwrap()
         };
         let b = make(Arc::new(Date32Array::from(vec![0])));
-        let (label, basis, _) = time(&b, 0, -18000).unwrap();
+        let (label, basis, _) = time(&b, 0, Some(-18000)).unwrap();
         assert_eq!(label, "1970-01-01");
         assert_eq!(basis, TimeBasis::calendar_dates());
         let b = make(Arc::new(
             TimestampNanosecondArray::from(vec![123]).with_timezone("-03:00"),
         ));
-        let (label, basis, _) = time(&b, 0, -18000).unwrap();
+        let (label, basis, _) = time(&b, 0, Some(-18000)).unwrap();
         assert_eq!(label, "1969-12-31T21:00:00.000000123-03:00");
         assert_eq!(basis, TimeBasis::OffsetTimestamps);
     }
