@@ -497,6 +497,9 @@ pub(crate) struct NativeDescriptor {
     pub parameter: String,
     pub level_type: u8,
     pub level: f64,
+    /// GRIB2 second fixed surface, or GRIB1 type112's second depth (cm).
+    pub second_level_type: Option<u8>,
+    pub second_level: Option<f64>,
     pub pressure_hpa: Option<f64>,
     pub statistic: &'static str,
     pub interval_start: Option<chrono::DateTime<chrono::Utc>>,
@@ -509,112 +512,142 @@ impl NativeField {
                 .get(&number)
                 .context("missing GRIB identification/product section")
         };
-        let (parameter, level_type, level, pressure_hpa, statistic, interval_start, mars) =
-            if self.edition == 1 {
-                let p = section(1)?;
-                ensure!(p.len() >= 28, "short GRIB1 product section");
-                let level = u16::from_be_bytes([p[10], p[11]]) as f64;
-                let (statistic, interval) = match p[20] {
-                    0 | 1 | 10 => ("instantaneous", None),
-                    2 => ("interval", Some(p[18] as i64)),
-                    3 => ("mean", Some(p[18] as i64)),
-                    4 => ("accumulation", Some(p[18] as i64)),
-                    5 => ("difference", Some(p[18] as i64)),
-                    n => anyhow::bail!("unsupported GRIB1 time range indicator {n}"),
-                };
-                let start = interval
-                    .map(|n| add_grib1_time(self.cycle, n, p[17]))
-                    .transpose()?;
-                let mars = if p[4] == 98 && p.len() >= 49 && p[40] != 0 {
-                    Some(MarsLabel {
-                        class: p[41] as u16,
-                        kind: p[42] as u16,
-                        stream: u16::from_be_bytes([p[43], p[44]]),
-                        expver: String::from_utf8(p[45..49].to_vec())?,
-                    })
-                } else {
-                    None
-                };
-                (
-                    format!("{}/{}", p[3], p[8]),
-                    p[9],
-                    level,
-                    (p[9] == 100).then_some(level),
-                    statistic,
-                    start,
-                    mars,
-                )
+        let (
+            parameter,
+            level_type,
+            level,
+            second_level_type,
+            second_level,
+            pressure_hpa,
+            statistic,
+            interval_start,
+            mars,
+        ) = if self.edition == 1 {
+            let p = section(1)?;
+            ensure!(p.len() >= 28, "short GRIB1 product section");
+            let layer = p[9] == 112;
+            let level = if layer {
+                f64::from(p[10])
             } else {
-                let ids = section(1)?;
-                let p = section(4)?;
-                ensure!(
-                    ids.len() >= 21 && p.len() >= 34,
-                    "short GRIB2 product section"
-                );
-                let template = u16::from_be_bytes([p[7], p[8]]);
-                let scaled = |scale: u8, value: &[u8]| {
-                    let scale = if scale & 128 != 0 {
-                        -((scale & 127) as i32)
-                    } else {
-                        scale as i32
-                    };
-                    u32::from_be_bytes(value.try_into().unwrap()) as f64 * 10f64.powi(-scale)
-                };
-                let level = if p[23..28].iter().all(|v| *v == 255) {
-                    0.0
-                } else {
-                    scaled(p[23], &p[24..28])
-                };
-                ensure!(
-                    p[28] == 255 || (p[22] == 1 && p[28] == 8),
-                    "unsupported GRIB layer bounds"
-                );
-                let (statistic, start) = match template {
-                    0 => ("instantaneous", None),
-                    8 => {
-                        ensure!(
-                            p.len() >= 58 && p[41] == 1,
-                            "unsupported GRIB2 statistical ranges"
-                        );
-                        let statistic = match p[46] {
-                            0 => "mean",
-                            1 => "accumulation",
-                            2 => "maximum",
-                            3 => "minimum",
-                            4 => "difference",
-                            n => anyhow::bail!("unsupported GRIB2 statistical process {n}"),
-                        };
-                        let lead = u32::from_be_bytes(p[18..22].try_into()?) as i64;
-                        (statistic, Some(add_grib_time(self.cycle, lead, p[17])?))
-                    }
-                    n => anyhow::bail!("unsupported GRIB2 product template {n}"),
-                };
-                let mars = if u16::from_be_bytes([ids[5], ids[6]]) == 98 {
-                    self.sections
-                        .get(&2)
-                        .filter(|p| p.len() >= 17 && p[5..7] != [0, 0])
-                        .map(|p| -> Result<_> {
-                            Ok(MarsLabel {
-                                class: u16::from_be_bytes([p[7], p[8]]),
-                                kind: u16::from_be_bytes([p[9], p[10]]),
-                                stream: u16::from_be_bytes([p[11], p[12]]),
-                                expver: String::from_utf8(p[13..17].to_vec())?,
-                            })
-                        })
-                        .transpose()?
-                } else {
-                    None
-                };
-                (
-                    format!("{}/{}/{}", self.discipline, p[9], p[10]),
-                    p[22],
-                    level,
-                    (p[22] == 100).then_some(level / 100.0),
-                    statistic,
-                    start,
-                    mars,
-                )
+                f64::from(u16::from_be_bytes([p[10], p[11]]))
             };
+            let (statistic, interval) = match p[20] {
+                0 | 1 | 10 => ("instantaneous", None),
+                2 => ("interval", Some(p[18] as i64)),
+                3 => ("mean", Some(p[18] as i64)),
+                4 => ("accumulation", Some(p[18] as i64)),
+                5 => ("difference", Some(p[18] as i64)),
+                n => anyhow::bail!("unsupported GRIB1 time range indicator {n}"),
+            };
+            let start = interval
+                .map(|n| add_grib1_time(self.cycle, n, p[17]))
+                .transpose()?;
+            let mars = if p[4] == 98 && p.len() >= 49 && p[40] != 0 {
+                Some(MarsLabel {
+                    class: p[41] as u16,
+                    kind: p[42] as u16,
+                    stream: u16::from_be_bytes([p[43], p[44]]),
+                    expver: String::from_utf8(p[45..49].to_vec())?,
+                })
+            } else {
+                None
+            };
+            (
+                format!("{}/{}", p[3], p[8]),
+                p[9],
+                level,
+                layer.then_some(p[9]),
+                layer.then_some(f64::from(p[11])),
+                (p[9] == 100).then_some(level),
+                statistic,
+                start,
+                mars,
+            )
+        } else {
+            let ids = section(1)?;
+            let p = section(4)?;
+            ensure!(
+                ids.len() >= 21 && p.len() >= 34,
+                "short GRIB2 product section"
+            );
+            let template = u16::from_be_bytes([p[7], p[8]]);
+            let scaled = |scale: u8, value: &[u8]| {
+                let scale = if scale & 128 != 0 {
+                    -((scale & 127) as i32)
+                } else {
+                    scale as i32
+                };
+                u32::from_be_bytes(value.try_into().unwrap()) as f64 * 10f64.powi(-scale)
+            };
+            let level = if p[23..28].iter().all(|v| *v == 255) {
+                0.0
+            } else {
+                scaled(p[23], &p[24..28])
+            };
+            ensure!(
+                p[28] == 255 || (p[22] == 1 && p[28] == 8) || (p[22] == 106 && p[28] == 106),
+                "unsupported GRIB layer bounds"
+            );
+            let second_level_type = (p[28] != 255).then_some(p[28]);
+            let second_level = if p[28] == 255 || p[29..34].iter().all(|v| *v == 255) {
+                None
+            } else {
+                Some(scaled(p[29], &p[30..34]))
+            };
+            if p[22] == 106 && p[28] == 106 {
+                ensure!(
+                    p[23] != 255 && second_level.is_some(),
+                    "soil layer requires explicit depth bounds"
+                );
+            }
+            let (statistic, start) = match template {
+                0 => ("instantaneous", None),
+                8 => {
+                    ensure!(
+                        p.len() >= 58 && p[41] == 1,
+                        "unsupported GRIB2 statistical ranges"
+                    );
+                    let statistic = match p[46] {
+                        0 => "mean",
+                        1 => "accumulation",
+                        2 => "maximum",
+                        3 => "minimum",
+                        4 => "difference",
+                        n => anyhow::bail!("unsupported GRIB2 statistical process {n}"),
+                    };
+                    let lead = u32::from_be_bytes(p[18..22].try_into()?) as i64;
+                    (statistic, Some(add_grib_time(self.cycle, lead, p[17])?))
+                }
+                n => anyhow::bail!("unsupported GRIB2 product template {n}"),
+            };
+            let mars = if u16::from_be_bytes([ids[5], ids[6]]) == 98 {
+                self.sections
+                    .get(&2)
+                    .filter(|p| p.len() >= 17 && p[5..7] != [0, 0])
+                    .map(|p| -> Result<_> {
+                        Ok(MarsLabel {
+                            class: u16::from_be_bytes([p[7], p[8]]),
+                            kind: u16::from_be_bytes([p[9], p[10]]),
+                            stream: u16::from_be_bytes([p[11], p[12]]),
+                            expver: String::from_utf8(p[13..17].to_vec())?,
+                        })
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
+            (
+                format!("{}/{}/{}", self.discipline, p[9], p[10]),
+                p[22],
+                level,
+                second_level_type,
+                second_level,
+                (p[22] == 100).then_some(level / 100.0),
+                statistic,
+                start,
+                mars,
+            )
+        };
         if let Some(start) = interval_start {
             ensure!(start <= self.valid, "invalid GRIB interval");
         }
@@ -622,6 +655,8 @@ impl NativeField {
             parameter,
             level_type,
             level,
+            second_level_type,
+            second_level,
             pressure_hpa,
             statistic,
             interval_start,
