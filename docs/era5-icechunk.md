@@ -1,0 +1,72 @@
+# ERA5 Icechunk acquisition
+
+`era5-icechunk` reads historical **ERA5**, including surface and pressure-level
+fields, from the public [Earthmover ERA5 AWS dataset](https://registry.opendata.aws/earthmover-era5/).
+This is separate from the `ecmwf` IFS forecast route. The reader opens
+`s3://earthmover-icechunk-era5/icechunkV2` anonymously in `us-east-1` at the
+readonly `main` branch. No AWS credentials or Python runtime are required.
+
+The selected layouts are `/single/spatial` and `/pressure/spatial`. The matching
+`temporal` layouts and other duplicated layouts are not imported. Native
+variable names are discovered from time-varying spatial arrays in those two
+groups: for example `t2m`, `tp`, `t`, `q`, `u`, and `v`. Empty/all variable
+selection reads every available time-varying field in both spatial groups;
+static auxiliary fields and status arrays are excluded.
+
+```sh
+cargo run -- init --collection runs/era5
+cargo run -- fetch --source era5-icechunk \
+  --variables t2m,tp,t,q --pressure-levels 1000,850,500 \
+  --bbox=-49,-26,-48,-25 --start 2000-01-01 --end 2000-01-02 \
+  --collection runs/era5
+```
+
+A bounding box is required. It selects published grid centers inclusively;
+longitude comparisons accept the command's usual -180..180 bounds while stored
+longitude coordinates retain the source's 0..360 convention. Crossing the
+antimeridian requires separate bounding boxes. Latitude order and the numeric
+pressure coordinate, its units, and its order are preserved. Pressure selection
+is expressed in hPa; omitting `--pressure-levels` selects all published levels.
+Only query comparisons are converted when a coordinate is expressed in Pa.
+Unavailable requested pressure levels and variable names fail.
+
+Native values and units are retained. CF packed values, if supplied, are decoded
+with their published `scale_factor` and `add_offset`; missing markers remain
+missing, and negative measurements are retained. There is no precipitation
+aggregation or accumulated-to-rate conversion. ERA5 time is UTC: CF epoch/time
+units and calendar are retained as dataset attributes and emitted labels carry
+an explicit `Z` offset. An extra `--source-timezone`, forecast `--cycle`, or
+station selection is rejected.
+
+Provider identity is `era5-icechunk`; products are `single-spatial` and
+`pressure-spatial`. Dataset IDs include the route, spatial group, variable,
+bounding box, and pressure selection, so distinct crops and selections remain
+separate datasets.
+
+A retained local Icechunk repository with the same group layout and a `main`
+branch can be imported through the same reader:
+
+```sh
+cargo run -- import --source era5-icechunk --file runs/local-era5.icechunk \
+  --variables t2m,t --pressure-levels 500 \
+  --bbox=-49,-26,-48,-25 --start 2000-01-01 --end 2000-01-02 \
+  --collection runs/era5
+```
+
+The native Rust reader uses Zarr codecs including PCodec, Blosc, and Zstandard.
+It emits one time frame at a time and limits each selected source spatial/level
+window to 16 million cells. Larger windows require a smaller bounding box or
+fewer levels. Coordinate arrays are read in full; source chunks are decoded as
+needed, and source compression can require a full global field even for a tiny
+crop. Completed batches remain stored if a later read fails. Rerunning the
+same request replaces matching samples; no download checkpoint is persisted.
+
+Local tests exercise both group layouts and the shared reader's dimension
+permutation, scalar datetime64 time, exact integer CF time, missing values,
+packing, crop, and pressure selection. An optional live check decodes the first
+`t2m` and 500 hPa `t` frames from the public repository:
+
+```sh
+cargo test -p chua-acquisition --lib live_first_surface_and_pressure_frames \
+  -- --ignored --nocapture
+```
