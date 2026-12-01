@@ -8,7 +8,12 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 use std::time::Duration;
-pub fn parse(bytes: &[u8], station: &str, range: DateRange) -> Result<Vec<Batch>> {
+pub fn parse(
+    bytes: &[u8],
+    station: &str,
+    range: DateRange,
+    source_timezone: Option<&chua_store::Timezone>,
+) -> Result<Vec<Batch>> {
     let document = roxmltree::Document::parse(std::str::from_utf8(bytes)?)?;
     let mut builders = BTreeMap::new();
     let mut recognized = ["DataTable", "NewDataSet", "DocumentElement"]
@@ -35,6 +40,7 @@ pub fn parse(bytes: &[u8], station: &str, range: DateRange) -> Result<Vec<Batch>
         if !in_range(time, range)? {
             continue;
         }
+        let basis = chua_store::TimeBasis::from_label(time, source_timezone)?;
         for (field_name, variable, unit) in [
             ("Chuva", "rain", "mm"),
             ("Nivel", "level", "cm"),
@@ -59,7 +65,7 @@ pub fn parse(bytes: &[u8], station: &str, range: DateRange) -> Result<Vec<Batch>
                     variable,
                     unit,
                     "as_published",
-                    "as_published",
+                    basis.clone(),
                 )
             });
             builder.push(time, value)?;
@@ -73,7 +79,12 @@ pub(crate) fn import_file(
     path: &std::path::Path,
     emit: &mut dyn FnMut(crate::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
-    for batch in parse(&std::fs::read(path)?, request.station()?, request.range)? {
+    for batch in parse(
+        &std::fs::read(path)?,
+        request.station()?,
+        request.range,
+        request.source_timezone.as_ref(),
+    )? {
         emit(batch)?;
     }
 
@@ -100,7 +111,7 @@ pub(crate) fn fetch(
                 range.end,
                 Duration::from_secs(120),
             )?;
-            for batch in parse(&bytes, code, range)? {
+            for batch in parse(&bytes, code, range, request.source_timezone.as_ref())? {
                 emit(batch)?;
             }
         }

@@ -1,4 +1,4 @@
-use chua_store::{Block, Collection, Dataset, Filter, Selection, Station};
+use chua_store::{Block, Collection, Dataset, Filter, Selection, Station, TimeBasis};
 use rusqlite::Connection;
 use std::{collections::BTreeMap, path::Path};
 
@@ -16,7 +16,7 @@ fn definition(id: &str) -> Dataset {
         variable: "rain".into(),
         units: "mm".into(),
         statistic: "daily_total".into(),
-        time_basis: "date_only".into(),
+        time_basis: TimeBasis::calendar_dates(),
         attributes: BTreeMap::from([("consistency".into(), "1".into())]),
     }
 }
@@ -127,7 +127,8 @@ fn artifact_names_describe_source_bounds_and_collision_numbers_only() {
 fn unregistered_files_are_preserved_and_source_time_precision_is_named() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();
-    let d = definition("ana/conventional/0001/rain");
+    let mut d = definition("ana/conventional/0001/rain");
+    d.time_basis = TimeBasis::OffsetTimestamps;
     c.append(&d, &block("2025-01-01T23:59:00.123456789+02:00", Some(1.0)))
         .unwrap();
     let parent = dir.path().join("data/ana/conventional/0001/rain");
@@ -136,11 +137,16 @@ fn unregistered_files_are_preserved_and_source_time_precision_is_named() {
             .join("2025-01-01T235900.123456789+0200--2025-01-01T235900.123456789+0200.nc")
             .exists()
     );
-    let occupied = parent.join("2025-01-02--2025-01-02.nc");
+    let occupied = parent.join("2025-01-02T000000+0200--2025-01-02T000000+0200.nc");
     std::fs::write(&occupied, b"unrelated file").unwrap();
-    c.append(&d, &block("2025-01-02", Some(2.0))).unwrap();
+    c.append(&d, &block("2025-01-02T00:00:00+02:00", Some(2.0)))
+        .unwrap();
     assert_eq!(std::fs::read(occupied).unwrap(), b"unrelated file");
-    assert!(parent.join("2025-01-02--2025-01-02-2.nc").exists());
+    assert!(
+        parent
+            .join("2025-01-02T000000+0200--2025-01-02T000000+0200-2.nc")
+            .exists()
+    );
 }
 
 #[test]

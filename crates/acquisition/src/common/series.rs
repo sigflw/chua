@@ -1,6 +1,6 @@
 use crate::Batch;
 use anyhow::{Result, ensure};
-use chua_store::{Block, Dataset, time_key};
+use chua_store::{Block, Dataset, TimeBasis};
 use std::collections::BTreeMap;
 pub(crate) struct SeriesBuilder {
     pub dataset: Dataset,
@@ -16,7 +16,7 @@ impl SeriesBuilder {
         variable: &str,
         units: &str,
         statistic: &str,
-        time_basis: &str,
+        time_basis: TimeBasis,
     ) -> Self {
         Self {
             dataset: Dataset {
@@ -27,7 +27,7 @@ impl SeriesBuilder {
                 variable: variable.into(),
                 units: units.into(),
                 statistic: statistic.into(),
-                time_basis: time_basis.into(),
+                time_basis,
                 attributes: BTreeMap::new(),
             },
             rows: BTreeMap::new(),
@@ -35,7 +35,7 @@ impl SeriesBuilder {
     }
     pub(crate) fn push(&mut self, time: &str, value: Option<f64>) -> Result<()> {
         ensure!(value.is_none_or(f64::is_finite), "nonfinite measurement");
-        let key = time_key(time)?;
+        let key = self.dataset.time_basis.key(time)?;
         if let Some((old_time, old)) = self.rows.get(&key) {
             ensure!(
                 old_time == time && *old == value,
@@ -55,7 +55,7 @@ impl SeriesBuilder {
             values,
             axes: Vec::new(),
         };
-        block.validate()?;
+        block.validate(&self.dataset.time_basis)?;
         Ok(Batch {
             dataset: self.dataset,
             block,

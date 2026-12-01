@@ -36,6 +36,7 @@ pub fn parse(
     station: &str,
     product: BndmetProduct,
     range: DateRange,
+    source_timezone: Option<&chua_store::Timezone>,
 ) -> Result<Vec<Batch>> {
     let payload: Value = serde_json::from_slice(bytes)?;
     let rows = payload
@@ -44,20 +45,7 @@ pub fn parse(
         .or_else(|| payload.pointer("/data/data")?.as_array())
         .context("unexpected BNDMET schema")?;
     let variable = product.variable();
-    let mut builder = SeriesBuilder::new(
-        &format!("inmet/bndmet/{station}/{variable}"),
-        "inmet",
-        "bndmet",
-        station,
-        variable,
-        match product {
-            BndmetProduct::Rain => "mm",
-            BndmetProduct::Speed => "m/s",
-            BndmetProduct::Direction => "degree",
-        },
-        "as_published",
-        "as_published",
-    );
+    let mut builder: Option<SeriesBuilder> = None;
     for row in rows {
         let (at, raw) = if let Some(pair) = row.as_array() {
             ensure!(pair.len() >= 2, "short BNDMET pair");
@@ -116,12 +104,28 @@ pub fn parse(
                     .context("invalid BNDMET value")?,
             )
         };
+        let basis = chua_store::TimeBasis::from_label(&time, source_timezone)?;
+        let builder = builder.get_or_insert_with(|| {
+            SeriesBuilder::new(
+                &format!("inmet/bndmet/{station}/{variable}"),
+                "inmet",
+                "bndmet",
+                station,
+                variable,
+                match product {
+                    BndmetProduct::Rain => "mm",
+                    BndmetProduct::Speed => "m/s",
+                    BndmetProduct::Direction => "degree",
+                },
+                "as_published",
+                basis,
+            )
+        });
         builder.push(&time, value)?;
     }
-    if builder.is_empty() {
-        Ok(Vec::new())
-    } else {
-        Ok(vec![builder.finish()?])
+    match builder {
+        None => Ok(Vec::new()),
+        Some(builder) => Ok(vec![builder.finish()?]),
     }
 }
 
@@ -145,6 +149,7 @@ pub(crate) fn import_file(
         request.station()?,
         product,
         request.range,
+        request.source_timezone.as_ref(),
     )? {
         emit(batch)?;
     }
@@ -184,7 +189,13 @@ pub(crate) fn fetch(
                     range.start,
                     range.end,
                 )?;
-                for batch in parse(&bytes, code, product, range)? {
+                for batch in parse(
+                    &bytes,
+                    code,
+                    product,
+                    range,
+                    request.source_timezone.as_ref(),
+                )? {
                     emit(batch)?;
                 }
             }

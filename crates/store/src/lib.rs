@@ -3,9 +3,10 @@ mod export;
 mod naming;
 mod netcdf;
 mod registry;
+pub mod time;
+pub use time::{DayLabel, ObservationDay, TimeBasis, Timezone};
 
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -62,8 +63,8 @@ pub struct Dataset {
     pub variable: String,
     pub units: String,
     pub statistic: String,
-    /// The provider's time basis, for example UTC, date_only or source_wall_time.
-    pub time_basis: String,
+    /// The single authority for interpreting native source labels.
+    pub time_basis: TimeBasis,
     #[serde(default)]
     pub attributes: BTreeMap<String, String>,
 }
@@ -93,12 +94,9 @@ impl Block {
     pub fn frame_size(&self) -> usize {
         self.axes.iter().map(|a| a.values.len()).product()
     }
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.times.is_empty(),
-            "a block needs at least one time label"
-        );
-        let ticks = self.ticks()?;
+    pub fn validate(&self, basis: &TimeBasis) -> Result<()> {
+        basis.validate()?;
+        let ticks = self.ticks(basis)?;
         ensure!(
             ticks.windows(2).all(|w| w[0] < w[1]),
             "source times must be distinct and ascending within a dataset"
@@ -108,14 +106,21 @@ impl Block {
         for axis in &self.axes {
             ensure!(
                 valid_name(&axis.name)
-                    && !["time", "time_label", "label_width", "value", "valid"]
-                        .contains(&axis.name.as_str())
+                    && ![
+                        "time",
+                        "sample",
+                        "time_label",
+                        "label_width",
+                        "value",
+                        "valid"
+                    ]
+                    .contains(&axis.name.as_str())
                     && names.insert(&axis.name),
                 "invalid or duplicate axis name"
             );
             ensure!(
-                !axis.values.is_empty() && axis.values.iter().all(|v| v.is_finite()),
-                "axis coordinates must be nonempty and finite"
+                axis.values.iter().all(|v| v.is_finite()),
+                "axis coordinates must be finite"
             );
             ensure!(
                 axis.values.windows(2).all(|w| w[0] < w[1])
@@ -136,8 +141,8 @@ impl Block {
         );
         Ok(())
     }
-    fn ticks(&self) -> Result<Vec<i64>> {
-        self.times.iter().map(|t| time_key(t)).collect()
+    fn ticks(&self, basis: &TimeBasis) -> Result<Vec<i64>> {
+        basis.keys(&self.times)
     }
 }
 
@@ -145,37 +150,6 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !name.as_bytes()[0].is_ascii_digit()
-}
-
-/// Encode a source timestamp for indexing, retaining its original label in NetCDF.
-/// Explicit offsets identify instants; unzoned labels retain their source wall time.
-/// This does not select a destination timezone, resample or round timestamps.
-pub fn time_key(label: &str) -> Result<i64> {
-    if let Ok(time) = DateTime::parse_from_rfc3339(label)
-        .or_else(|_| DateTime::parse_from_str(label, "%Y-%m-%dT%H:%M:%S%.f%z"))
-    {
-        return time
-            .timestamp_nanos_opt()
-            .context("source time is outside nanosecond coordinate range (1678–2261)");
-    }
-    let local = [
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M",
-        "%Y-%m-%d %H:%M",
-    ]
-    .iter()
-    .find_map(|f| NaiveDateTime::parse_from_str(label, f).ok())
-    .or_else(|| {
-        NaiveDate::parse_from_str(label, "%Y-%m-%d")
-            .ok()
-            .map(|d| d.and_hms_opt(0, 0, 0).unwrap())
-    })
-    .with_context(|| format!("invalid source time label {label:?}"))?;
-    local
-        .and_utc()
-        .timestamp_nanos_opt()
-        .context("source time is outside nanosecond coordinate range (1678–2261)")
 }
 
 #[derive(Clone, Debug, Default)]
@@ -245,7 +219,7 @@ impl Collection {
         };
         let db = Connection::open_with_flags(root.join("registry.sqlite"), flags)?;
         ensure!(
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2,
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 3,
             "unsupported collection schema; create a fresh collection and re-import provider files"
         );
         db.pragma_update(None, "foreign_keys", true)?;
@@ -309,14 +283,17 @@ impl Collection {
     /// Append new samples. Repeated source labels replace current values, including missing values.
     /// Only overlapping files are rewritten; this collection retains no historical revisions.
     pub fn append(&mut self, dataset: &Dataset, block: &Block) -> Result<()> {
-        block.validate()?;
+        block.validate(&dataset.time_basis)?;
+        ensure!(
+            !block.times.is_empty() && block.axes.iter().all(|a| !a.values.is_empty()),
+            "append needs nonempty time and numeric axes"
+        );
         for value in [
             &dataset.id,
             &dataset.provider,
             &dataset.product,
             &dataset.variable,
             &dataset.units,
-            &dataset.time_basis,
         ] {
             ensure!(!value.trim().is_empty(), "empty dataset definition field");
         }
@@ -374,6 +351,12 @@ impl Collection {
                 old == definition,
                 "dataset definition changed; use a distinct dataset ID"
             );
+            for key in ["interval_start", "interval_seconds", "timestamp_position"] {
+                ensure!(
+                    attributes.get(key) == incoming.get(key),
+                    "dataset time interval changed ({key}); use a distinct dataset ID"
+                );
+            }
             attributes.extend(incoming);
             definition.attributes = attributes;
             directory
@@ -384,7 +367,7 @@ impl Collection {
                 .collect::<rusqlite::Result<Vec<String>>>()?;
             naming::directory(&self.root, &dataset.id, &reserved)?
         };
-        let ticks = block.ticks()?;
+        let ticks = block.ticks(&dataset.time_basis)?;
         let chunks = self.chunks(&dataset.id, ticks[0], *ticks.last().unwrap())?;
         // Every chunk in one dataset has the same spatial coordinates.
         if let Some(c) = self.chunks(&dataset.id, i64::MIN, i64::MAX)?.first() {
@@ -399,7 +382,7 @@ impl Collection {
             let old = netcdf::read(&self.root.join(&c.file), &Selection::default())?;
             for (i, t) in old.times.iter().enumerate() {
                 rows.insert(
-                    time_key(t)?,
+                    dataset.time_basis.key(t)?,
                     (t.clone(), old.values[i * frame..(i + 1) * frame].to_vec()),
                 );
             }
@@ -437,7 +420,7 @@ impl Collection {
                 let path = root.join(&file);
                 tmp.persist_noclobber(&path)?;
                 installed.push(path);
-                tx.execute("INSERT INTO artifact(dataset,file,first,last,first_label,last_label,samples) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![dataset.id,file,time_key(&new.times[0])?,time_key(new.times.last().unwrap())?,new.times[0],new.times.last().unwrap(),new.times.len()])?;
+                tx.execute("INSERT INTO artifact(dataset,file,first,last,first_label,last_label,samples) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![dataset.id,file,dataset.time_basis.key(&new.times[0])?,dataset.time_basis.key(new.times.last().unwrap())?,new.times[0],new.times.last().unwrap(),new.times.len()])?;
             }
             #[cfg(unix)]
             fs::File::open(root.join(&directory))?.sync_all()?;
@@ -468,17 +451,17 @@ impl Collection {
         selection: &Selection,
         mut f: impl FnMut(Block) -> Result<()>,
     ) -> Result<()> {
-        self.dataset(id)?;
+        let definition = self.dataset(id)?;
         let start = selection
             .start
             .as_deref()
-            .map(time_key)
+            .map(|label| definition.time_basis.key(label))
             .transpose()?
             .unwrap_or(i64::MIN);
         let end = selection
             .end
             .as_deref()
-            .map(time_key)
+            .map(|label| definition.time_basis.key(label))
             .transpose()?
             .unwrap_or(i64::MAX);
         ensure!(start <= end, "selection start is after end");

@@ -7,7 +7,7 @@ The CLI uses the same libraries. Artifacts are organized by semantic dataset ID,
 for example `data/inmet/automatic/A001/rain/2025-01-01T000000Z--2025-01-01T010000Z.nc`.
 Published names contain no random suffix or checksum.
 
-Source values and time labels are retained. The application does not shift data
+Source values and time labels are retained. Acquisition does not shift data
 into an operation timezone, aggregate observations into hourly bins, round water
 levels, or apply local edits. It keeps current provider data, with no checksum,
 provenance, request-history or revision system.
@@ -20,15 +20,15 @@ An offline example using a retained provider fixture:
 cargo run -- import --source inmet-automatic \
   --file tests/fixtures/inmet-2025-a001.csv \
   --stations A001 --start 2025-01-01 --end 2025-01-01 \
-  --collection runs/example-v2
+  --collection runs/example-v3
 
-cargo run -- list --collection runs/example-v2
+cargo run -- list --collection runs/example-v3
 
-cargo run -- export --collection runs/example-v2 \
+cargo run -- export --collection runs/example-v3 \
   --dataset inmet/automatic/A001/rain \
   --start 2025-01-01T01:00:00Z --format csv
 
-cargo run -- summary --collection runs/example-v2 \
+cargo run -- summary --collection runs/example-v3 \
   --dataset inmet/automatic/A001/rain
 ```
 
@@ -49,6 +49,13 @@ arrivals and changed values can be appended. No request coverage is tracked;
 empty responses do not move an acquisition checkpoint. Repeating an import
 replaces matching source timestamps with the newly returned values, including
 missing values, without deleting samples omitted from the new response.
+
+Timezones have one authority: an offset in each timestamp, or a fixed offset /
+IANA zone in dataset metadata. Routes with unzoned clocks require
+`--source-timezone`; date-only observations remain calendar dates. The analysis
+library's `align_time` resolves these declarations into a requested timezone,
+requiring an explicit observation-day definition for dates. See
+[time declarations and alignment](docs/time.md).
 
 ## Implemented sources
 
@@ -83,8 +90,8 @@ Model workflows, operational corrections, run management and integration of
 `mgb-ops` callers remain outside these libraries. The sibling `mgb-ops` checkout
 has not been changed.
 
-Use a new collection. Registry schema 2 stores typed station metadata and
-individual dataset fields in relational tables. Schema 1 collections and previous
+Use a new collection. Registry schema 3 stores typed station and time metadata
+and individual dataset fields in relational tables. Schema 1/2 collections and previous
 observation SQLite databases are rejected with re-import guidance; they are not
 migrated or rewritten. `scratch/history.sqlite` remains a read-only reference. Repository
 examples, downloaded files and diagnostic outputs belong under ignored `runs/`.

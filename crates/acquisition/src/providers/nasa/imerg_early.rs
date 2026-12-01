@@ -278,7 +278,7 @@ pub fn parse_file(path: &Path, time: DateTime<Utc>, bbox: [f64; 4]) -> AnyResult
             variable: "precipitation_rate".into(),
             units: "mm/hr".into(),
             statistic: "mean".into(),
-            time_basis: "UTC".into(),
+            time_basis: chua_store::TimeBasis::OffsetTimestamps,
             attributes,
         },
         block: Block {
@@ -438,6 +438,7 @@ fn download_imerg(
 }
 
 pub(crate) fn validate(request: &crate::Request) -> anyhow::Result<()> {
+    request.reject_source_timezone()?;
     request.variables(&["precipitation_rate"])
 }
 

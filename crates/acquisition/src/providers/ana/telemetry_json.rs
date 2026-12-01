@@ -257,6 +257,7 @@ pub fn parse(
     station: &str,
     internal_id: &str,
     range: DateRange,
+    source_timezone: Option<&chua_store::Timezone>,
 ) -> Result<Vec<Batch>> {
     let response: Value = serde_json::from_slice(bytes)?;
     let records = response
@@ -320,7 +321,6 @@ pub fn parse(
             .get("horDataHora")
             .and_then(Value::as_str)
             .context("missing ANA source timestamp")?;
-        chua_store::time_key(time)?;
         let date = chrono::NaiveDate::parse_from_str(
             time.get(..10).context("short ANA time")?,
             "%Y-%m-%d",
@@ -328,6 +328,7 @@ pub fn parse(
         if !range.contains(date) {
             continue;
         }
+        let basis = chua_store::TimeBasis::from_label(time, source_timezone)?;
         for (field, quality, variable, units) in [
             ("horChuva", "horQChuva", "rain", "mm"),
             ("horNivelAdotado", "horQNivelAdotado", "level", "cm"),
@@ -357,7 +358,7 @@ pub fn parse(
                     variable,
                     units,
                     "as_published",
-                    "as_published",
+                    basis.clone(),
                 )
             });
             builder.push(time, value)?;
@@ -383,7 +384,13 @@ pub(crate) fn import_file(
         .map(str::to_owned)
         .or_else(|| id.as_u64().map(|v| v.to_string()))
         .context("invalid internal ID")?;
-    for batch in parse(&bytes, request.station()?, &id, request.range)? {
+    for batch in parse(
+        &bytes,
+        request.station()?,
+        &id,
+        request.range,
+        request.source_timezone.as_ref(),
+    )? {
         emit(batch)?;
     }
 
@@ -436,7 +443,13 @@ pub(crate) fn fetch(
                 64 * 1024 * 1024,
                 "downloading ANA telemetry",
             )?;
-            for mut batch in parse(&bytes, &station.code, &station.id, range)? {
+            for mut batch in parse(
+                &bytes,
+                &station.code,
+                &station.id,
+                range,
+                request.source_timezone.as_ref(),
+            )? {
                 station.describe(&mut batch);
                 emit(batch)?;
             }

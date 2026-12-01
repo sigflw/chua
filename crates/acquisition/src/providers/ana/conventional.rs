@@ -23,7 +23,6 @@ struct VariableInfo {
     statistic: String,
     description: String,
     product: String,
-    time_basis: String,
     source_column: String,
 }
 
@@ -39,6 +38,7 @@ struct SourceMetadata {
 struct ParseState<'a> {
     station_code: &'a str,
     range: DateRange,
+    source_timezone: Option<chua_store::Timezone>,
     groups: BTreeMap<String, SeriesBuilder>,
     warnings: Vec<String>,
 }
@@ -48,6 +48,7 @@ pub fn parse_csv(
     station: &str,
     product: &str,
     range: DateRange,
+    source_timezone: Option<&chua_store::Timezone>,
 ) -> Result<(Vec<Batch>, Vec<String>)> {
     let product = match product {
         "rain" | "Chuvas.csv" => RAIN_PRODUCT,
@@ -58,6 +59,7 @@ pub fn parse_csv(
     let mut state = ParseState {
         station_code: station,
         range,
+        source_timezone: source_timezone.cloned(),
         groups: BTreeMap::new(),
         warnings: Vec::new(),
     };
@@ -75,6 +77,8 @@ pub fn parse_zip(
     reader: impl Read + std::io::Seek,
     station: &str,
     range: DateRange,
+    source_timezone: Option<&chua_store::Timezone>,
+    variables: &[String],
     mut emit: impl FnMut(Batch) -> Result<()>,
 ) -> Result<Vec<String>> {
     let mut archive = zip::ZipArchive::new(reader)?;
@@ -105,7 +109,15 @@ pub fn parse_zip(
         let suffix = name.strip_prefix(&format!("{station}_")).unwrap();
         if ["Chuvas.csv", "Cotas.csv", "Vazoes.csv"].contains(&suffix) {
             supported += 1;
-            let (batches, issues) = parse_csv(&bytes, station, suffix, range)?;
+            let variable = match suffix {
+                "Chuvas.csv" => "rain",
+                "Cotas.csv" => "level",
+                _ => "flow",
+            };
+            if !variables.is_empty() && !variables.iter().any(|v| v == variable) {
+                continue;
+            }
+            let (batches, issues) = parse_csv(&bytes, station, suffix, range, source_timezone)?;
             warnings.extend(issues);
             for batch in batches {
                 emit(batch)?;
@@ -488,7 +500,6 @@ fn parse_rain_row(
         statistic: "daily_total".to_owned(),
         description: format!("Daily rainfall ({measurement_label})"),
         product: RAIN_PRODUCT.to_owned(),
-        time_basis: "date_only".to_owned(),
         source_column: "ChuvaNN (calendar day)".to_owned(),
     };
     for day in 1..=31 {
@@ -571,11 +582,6 @@ fn parse_stage_or_discharge_row(
         || "none".to_owned(),
         |value| value.format("%H%M").to_string(),
     );
-    let time_basis = if hour.is_some() {
-        "source_wall_time"
-    } else {
-        "date_only"
-    };
     let source_code = if discharge { "method" } else { "type" };
     let info = VariableInfo {
         code: format!(
@@ -593,7 +599,6 @@ fn parse_stage_or_discharge_row(
             "Daily {family} ({measurement_label}; {daily_mode_label}; hour {hour_code})"
         ),
         product: product.to_owned(),
-        time_basis: time_basis.to_owned(),
         source_column: format!("{source_prefix}NN (calendar day)"),
     };
     for day in 1..=31 {
@@ -651,6 +656,14 @@ fn emit_value(
         "ana/conventional/{}/{}/{}/consistency{}",
         state.station_code, variable, info.code, consistency
     );
+    let basis = chua_store::TimeBasis::from_label(
+        observed_at,
+        if observed_at.len() == 10 {
+            None
+        } else {
+            state.source_timezone.as_ref()
+        },
+    )?;
     let builder = state.groups.entry(key.clone()).or_insert_with(|| {
         let mut b = SeriesBuilder::new(
             &key,
@@ -660,7 +673,7 @@ fn emit_value(
             variable,
             &info.unit,
             &info.statistic,
-            &info.time_basis,
+            basis,
         );
         b.dataset
             .attributes
@@ -735,7 +748,14 @@ pub(crate) fn import_file(
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
     {
-        let warnings = parse_zip(File::open(path)?, code, request.range, &mut *emit)?;
+        let warnings = parse_zip(
+            File::open(path)?,
+            code,
+            request.range,
+            request.source_timezone.as_ref(),
+            &request.variables,
+            &mut *emit,
+        )?;
         Ok(warnings)
     } else {
         let name = path.file_name().unwrap().to_string_lossy();
@@ -748,7 +768,16 @@ pub(crate) fn import_file(
         } else {
             bail!("name ANA CSV as Chuvas.csv, Cotas.csv or Vazoes.csv")
         };
-        let (batches, warnings) = parse_csv(&std::fs::read(path)?, code, variable, request.range)?;
+        if !request.variables.is_empty() && !request.variables.iter().any(|v| v == variable) {
+            return Ok(Vec::new());
+        }
+        let (batches, warnings) = parse_csv(
+            &std::fs::read(path)?,
+            code,
+            variable,
+            request.range,
+            request.source_timezone.as_ref(),
+        )?;
         for batch in batches {
             emit(batch)?;
         }
@@ -794,6 +823,8 @@ pub(crate) fn fetch(
             std::io::Cursor::new(bytes),
             &code,
             request.range,
+            request.source_timezone.as_ref(),
+            &request.variables,
             |mut batch| {
                 batch.dataset.station = Some(metadata.clone());
                 emit(batch)

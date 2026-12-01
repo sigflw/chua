@@ -1,6 +1,6 @@
 //! NetCDF-4 dimension-scale encoding adapted from mgb-ops's store/netcdf/schema.rs.
 //! Readers use native HDF5 hyperslabs rather than materializing whole value arrays.
-use super::{Axis, Block, Dataset, Selection, time_key};
+use super::{Axis, Block, Dataset, Selection, TimeBasis};
 use anyhow::{Context, Result, ensure};
 use rust_hdf5::{DatatypeMessage, H5Dataset, H5File};
 use std::{collections::BTreeMap, path::Path};
@@ -69,20 +69,34 @@ pub(super) fn write(path: &Path, definition: &Dataset, block: &Block) -> Result<
                 .collect::<Vec<_>>(),
         )?,
     )?;
+    let instant = matches!(definition.time_basis, TimeBasis::OffsetTimestamps);
+    let dimension = if instant { "time" } else { "sample" };
+    file_text(&file, "time_kind", definition.time_basis.kind())?;
+    if let Some(zone) = definition.time_basis.timezone() {
+        file_text(&file, "timezone", &zone.to_string())?;
+    }
     let time = file
         .new_dataset::<i64>()
         .shape([block.times.len()])
-        .create("time")?;
-    time.write_raw(
-        &block
-            .times
-            .iter()
-            .map(|t| time_key(t))
-            .collect::<Result<Vec<_>>>()?,
+        .create(dimension)?;
+    let coordinates = if instant {
+        definition.time_basis.keys(&block.times)?
+    } else {
+        (0..block.times.len())
+            .map(i64::try_from)
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    time.write_raw(&coordinates)?;
+    text(
+        &time,
+        "units",
+        if instant {
+            "nanoseconds since 1970-01-01 00:00:00 +00:00"
+        } else {
+            "1"
+        },
     )?;
-    text(&time, "units", "nanoseconds since 1970-01-01 00:00:00")?;
-    text(&time, "time_basis", &definition.time_basis)?;
-    scale(&time, "time", 0)?;
+    scale(&time, dimension, 0)?;
     let mut scales = vec![time];
     for (i, axis) in block.axes.iter().enumerate() {
         let ds = file
@@ -119,6 +133,7 @@ pub(super) fn write(path: &Path, definition: &Dataset, block: &Block) -> Result<
         .create("_FillValue")?
         .write_numeric(&f64::NAN)?;
     text(&values, "units", &definition.units)?;
+    text(&values, "coordinates", "time_label")?;
     let ids: Vec<_> = (0..shape.len()).collect();
     attach(&values, &scales, &ids)?;
     let valid = file
@@ -184,20 +199,43 @@ pub(super) fn axes(path: &Path) -> Result<Vec<Axis>> {
 }
 pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
     let file = H5File::open(path)?;
-    let time = file.dataset("time")?;
-    let ticks = time.read_numeric_as::<i64>()?;
+    let definition: Dataset = serde_json::from_str(&file.attr("dataset")?.read_string()?)?;
+    let basis = &definition.time_basis;
+    basis.validate()?;
+    let labels = file.dataset("time_label")?;
+    let width = labels.shape()[1];
+    let label_bytes = labels.read_slice::<u8>(&[0, 0], &labels.shape())?;
+    let all_times: Vec<String> = label_bytes
+        .chunks(width)
+        .map(|v| {
+            String::from_utf8(v.iter().copied().take_while(|b| *b != 0).collect())
+                .context("invalid source label encoding")
+        })
+        .collect::<Result<_>>()?;
+    let ticks = basis.keys(&all_times)?;
+    ensure!(
+        ticks.windows(2).all(|w| w[0] < w[1]),
+        "unordered native source labels"
+    );
+    if matches!(basis, TimeBasis::OffsetTimestamps) {
+        ensure!(
+            file.dataset("time")?.read_numeric_as::<i64>()? == ticks,
+            "instant time coordinate disagrees with source labels"
+        );
+    }
     let start = selection
         .start
         .as_deref()
-        .map(time_key)
+        .map(|t| basis.key(t))
         .transpose()?
         .unwrap_or(i64::MIN);
     let end = selection
         .end
         .as_deref()
-        .map(time_key)
+        .map(|t| basis.key(t))
         .transpose()?
         .unwrap_or(i64::MAX);
+    ensure!(start <= end, "selection start is after end");
     let a = ticks.partition_point(|v| *v < start);
     let b = ticks.partition_point(|v| *v <= end);
     let mut starts = vec![a];
@@ -229,20 +267,7 @@ pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
         selection.axes.keys().all(|k| used.contains_key(k)),
         "unknown selection axis"
     );
-    let labels = file.dataset("time_label")?;
-    let width = labels.shape()[1];
-    let bytes = if a == b {
-        Vec::new()
-    } else {
-        labels.read_slice::<u8>(&[a, 0], &[b - a, width])?
-    };
-    let times = bytes
-        .chunks(width)
-        .map(|v| {
-            String::from_utf8(v.iter().copied().take_while(|b| *b != 0).collect())
-                .context("invalid source label encoding")
-        })
-        .collect::<Result<_>>()?;
+    let times = all_times[a..b].to_vec();
     if counts.contains(&0) {
         return Ok(Block {
             times,

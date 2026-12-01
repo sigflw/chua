@@ -1,6 +1,6 @@
 use chua::{
     acquisition::{self, DateRange, Request, Source},
-    store::{Collection, Selection},
+    store::{Collection, Selection, TimeBasis, Timezone},
 };
 use std::{
     collections::BTreeSet,
@@ -94,6 +94,7 @@ fn ana_native_json_and_conventional_times_are_not_shifted_or_rounded() {
         "74100000",
         "level",
         range("2026-05-01", "2026-05-02"),
+        Some(&"-03:00".parse().unwrap()),
     )
     .unwrap();
     assert!(!batches.is_empty());
@@ -110,6 +111,7 @@ fn ana_native_json_and_conventional_times_are_not_shifted_or_rounded() {
         "737039",
         "rain",
         range("1984-05-01", "1984-05-31"),
+        None,
     )
     .unwrap();
     assert!(!batches.is_empty());
@@ -120,7 +122,7 @@ fn ana_native_json_and_conventional_times_are_not_shifted_or_rounded() {
 fn extracted_station_parsers_keep_subhour_values_and_source_labels() {
     let r = range("2026-10-31", "2026-10-31");
     let xml=b"<DataTable><DadosHidrometereologicos><CodEstacao>001</CodEstacao><DataHora>2026-10-31T12:15:12.125-03:00</DataHora><Chuva>2.5</Chuva><Nivel>-1.25</Nivel><Vazao>0</Vazao></DadosHidrometereologicos></DataTable>";
-    let batches = acquisition::providers::ana::telemetry_xml::parse(xml, "1", r).unwrap();
+    let batches = acquisition::providers::ana::telemetry_xml::parse(xml, "1", r, None).unwrap();
     let level = batches
         .iter()
         .find(|b| b.dataset.variable == "level")
@@ -138,9 +140,110 @@ fn extracted_station_parsers_keep_subhour_values_and_source_labels() {
         "A001",
         acquisition::providers::inmet::bndmet::BndmetProduct::Rain,
         r,
+        None,
     )
     .unwrap();
     assert_eq!(batches[0].block.values, [Some(2.0), Some(3.0)]);
+}
+
+#[test]
+fn unzoned_provider_clocks_require_a_declaration_and_align_after_storage() {
+    let r = range("2026-10-31", "2026-10-31");
+    let xml = b"<DataTable><DadosHidrometereologicos><CodEstacao>001</CodEstacao><DataHora>2026-10-31T12:15:12.125</DataHora><Chuva>2.5</Chuva></DadosHidrometereologicos></DataTable>";
+    let parse = acquisition::providers::ana::telemetry_xml::parse;
+    assert!(
+        parse(xml, "1", r, None)
+            .unwrap_err()
+            .to_string()
+            .contains("source timezone")
+    );
+    let zone: Timezone = "America/Sao_Paulo".parse().unwrap();
+    let batches = parse(xml, "1", r, Some(&zone)).unwrap();
+    let mut c = Collection::create(directory()).unwrap();
+    for batch in batches {
+        assert_eq!(
+            batch.dataset.time_basis,
+            TimeBasis::LocalDateTime {
+                timezone: zone.clone()
+            }
+        );
+        batch.store(&mut c).unwrap();
+        let native = c.read(&batch.dataset.id, &Selection::default()).unwrap();
+        let aligned = chua::analysis::align_time(
+            &c.dataset(&batch.dataset.id).unwrap(),
+            &native,
+            &chua::analysis::AlignmentOptions::new(Timezone::utc()),
+        )
+        .unwrap();
+        let chua::analysis::AlignedTime::Instant { at, .. } = &aligned.times[0] else {
+            panic!("expected timestamp")
+        };
+        assert_eq!(at.to_rfc3339(), "2026-10-31T15:15:12.125+00:00");
+        assert_eq!(aligned.source_times, ["2026-10-31T12:15:12.125"]);
+        assert_eq!(aligned.values, batch.block.values);
+    }
+    let aware = String::from_utf8(xml.to_vec())
+        .unwrap()
+        .replace("12.125</DataHora>", "12.125-03:00</DataHora>");
+    assert!(parse(aware.as_bytes(), "1", r, Some(&zone)).is_err());
+    let parse = acquisition::providers::inmet::bndmet::parse;
+    let product = acquisition::providers::inmet::bndmet::BndmetProduct::Rain;
+    let json = br#"[["2026-10-31T12:15:00",2]]"#;
+    assert!(parse(json, "A001", product, r, None).is_err());
+    assert_eq!(
+        parse(json, "A001", product, r, Some(&zone)).unwrap()[0]
+            .dataset
+            .time_basis,
+        TimeBasis::LocalDateTime { timezone: zone }
+    );
+    let mut request = Request::new(Source::InmetAutomatic, r);
+    request.source_timezone = Some(Timezone::utc());
+    assert!(acquisition::import_file(&mut c, &request, &fixture("inmet-2025-a001.csv")).is_err());
+}
+
+#[test]
+fn conventional_rain_stays_date_only_and_zip_selection_skips_unselected_clocks() {
+    use std::io::Write;
+    let level = std::fs::read(fixture("ana-74100000-cotas.csv")).unwrap();
+    assert!(
+        acquisition::providers::ana::conventional::parse_csv(
+            &level,
+            "74100000",
+            "level",
+            range("2026-05-01", "2026-05-02"),
+            None
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("source timezone")
+    );
+    let dir = directory();
+    let path = dir.join("source.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (name, data) in [
+        (
+            "737039_Chuvas.csv",
+            std::fs::read(fixture("ana-737039-chuvas.csv")).unwrap(),
+        ),
+        ("737039_Cotas.csv", level),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap();
+    let mut c = Collection::create(dir.join("collection")).unwrap();
+    let mut request = Request::new(Source::AnaConventional, range("1984-05-01", "1984-05-31"));
+    request.stations = vec!["737039".into()];
+    request.variables = vec!["rain".into()];
+    let report = acquisition::import_file(&mut c, &request, &path).unwrap();
+    assert!(report.samples > 0);
+    assert!(
+        c.list()
+            .unwrap()
+            .iter()
+            .all(|e| e.dataset.time_basis == TimeBasis::calendar_dates())
+    );
 }
 
 #[test]

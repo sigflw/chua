@@ -1,6 +1,6 @@
 use anyhow::{Result, bail, ensure};
 use chrono::{DateTime, NaiveDate, Utc};
-use chua_store::{Block, Collection, Dataset};
+use chua_store::{Block, Collection, Dataset, Timezone};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +44,8 @@ pub struct Request {
     pub variables: Vec<String>,
     pub bbox: Option<[f64; 4]>,
     pub cycle: Option<DateTime<Utc>>,
+    /// Explicit source zone for route timestamps that have no embedded offset.
+    pub source_timezone: Option<Timezone>,
 }
 impl Request {
     pub fn new(source: Source, range: DateRange) -> Self {
@@ -54,6 +56,7 @@ impl Request {
             variables: Vec::new(),
             bbox: None,
             cycle: None,
+            source_timezone: None,
         }
     }
     pub(crate) fn validate(&self) -> Result<()> {
@@ -65,6 +68,9 @@ impl Request {
                     && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
                 "invalid station identifier"
             );
+        }
+        if let Some(zone) = &self.source_timezone {
+            zone.validate()?;
         }
         if let Some(bbox) = self.bbox {
             crate::common::grib::validate_bbox(bbox)?;
@@ -108,6 +114,13 @@ impl Batch {
 }
 
 impl Request {
+    pub(crate) fn reject_source_timezone(&self) -> Result<()> {
+        ensure!(
+            self.source_timezone.is_none(),
+            "this source already declares its timezone; do not supply --source-timezone"
+        );
+        Ok(())
+    }
     pub(crate) fn station(&self) -> Result<&str> {
         ensure!(
             self.stations.len() == 1,

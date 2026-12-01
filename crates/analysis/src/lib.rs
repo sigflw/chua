@@ -1,6 +1,10 @@
-//! Calculations over explicit windows of a collection. No implicit time alignment.
+//! Calculations over explicit windows; timezone alignment is explicit.
+mod time;
 use anyhow::Result;
 use chua_store::{Collection, Selection};
+pub use time::{
+    AlignedBlock, AlignedTime, AlignmentOptions, TimeInterval, TimeSelection, align_time,
+};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {

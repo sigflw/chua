@@ -11,12 +11,12 @@ collection/
       2025-01-01T000000Z--2025-01-01T010000Z.nc
 ```
 
-Registry schema 2 uses ordinary columns and relational tables:
+Registry schema 3 uses ordinary columns and relational tables:
 
 | Table | Fields and role |
 | --- | --- |
 | `station` | Provider/code key; name, municipality, region, state, numeric latitude/longitude/elevation and founding date |
-| `dataset` | ID, provider, product, station reference, variable, units, statistic, time basis and relative directory |
+| `dataset` | ID, provider, product, station reference, variable, units, statistic, time kind, offset/zone, observation-day boundary/label and relative directory |
 | `dataset_attribute` | One route-specific named measurement property per row |
 | `artifact` | Dataset reference, relative filename, numeric time bounds, original boundary labels and sample count |
 
@@ -46,7 +46,7 @@ files are preserved.
 use chua::store::{Collection, Filter, Selection};
 
 # fn main() -> anyhow::Result<()> {
-let collection = Collection::open("runs/example-v2")?;
+let collection = Collection::open("runs/example-v3")?;
 let datasets = collection.find(&Filter {
     provider: Some("inmet"),
     station: Some("A001"),
@@ -82,7 +82,7 @@ Grid axes retain coordinate order, including descending latitude. Missing values
 are `None`, distinct from valid zero and absent timestamps. Signed and
 fractional values are retained. Unsupported nonfinite measurements are rejected.
 
-`Selection` accepts inclusive source timestamp bounds and half-open index ranges
+`Selection` accepts inclusive native time bounds and half-open index ranges
 on named numeric axes. For example `axes.insert("latitude".into(), 2..5)` selects
 three latitude coordinates. Values and masks are read through native HDF5
 hyperslabs. Unknown axes and out-of-range slices fail, including when the selected
@@ -91,20 +91,28 @@ time range is empty. `visit` passes one selected artifact window at a time;
 
 ## Time representation
 
-`time_label` retains source date-only, wall-time or offset-bearing text, including
-fractional seconds. There is no chosen destination timezone and no automatic
-aggregation or resampling. The numerical `time` coordinate is signed i64
-nanoseconds since 1970-01-01: an offset-bearing timestamp identifies its original
-instant; an unzoned label encodes its source wall-clock fields without assigning
-a timezone. The dataset's `time_basis` records how its source is interpreted.
-Unzoned data from different time bases must not be implicitly aligned.
+`Dataset.time_basis` is typed: `OffsetTimestamps`, `LocalDateTime { timezone }`
+or `CalendarDate { observation_day }`. Timezones are fixed offsets in seconds
+east of UTC or IANA names. The registry stores these as separate columns;
+offset-bearing labels cannot also carry a metadata timezone.
 
-Labels must be parseable ISO dates or timestamps and strictly ascending within a
-block by their numeric key. The supported nanosecond coordinate range is
-approximately 1678–2261. Equivalent offset-bearing instants have the same sample
-key. Changing an offset without changing a clock label identifies a different
-instant. Bounds for known-offset series should include an offset; date-only or
-unzoned bounds use their own calendar fields.
+`time_label` retains native labels and fractional precision. Offset timestamps
+have an i64 `time` coordinate in nanoseconds since the UTC epoch. Local clocks
+and dates use a dimensionless `sample` index and retain their time declaration
+in metadata; they have no UTC epoch coordinate. Store never resolves local
+clocks into instants. Analysis uses [the single `align_time` API](time.md).
+
+Labels must agree with the dataset's time kind and be strictly ascending within
+a block. Native local clocks and dates sort by calendar fields; offset timestamps
+sort by instant. Timestamp indexes support approximately 1678–2261; calendar
+dates use day indexes. Equivalent offset instants share a sample key. Repeated
+wall clocks across a DST fallback require source offsets to remain distinct.
+
+`Selection` bounds must have the dataset's native time kind: offsets for
+`OffsetTimestamps`, unzoned date-times for `LocalDateTime`, and dates for
+`CalendarDate`. There is no inferred timezone for bounds. To select by instants
+across time kinds, use offset-bearing `analysis::TimeSelection` bounds with
+`align_time`, after reading the native blocks.
 
 ## Append and replacement
 
@@ -113,8 +121,10 @@ timestamps the incoming value wins, including `None`; samples not returned in
 the new block remain. Overlapping files are rewritten and removed after the new
 files are registered. There is no history of superseded measurements. Dataset
 identity/measurement definitions and spatial axes must agree across appends;
-station metadata and extra measurement attributes can be updated without
-creating a new dataset.
+station metadata and descriptive measurement attributes can be updated without
+creating a new dataset. Time-interpretation fields (`time_basis`, `interval_start`,
+`interval_seconds`, `timestamp_position`) must match, so an append cannot
+reinterpret older samples.
 
 Files contain at most 65,536 time labels, targeting roughly one million value
 cells per file (a single larger frame stays intact). Appending means adding
@@ -124,7 +134,7 @@ Array files are installed before a SQLite transaction selects them.
 
 `create` requires a new registry. `open` is read-only; `open_writable` opens an
 existing collection. No migration or import of the old observation database is
-provided. Schema 1 registries are also rejected with fresh-collection/re-import
+provided. Schema 1 and 2 registries are also rejected with fresh-collection/re-import
 guidance and are left unchanged. Use fresh collections. `scratch/history.sqlite` is never opened by
 these APIs.
 

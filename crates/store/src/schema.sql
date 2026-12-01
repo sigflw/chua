@@ -1,5 +1,5 @@
 PRAGMA foreign_keys=ON;
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 
 CREATE TABLE station (
     provider TEXT NOT NULL,
@@ -22,8 +22,21 @@ CREATE TABLE dataset (
     variable TEXT NOT NULL,
     units TEXT NOT NULL,
     statistic TEXT NOT NULL,
-    time_basis TEXT NOT NULL,
+    time_kind TEXT NOT NULL CHECK(time_kind IN ('offset_timestamps','local_datetime','calendar_date')),
+    utc_offset_seconds INTEGER CHECK(utc_offset_seconds BETWEEN -86399 AND 86399),
+    timezone_name TEXT,
+    day_start TEXT,
+    day_label TEXT CHECK(day_label IN ('start_date','end_date')),
     directory TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    CHECK(utc_offset_seconds IS NULL OR timezone_name IS NULL),
+    CHECK(
+      (time_kind='offset_timestamps' AND utc_offset_seconds IS NULL AND timezone_name IS NULL AND day_start IS NULL AND day_label IS NULL) OR
+      (time_kind='local_datetime' AND (utc_offset_seconds IS NOT NULL OR timezone_name IS NOT NULL) AND day_start IS NULL AND day_label IS NULL) OR
+      (time_kind='calendar_date' AND (
+        (utc_offset_seconds IS NULL AND timezone_name IS NULL AND day_start IS NULL AND day_label IS NULL) OR
+        ((utc_offset_seconds IS NOT NULL OR timezone_name IS NOT NULL) AND day_start IS NOT NULL AND day_label IS NOT NULL)
+      ))
+    ),
     FOREIGN KEY(provider,station_code) REFERENCES station(provider,code)
 );
 CREATE INDEX dataset_lookup ON dataset(provider,product,station_code,variable);

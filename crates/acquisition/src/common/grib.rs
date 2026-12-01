@@ -147,7 +147,7 @@ pub(crate) fn read(
                 variable: "rain".into(),
                 units: units.into(),
                 statistic: "accumulation".into(),
-                time_basis: "UTC".into(),
+                time_basis: chua_store::TimeBasis::OffsetTimestamps,
                 attributes,
             },
             block: Block {

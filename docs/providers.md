@@ -11,6 +11,20 @@ by ANA XML and BNDMET. INMET, ANA HidroWeb and ONS can discover/select all stati
 available in their respective sources. All-station operation has not been
 qualified nationwide.
 
+Timestamp labels with offsets are authoritative. ANA telemetry JSON/XML and
+BNDMET local clock labels require `--source-timezone -03:00` or an IANA name
+such as `--source-timezone America/Sao_Paulo`; use the declaration established
+for your source. No zone is guessed. Supplying this option for offset-bearing
+labels fails. Conventional ANA dates remain dates; the option applies only to
+rows with source clock labels. A rain-only ZIP selection skips unselected
+clock-based products before parsing them.
+
+INMET automatic, IMERG and forecasts provide UTC timestamps. ONS hourly keeps
+its declared `America/Sao_Paulo` zone in metadata. These routes reject an extra
+`--source-timezone` declaration. BNDMET epoch-millisecond records are absolute
+instants and produce UTC labels. See [time declarations and alignment](time.md)
+for analysis conversion and observation-day requirements.
+
 | Source | Measurements | Representation |
 | --- | --- | --- |
 | `ana-conventional` | `rain`, `level`, `flow` | Daily native date or source-hour labels; distinct methods, measurement types and provider consistency levels remain distinct datasets |

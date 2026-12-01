@@ -554,7 +554,7 @@ pub fn parse_csv(
             v.code,
             v.unit,
             v.statistic,
-            "UTC",
+            chua_store::TimeBasis::OffsetTimestamps,
         );
         // mB and hPa are identical pressure units; only their spelling is canonicalized.
         builder
@@ -761,5 +761,6 @@ pub(crate) fn fetch(
 }
 
 pub(crate) fn validate(request: &crate::Request) -> anyhow::Result<()> {
+    request.reject_source_timezone()?;
     request.variables(&VARIABLES.iter().map(|v| v.code).collect::<Vec<_>>())
 }

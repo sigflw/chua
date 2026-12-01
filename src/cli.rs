@@ -73,6 +73,12 @@ struct Intake {
     bbox: Option<[f64; 4]>,
     #[arg(long)]
     cycle: Option<DateTime<Utc>>,
+    #[arg(
+        long,
+        help = "Timezone for source clock labels without an offset (fixed offset or IANA zone)",
+        allow_hyphen_values = true
+    )]
+    source_timezone: Option<chua::store::Timezone>,
     #[arg(long, default_value = "runs/downloads")]
     downloads: PathBuf,
 }
@@ -82,9 +88,12 @@ struct Window {
     location: Location,
     #[arg(long)]
     dataset: String,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Inclusive bound in the dataset's native time kind (offset timestamp, local clock or date)"
+    )]
     start: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Inclusive bound in the dataset's native time kind")]
     end: Option<String>,
     #[arg(long,value_parser=parse_axis,help="Half-open named coordinate index range, e.g. latitude=2:5")]
     axis: Vec<(String, Range<usize>)>,
@@ -185,6 +194,7 @@ impl Intake {
             variables,
             bbox: self.bbox,
             cycle: self.cycle,
+            source_timezone: self.source_timezone.clone(),
         })
     }
 }
@@ -321,7 +331,7 @@ mod tests {
                 variable: variable.into(),
                 units: units.into(),
                 statistic: "as_published".into(),
-                time_basis: "as_published".into(),
+                time_basis: chua::store::TimeBasis::OffsetTimestamps,
                 attributes: BTreeMap::new(),
             };
             collection

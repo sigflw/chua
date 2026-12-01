@@ -26,6 +26,7 @@ pub fn parse(
         .trim(csv::Trim::All)
         .from_reader(bytes);
     let mut builders = BTreeMap::new();
+    let timezone: chua_store::Timezone = "America/Sao_Paulo".parse()?;
     for row in csv.deserialize::<OnsRow>() {
         let row = row?;
         if !reservoirs.is_empty() && !reservoirs.contains(&row.id_reservatorio) {
@@ -53,7 +54,9 @@ pub fn parse(
                     variable,
                     "m3/s",
                     "as_published",
-                    "America/Sao_Paulo",
+                    chua_store::TimeBasis::LocalDateTime {
+                        timezone: timezone.clone(),
+                    },
                 )
             });
             // Source 23:59 labels, negative measurements and fractional values stay intact.
@@ -105,5 +108,6 @@ fn download_at(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>,
     read_response(send(client.get(url))?, 64 * 1024 * 1024)
 }
 pub(crate) fn validate(request: &crate::Request) -> anyhow::Result<()> {
+    request.reject_source_timezone()?;
     request.variables(&["inflow", "outflow"])
 }

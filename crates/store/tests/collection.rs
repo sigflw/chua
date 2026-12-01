@@ -1,4 +1,4 @@
-use chua_store::{Axis, Block, Collection, Dataset, Selection};
+use chua_store::{Axis, Block, Collection, Dataset, Selection, TimeBasis};
 use std::collections::BTreeMap;
 
 fn directory() -> tempfile::TempDir {
@@ -15,7 +15,7 @@ fn dataset() -> Dataset {
         variable: "temperature".into(),
         units: "degree_C".into(),
         statistic: "reading".into(),
-        time_basis: "source_wall_time".into(),
+        time_basis: TimeBasis::OffsetTimestamps,
         attributes: BTreeMap::new(),
     }
 }
@@ -125,7 +125,8 @@ fn native_time_and_spatial_slices_have_correct_coordinate_value_alignment() {
 fn failed_appends_leave_existing_collection_unchanged() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();
-    let d = dataset();
+    let mut d = dataset();
+    d.time_basis = TimeBasis::calendar_dates();
     let valid = block(&["2025-01-01"], vec![Some(2.0)]);
     c.append(&d, &valid).unwrap();
     let mut invalid = valid.clone();
@@ -196,7 +197,8 @@ fn offset_instants_are_distinct_and_metadata_is_current() {
 fn empty_slices_preserve_selected_coordinates_and_validate_axes() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();
-    let d = dataset();
+    let mut d = dataset();
+    d.time_basis = TimeBasis::calendar_dates();
     let mut b = block(&["2025-01-01"], vec![Some(1.0), Some(2.0)]);
     b.axes = vec![Axis {
         name: "x".into(),

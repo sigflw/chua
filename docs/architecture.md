@@ -7,7 +7,7 @@ export. A thin CLI and the root `chua` library compose the three crates.
 | --- | --- |
 | `chua-store` | Typed stations, dataset definitions, relational registry, meaningful artifact names, NetCDF encoding, current-value append/replacement, window reads and CSV export |
 | `chua-acquisition` | Provider clients, source catalogs, parsers, request windows and acquisition into a collection |
-| `chua-analysis` | Streaming count/missing/minimum/maximum/mean over explicit dataset selections |
+| `chua-analysis` | Explicit timezone alignment and streaming count/missing/minimum/maximum/mean over dataset selections |
 
 Acquisition and analysis depend on store; store depends on neither of them.
 The root library exposes each crate. Clients such as `mgb-ops` can use these
@@ -23,14 +23,16 @@ local replacements, QC flags, recipes, run caches, input sets or assistant state
 Its registry is independent of observations and supports station series and
 numeric multidimensional grids through the same dataset/block interface.
 `station` stores typed provider/code identities and optional metadata. `dataset`
-stores individual measurement columns and its directory. `dataset_attribute`
+stores individual measurement columns, typed time declarations and its directory. `dataset_attribute`
 stores route-specific properties one per row, and `artifact` indexes NetCDF files.
 The registry does not serialize complete dataset definitions into a text column.
 `Dataset.station` is an optional typed `Station`; station facts are shared across
 the provider's datasets and are not stored as string-valued dataset attributes.
 
 NetCDF values are row-major with time first and zero or more named numeric axes.
-Original source time labels accompany the numeric time coordinate. Store uses
+Original source time labels accompany the sample dimension. Offset-bearing
+timestamps also have a numeric UTC instant coordinate; local clocks and calendar
+dates have a plain sample index. Store uses
 `rust-hdf5` for NetCDF-4/HDF5 writing and native hyperslab reads. Its encoding
 uses NetCDF dimension scales adapted from `mgb-ops`; it does not import that
 application's broader private store framework.
@@ -72,8 +74,13 @@ a whole collection.
 
 The CLI accepts source dates rather than a database timezone. Incremental CLI
 retrieval resumes from stored samples and rereads the boundary day; it does not
-record successful empty requests. Conversion, resampling and multi-source time
-alignment are explicit downstream operations and are not implemented here.
+record successful empty requests. `analysis::align_time` is the single conversion
+path from native labels to instants in a requested timezone. It uses embedded
+offsets or declared source zones, resolves named zones with historical DST rules,
+and rejects ambiguous/nonexistent local clocks. Calendar dates require an explicit
+observation day and become intervals. Conversion preserves values, precision,
+coordinates and declared source intervals; aggregation, resampling and joining
+multiple series remain downstream operations. See [time behavior](time.md).
 
 See [collection layout and APIs](collections.md). Additional exporters and
 analytical functions are future work, not current commands.

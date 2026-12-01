@@ -7,6 +7,7 @@ description = "Windowed analysis of provider data collections"
 [dependencies]
 anyhow.workspace = true
 chua-store.workspace = true
+chrono.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
