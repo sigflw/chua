@@ -221,6 +221,11 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
         .unwrap_or("time");
     let time = Array::async_open(store.clone(), &path(time_name)).await?;
     let units = attribute(&time, "units").unwrap_or_else(|| time.data_type().to_string());
+    ensure!(
+        time.attributes().get("scale_factor").is_none()
+            && time.attributes().get("add_offset").is_none(),
+        "packed time coordinates are unsupported"
+    );
     let calendar = attribute(&time, "calendar").unwrap_or_else(|| "standard".into());
     let times = if time.data_type().is::<data_type::NumpyDateTime64DataType>() {
         time.async_retrieve_array_subset::<Vec<DateTime<Utc>>>(&time.subset_all())
@@ -278,6 +283,11 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
             coord.shape() == [array.shape()[i]],
             "coordinate {name} must be one dimensional"
         );
+        ensure!(
+            coord.attributes().get("scale_factor").is_none()
+                && coord.attributes().get("add_offset").is_none(),
+            "packed numeric coordinates are unsupported"
+        );
         let values = numeric(&coord, &coord.subset_all()).await?;
         let units = attribute(&coord, "units").unwrap_or_else(|| "1".into());
         let selected = match name.as_str() {
@@ -327,6 +337,17 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
     ensure!(
         lat && lon,
         "field requires latitude and longitude dimensions"
+    );
+    let time_metadata = serde_json::to_value(time.metadata())?;
+    if let Some(dtype) = time_metadata.get("data_type") {
+        dataset
+            .attributes
+            .insert("source_time_data_type".into(), dtype.to_string());
+    }
+    let ticks = TimeBasis::OffsetTimestamps.keys(&times)?;
+    ensure!(
+        ticks.windows(2).all(|w| w[0] < w[1]),
+        "Zarr time coordinates must be distinct and ascending"
     );
     dataset.variable = variable.into();
     dataset.units = attribute(&array, "units").context("field requires published units")?;
@@ -660,6 +681,7 @@ mod tests {
                 scalar_batches[0].block.times,
                 ["2000-01-01T00:00:00.000000001Z"]
             );
+            assert!(scalar_batches[0].dataset.attributes["source_time_data_type"].contains("ns"));
             assert_eq!(scalar_batches[0].block.values, [Some(4.), None, Some(6.)]);
             Ok(())
         })
