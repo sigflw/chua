@@ -1,9 +1,13 @@
 //! HidroWeb conventional daily CSV parsing, extracted from the original importer.
+use crate::providers::ana::hidroweb::{
+    self, PortalConfig, RequestRateLimiter, fetch_public_authenticated_json,
+};
 use crate::{Batch, DateRange, SeriesBuilder};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Datelike, NaiveDate};
 use csv::{ReaderBuilder, StringRecord};
 use encoding_rs::WINDOWS_1252;
+use std::fs::File;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::Read,
@@ -719,4 +723,172 @@ fn parse_value(raw_value: &str) -> Result<Option<f64>> {
         .with_context(|| "ANA source contains a nonnumeric measurement")?;
     ensure!(parsed.is_finite(), "ANA source measurement is not finite");
     Ok(Some(parsed))
+}
+
+pub(crate) fn import_file(
+    request: &crate::Request,
+    path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    let code = request.station()?;
+    if path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
+    {
+        let warnings = parse_zip(File::open(path)?, code, request.range, &mut *emit)?;
+        Ok(warnings)
+    } else {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let variable = if name.to_ascii_lowercase().contains("chuvas") {
+            "rain"
+        } else if name.to_ascii_lowercase().contains("cotas") {
+            "level"
+        } else if name.to_ascii_lowercase().contains("vazoes") {
+            "flow"
+        } else {
+            bail!("name ANA CSV as Chuvas.csv, Cotas.csv or Vazoes.csv")
+        };
+        let (batches, warnings) = parse_csv(&std::fs::read(path)?, code, variable, request.range)?;
+        for batch in batches {
+            emit(batch)?;
+        }
+        Ok(warnings)
+    }
+}
+
+const API: &str = "https://www.snirh.gov.br/hidroweb/rest/api/";
+
+pub(crate) fn fetch(
+    request: &crate::Request,
+    _path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    let client = hidroweb::portal_client()?;
+    let mut limiter = RequestRateLimiter::default();
+    let portal = PortalConfig::load(&client, "fetch", &mut limiter)?;
+    let mut warnings_out = Vec::new();
+
+    let catalog = if request.stations.is_empty() {
+        conventional_codes(&client, &portal, &mut limiter)?
+    } else {
+        request
+            .stations
+            .iter()
+            .map(|s| (s.clone(), chua_store::Station::new("ana", s)))
+            .collect()
+    };
+    for (code, metadata) in catalog {
+        let url = format!(
+            "{API}documento/download/files?codigoestacao={code}&tipodocumento=csv&forcenewfiles=N"
+        );
+        let bytes = fetch_public_authenticated_json(
+            &client,
+            &portal,
+            "fetch",
+            &mut limiter,
+            &url,
+            64 * 1024 * 1024,
+            "downloading ANA conventional archive",
+        )?;
+        let warnings = parse_zip(
+            std::io::Cursor::new(bytes),
+            &code,
+            request.range,
+            |mut batch| {
+                batch.dataset.station = Some(metadata.clone());
+                emit(batch)
+            },
+        )?;
+        warnings_out.extend(warnings);
+    }
+
+    Ok(warnings_out)
+}
+fn conventional_codes(
+    client: &reqwest::blocking::Client,
+    portal: &PortalConfig,
+    limiter: &mut RequestRateLimiter,
+) -> Result<BTreeMap<String, chua_store::Station>> {
+    let mut codes = std::collections::BTreeMap::new();
+    let mut total = None;
+    for page in 0..1000 {
+        let url = format!(
+            "https://www.snirh.gov.br/hidroweb/rest/api/dadosHistoricos?page={page}&size=100"
+        );
+        let bytes = fetch_public_authenticated_json(
+            client,
+            portal,
+            "catalog",
+            limiter,
+            &url,
+            4 * 1024 * 1024,
+            "loading ANA conventional catalog",
+        )?;
+        let v: serde_json::Value = serde_json::from_slice(&bytes)?;
+        total = Some(
+            v["totalElements"]
+                .as_u64()
+                .context("missing ANA catalog total")?,
+        );
+        for row in v["content"]
+            .as_array()
+            .context("missing ANA catalog content")?
+        {
+            let id = &row["id"];
+            let id = id
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| id.as_u64().map(|n| n.to_string()))
+                .context("invalid ANA station code")?;
+            ensure!(
+                !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()),
+                "invalid ANA station code"
+            );
+            let text = |key: &str| {
+                row.get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            };
+            let number = |key: &str| -> Result<Option<f64>> {
+                match row.get(key).filter(|v| !v.is_null()) {
+                    None => Ok(None),
+                    Some(v) => {
+                        let n = v
+                            .as_f64()
+                            .or_else(|| v.as_str()?.parse().ok())
+                            .context("invalid ANA station coordinate")?;
+                        ensure!(n.is_finite(), "nonfinite ANA station coordinate");
+                        Ok(Some(n))
+                    }
+                }
+            };
+            let metadata = chua_store::Station {
+                provider: "ana".into(),
+                code: id.clone(),
+                name: text("nome"),
+                municipality: text("nomeMunicipio"),
+                uf: text("nomeEstado"),
+                latitude: number("latitude")?,
+                longitude: number("longitude")?,
+                elevation_m: number("altitude")?,
+                ..Default::default()
+            };
+            ensure!(
+                codes.insert(id, metadata).is_none(),
+                "duplicate ANA catalog station"
+            );
+        }
+        if v["last"]
+            .as_bool()
+            .context("missing ANA catalog last flag")?
+        {
+            break;
+        }
+    }
+    ensure!(total == Some(codes.len() as u64), "incomplete ANA catalog");
+    Ok(codes)
+}
+pub(crate) fn validate(request: &crate::Request) -> anyhow::Result<()> {
+    super::validate_stations(request)?;
+    request.variables(&["rain", "level", "flow"])
 }

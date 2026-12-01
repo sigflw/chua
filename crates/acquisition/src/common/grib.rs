@@ -1,48 +1,9 @@
-//! Native precipitation grids. No deaccumulation, hourly aggregation or unit conversion.
-use crate::{Batch, ForecastProvider};
+use crate::Batch;
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use chua_store::{Axis, Block, Dataset};
 use std::{collections::BTreeMap, path::Path};
 use terrio::{FloatReadOptions, Window, open_raster_lazy};
-
-pub fn imerg(path: &Path, time: DateTime<Utc>, bbox: [f64; 4]) -> Result<Batch> {
-    validate_bbox(bbox)?;
-    let field = crate::imerg::read_imerg_granule(path, bbox).map_err(anyhow::Error::msg)?;
-    let id = format!("nasa/imerg-early/precipitation_rate/{}", bbox_key(bbox));
-    let mut attributes = BTreeMap::new();
-    attributes.insert("interval_seconds".into(), "1800".into());
-    attributes.insert("timestamp_position".into(), "interval_start".into());
-    Ok(Batch {
-        dataset: Dataset {
-            id,
-            provider: "nasa".into(),
-            product: "imerg-early-v07".into(),
-            station: None,
-            variable: "precipitation_rate".into(),
-            units: "mm/hr".into(),
-            statistic: "mean".into(),
-            time_basis: "UTC".into(),
-            attributes,
-        },
-        block: Block {
-            times: vec![time.to_rfc3339()],
-            axes: vec![
-                Axis {
-                    name: "latitude".into(),
-                    units: "degrees_north".into(),
-                    values: field.latitudes,
-                },
-                Axis {
-                    name: "longitude".into(),
-                    units: "degrees_east".into(),
-                    values: field.longitudes,
-                },
-            ],
-            values: field.rates,
-        },
-    })
-}
 pub(crate) fn validate_bbox(b: [f64; 4]) -> Result<()> {
     ensure!(
         b.iter().all(|v| v.is_finite())
@@ -56,12 +17,19 @@ pub(crate) fn validate_bbox(b: [f64; 4]) -> Result<()> {
     );
     Ok(())
 }
-fn bbox_key(b: [f64; 4]) -> String {
+pub(crate) fn bbox_key(b: [f64; 4]) -> String {
     b.map(|v| v.to_string()).join(",")
 }
 
 /// Read surface precipitation messages as published, retaining each accumulation start.
-pub fn forecast(path: &Path, provider: ForecastProvider, bbox: [f64; 4]) -> Result<Vec<Batch>> {
+pub(crate) fn read(
+    path: &Path,
+    bbox: [f64; 4],
+    name: &str,
+    model: &str,
+    units: &str,
+    validate: fn(&[i64], &str) -> Result<()>,
+) -> Result<Vec<Batch>> {
     validate_bbox(bbox)?;
     validate_grids(path)?;
     let mut raster = open_raster_lazy(path.to_str().context("non-UTF8 GRIB path")?)
@@ -136,26 +104,7 @@ pub fn forecast(path: &Path, provider: ForecastProvider, bbox: [f64; 4]) -> Resu
                 && assembled[23] == 1,
             "unsupported surface precipitation message"
         );
-        let units = match provider {
-            ForecastProvider::Ecmwf => {
-                ensure!(
-                    assembled[0] == 1
-                        && assembled[1] == 193
-                        && get("GRIB_IDS")?.contains("CENTER=98("),
-                    "unexpected ECMWF parameter"
-                );
-                "m"
-            }
-            ForecastProvider::Noaa => {
-                ensure!(
-                    assembled[0] == 1
-                        && assembled[1] == 8
-                        && get("GRIB_IDS")?.contains("CENTER=7("),
-                    "unexpected NOAA parameter"
-                );
-                "kg m^-2"
-            }
-        };
+        validate(&assembled, get("GRIB_IDS")?)?;
         let cycle =
             DateTime::from_timestamp(number("GRIB_REF_TIME")?, 0).context("invalid GRIB cycle")?;
         let valid = DateTime::from_timestamp(number("GRIB_VALID_TIME")?, 0)
@@ -168,10 +117,6 @@ pub fn forecast(path: &Path, provider: ForecastProvider, bbox: [f64; 4]) -> Resu
             start >= 0 && valid >= interval_start,
             "invalid GRIB interval"
         );
-        let (name, model) = match provider {
-            ForecastProvider::Ecmwf => ("ecmwf", "ifs"),
-            ForecastProvider::Noaa => ("noaa", "gfs"),
-        };
         let id = format!(
             "{name}/{model}/{}/start{start}/{}",
             cycle.format("%Y%m%dT%H%M%SZ"),

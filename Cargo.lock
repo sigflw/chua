@@ -261,7 +261,6 @@ dependencies = [
  "chrono",
  "chua-acquisition",
  "chua-analysis",
- "chua-export",
  "chua-store",
  "clap",
  "rust-hdf5",
@@ -300,20 +299,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "chua-export"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chua-store",
- "csv",
-]
-
-[[package]]
 name = "chua-store"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "csv",
  "rusqlite",
  "rust-hdf5",
  "serde",

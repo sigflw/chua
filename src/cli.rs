@@ -143,7 +143,7 @@ impl Intake {
                             || e.dataset
                                 .station
                                 .as_ref()
-                                .is_some_and(|s| stations.contains(s)))
+                                .is_some_and(|s| stations.contains(&s.code)))
                         && (variables.is_empty() || variables.contains(&e.dataset.variable))
                 })
                 .collect();
@@ -158,10 +158,12 @@ impl Intake {
             for station in &stations {
                 for variable in &variables {
                     ensure!(
-                        entries
-                            .iter()
-                            .any(|e| e.dataset.station.as_ref() == Some(station)
-                                && &e.dataset.variable == variable),
+                        entries.iter().any(|e| e
+                            .dataset
+                            .station
+                            .as_ref()
+                            .is_some_and(|s| &s.code == station)
+                            && &e.dataset.variable == variable),
                         "latest has no data for {station}/{variable}"
                     );
                 }
@@ -257,14 +259,9 @@ pub fn run() -> Result<()> {
                     "CSV output needs a CSV destination"
                 );
                 let file = File::options().write(true).create_new(true).open(path)?;
-                chua::export::csv(&collection, &window.dataset, &selection, file)?;
+                collection.export_csv(&window.dataset, &selection, file)?;
             } else {
-                chua::export::csv(
-                    &collection,
-                    &window.dataset,
-                    &selection,
-                    std::io::stdout().lock(),
-                )?;
+                collection.export_csv(&window.dataset, &selection, std::io::stdout().lock())?;
             }
         }
         Command::Summary(window) => {
@@ -320,7 +317,7 @@ mod tests {
                 id: format!("ana/{station}/{variable}"),
                 provider: "ana".into(),
                 product: "telemetry-xml".into(),
-                station: Some(station.into()),
+                station: Some(chua::store::Station::new("ana", station)),
                 variable: variable.into(),
                 units: units.into(),
                 statistic: "as_published".into(),

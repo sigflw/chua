@@ -1,11 +1,15 @@
 //! INMET automatic annual archive parser, using the original verified column mappings.
 use crate::{Batch, DateRange, SeriesBuilder};
 use anyhow::{Context, Result, bail, ensure};
+use chrono::Datelike;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use chua_store::Station;
+use std::fs::File;
 use std::{
     collections::HashSet,
     io::{self, Read},
 };
+use std::{io::Seek, time::Duration};
 #[derive(Clone, Copy)]
 pub struct Variable {
     pub code: &'static str,
@@ -13,17 +17,6 @@ pub struct Variable {
     pub interval: &'static str,
     pub statistic: &'static str,
     pub description: &'static str,
-}
-#[derive(Default)]
-struct Station {
-    code: String,
-    name: Option<String>,
-    region: Option<String>,
-    uf: Option<String>,
-    latitude: Option<f64>,
-    longitude: Option<f64>,
-    elevation_m: Option<f64>,
-    founded_on: Option<String>,
 }
 const MAX_ENTRY_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ARCHIVE_DECOMPRESSED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -447,8 +440,10 @@ pub fn parse_csv(
         .from_reader(bounded_reader);
     let mut record = csv::ByteRecord::new();
     let mut station = Station {
+        provider: "inmet".into(),
         code: String::new(),
         name: None,
+        municipality: None,
         region: None,
         uf: None,
         latitude: None,
@@ -570,19 +565,8 @@ pub fn parse_csv(
             .dataset
             .attributes
             .insert("interval".into(), v.interval.into());
-        for (name, value) in [
-            ("name", station.name.clone()),
-            ("region", station.region.clone()),
-            ("uf", station.uf.clone()),
-            ("founded_on", station.founded_on.clone()),
-            ("latitude", station.latitude.map(|v| v.to_string())),
-            ("longitude", station.longitude.map(|v| v.to_string())),
-            ("elevation_m", station.elevation_m.map(|v| v.to_string())),
-        ] {
-            if let Some(value) = value {
-                builder.dataset.attributes.insert(name.into(), value);
-            }
-        }
+        builder.dataset.station = Some(station.clone());
+
         builders.push((*column, builder));
     }
     let mut rows = 0;
@@ -677,7 +661,7 @@ pub fn parse_zip(
         }
         for batch in batches {
             if let Some(station) = &batch.dataset.station {
-                found.insert(station.clone());
+                found.insert(station.code.clone());
             }
             emit(batch)?;
         }
@@ -687,4 +671,95 @@ pub fn parse_zip(
         "INMET archive contains no station CSV files"
     );
     Ok(found)
+}
+
+pub(crate) fn import_file(
+    request: &crate::Request,
+    path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    let stations = (!request.stations.is_empty())
+        .then(|| request.stations.iter().cloned().collect::<HashSet<_>>());
+    if path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
+    {
+        let found = parse_zip(
+            File::open(path)?,
+            stations.as_ref(),
+            request.range,
+            &mut *emit,
+        )?;
+        if let Some(stations) = stations {
+            for station in stations {
+                ensure!(
+                    found.contains(&station),
+                    "INMET archive has no CSV for {station}"
+                );
+            }
+        }
+    } else {
+        for batch in parse_csv(
+            File::open(path)?,
+            &path.to_string_lossy(),
+            stations.as_ref(),
+            request.range,
+        )? {
+            emit(batch)?;
+        }
+    }
+
+    Ok(Vec::new())
+}
+
+pub(crate) fn fetch(
+    request: &crate::Request,
+    path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(600))
+        .build()?;
+    let stations = (!request.stations.is_empty())
+        .then(|| request.stations.iter().cloned().collect::<HashSet<_>>());
+    let mut found = HashSet::new();
+    for year in request.range.start.year()..=request.range.end.year() {
+        ensure!(year >= 2000, "INMET automatic archives start in 2000");
+        let mut file = tempfile::NamedTempFile::new_in(path)?;
+        let response = client
+            .get(format!(
+                "https://portal.inmet.gov.br/uploads/dadoshistoricos/{year}.zip"
+            ))
+            .send()
+            .map_err(|e| e.without_url())?
+            .error_for_status()
+            .map_err(|e| e.without_url())?;
+        let bytes = std::io::copy(&mut response.take(4 * 1024 * 1024 * 1024 + 1), &mut file)?;
+        ensure!(
+            bytes <= 4 * 1024 * 1024 * 1024,
+            "INMET archive exceeds download limit"
+        );
+        file.rewind()?;
+        found.extend(parse_zip(
+            file.as_file_mut(),
+            stations.as_ref(),
+            request.range,
+            &mut *emit,
+        )?);
+    }
+    if let Some(stations) = stations {
+        for station in stations {
+            ensure!(
+                found.contains(&station),
+                "INMET archives have no CSV for {station}"
+            );
+        }
+    }
+
+    Ok(Vec::new())
+}
+
+pub(crate) fn validate(request: &crate::Request) -> anyhow::Result<()> {
+    request.variables(&VARIABLES.iter().map(|v| v.code).collect::<Vec<_>>())
 }

@@ -3,7 +3,9 @@
 CHUA retrieves provider data into a collection of NetCDF artifacts, indexed by
 `registry.sqlite`. Rust consumers can discover datasets, append observations,
 read time and spatial slices, compute summaries, and export selections as CSV.
-The CLI uses the same libraries.
+The CLI uses the same libraries. Artifacts are organized by semantic dataset ID,
+for example `data/inmet/automatic/A001/rain/2025-01-01T000000Z--2025-01-01T010000Z.nc`.
+Published names contain no random suffix or checksum.
 
 Source values and time labels are retained. The application does not shift data
 into an operation timezone, aggregate observations into hourly bins, round water
@@ -18,15 +20,15 @@ An offline example using a retained provider fixture:
 cargo run -- import --source inmet-automatic \
   --file tests/fixtures/inmet-2025-a001.csv \
   --stations A001 --start 2025-01-01 --end 2025-01-01 \
-  --collection runs/example
+  --collection runs/example-v2
 
-cargo run -- list --collection runs/example
+cargo run -- list --collection runs/example-v2
 
-cargo run -- export --collection runs/example \
+cargo run -- export --collection runs/example-v2 \
   --dataset inmet/automatic/A001/rain \
   --start 2025-01-01T01:00:00Z --format csv
 
-cargo run -- summary --collection runs/example \
+cargo run -- summary --collection runs/example-v2 \
   --dataset inmet/automatic/A001/rain
 ```
 
@@ -69,9 +71,11 @@ live endpoints or nationwide acquisition. See [provider behavior](docs/providers
 
 ## Rust libraries
 
-The workspace contains `chua-store`, `chua-acquisition`, `chua-analysis` and
-`chua-export`. The root `chua` library re-exports them as `store`, `acquisition`,
-`analysis` and `export`. Consumers can depend on just the crates they use.
+The workspace contains `chua-store`, `chua-acquisition` and `chua-analysis`.
+The root `chua` library re-exports them as `store`, `acquisition` and `analysis`.
+Store owns CSV export through `Collection::export_csv`. Consumers can depend on
+just the crates they use. Acquisition exposes one module per provider route
+under `acquisition::providers`.
 See [architecture](docs/architecture.md) and [collection APIs and layout](docs/collections.md).
 
 CSV export is implemented. TIFF, Zarr and Parquet export are not yet implemented.
@@ -79,8 +83,10 @@ Model workflows, operational corrections, run management and integration of
 `mgb-ops` callers remain outside these libraries. The sibling `mgb-ops` checkout
 has not been changed.
 
-Use a new collection; previous observation SQLite databases are not imported or
-migrated. `scratch/history.sqlite` remains a read-only reference. Repository
+Use a new collection. Registry schema 2 stores typed station metadata and
+individual dataset fields in relational tables. Schema 1 collections and previous
+observation SQLite databases are rejected with re-import guidance; they are not
+migrated or rewritten. `scratch/history.sqlite` remains a read-only reference. Repository
 examples, downloaded files and diagnostic outputs belong under ignored `runs/`.
 
 ```sh

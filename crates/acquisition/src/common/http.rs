@@ -1,0 +1,150 @@
+use anyhow::{Context, ensure};
+use reqwest::{
+    StatusCode,
+    blocking::{Client, RequestBuilder, Response},
+};
+use std::{error::Error, io::Read, time::Duration};
+#[derive(Debug)]
+pub(crate) enum ProviderError {
+    Unavailable(String),
+    Invalid(String),
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(message) | Self::Invalid(message) => f.write_str(message),
+        }
+    }
+}
+
+pub(crate) fn send(request: RequestBuilder) -> Result<Response, ProviderError> {
+    let response = request.send().map_err(|error| {
+        let error = error.without_url();
+        let mut detail = error.to_string();
+        let mut cause = error.source();
+        while let Some(error) = cause {
+            detail.push_str(&format!(": {error}"));
+            cause = error.source();
+        }
+        ProviderError::Unavailable(detail)
+    })?;
+    check_status(response)
+}
+pub(crate) fn check_status(response: Response) -> Result<Response, ProviderError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    if matches!(
+        status,
+        StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::REQUEST_TIMEOUT
+    ) || status.is_server_error()
+    {
+        return Err(ProviderError::Unavailable(format!(
+            "provider HTTP {status}"
+        )));
+    }
+    let retry = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| format!(" (Retry-After {v})"))
+        .unwrap_or_default();
+    Err(ProviderError::Invalid(format!(
+        "provider HTTP {status}{retry}"
+    )))
+}
+pub(crate) fn read_response(response: Response, limit: u64) -> Result<Vec<u8>, ProviderError> {
+    let mut bytes = Vec::new();
+    response
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| ProviderError::Unavailable(format!("provider response transfer: {e}")))?;
+    if bytes.len() as u64 > limit {
+        return Err(ProviderError::Invalid(
+            "provider response exceeds expected size".into(),
+        ));
+    }
+    Ok(bytes)
+}
+impl std::error::Error for ProviderError {}
+pub(crate) fn credential(name: &str, prefix: &str) -> anyhow::Result<reqwest::header::HeaderValue> {
+    let value = std::env::var(name).with_context(|| format!("set {name} for this source"))?;
+    ensure!(!value.trim().is_empty(), "empty {name}");
+    let mut header = reqwest::header::HeaderValue::from_str(&format!("{prefix}{}", value.trim()))
+        .with_context(|| format!("invalid {name}"))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+pub(crate) fn client(connect: u64, timeout: u64, redirects: bool) -> anyhow::Result<Client> {
+    Ok(Client::builder()
+        .connect_timeout(Duration::from_secs(connect))
+        .timeout(Duration::from_secs(timeout))
+        .user_agent("chua/0.1")
+        .redirect(if redirects {
+            reqwest::redirect::Policy::limited(10)
+        } else {
+            reqwest::redirect::Policy::none()
+        })
+        .build()?)
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+        time::{Duration, Instant},
+    };
+    pub fn response(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+        let mut bytes = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        )
+        .into_bytes();
+        for (key, value) in headers {
+            bytes.extend_from_slice(format!("{key}: {value}\r\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(body);
+        bytes
+    }
+    pub fn server(responses: Vec<Vec<u8>>) -> (String, thread::JoinHandle<Vec<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let worker = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in responses {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(10))
+                        }
+                        Err(error) => panic!("mock request did not arrive: {error}"),
+                    }
+                };
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                requests.push(
+                    BufReader::new(&socket)
+                        .lines()
+                        .map(Result::unwrap)
+                        .take_while(|s| !s.is_empty())
+                        .collect(),
+                );
+                socket.write_all(&response).unwrap();
+            }
+            requests
+        });
+        (url, worker)
+    }
+}

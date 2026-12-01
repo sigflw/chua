@@ -1,25 +1,18 @@
 //! Public HidroWeb telemetry catalog and native JSON measurements.
+use super::hidroweb;
 use crate::{
     Batch, DateRange, SeriesBuilder,
-    ana_hidroweb::{PortalConfig, RequestRateLimiter, fetch_public_authenticated_json},
+    providers::ana::hidroweb::{PortalConfig, RequestRateLimiter, fetch_public_authenticated_json},
 };
 use anyhow::{Context, Result, ensure};
+use chrono::Days;
+use chua_store::Station;
 use reqwest::{Url, blocking::Client};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 const CATALOG_PAGE_SIZE: usize = 100;
 const MAX_CATALOG_PAGES: usize = 1000;
 const MAX_CATALOG_STATIONS: usize = 100_000;
-#[derive(Clone, Debug)]
-struct Station {
-    code: String,
-    name: Option<String>,
-    municipality: Option<String>,
-    uf: Option<String>,
-    latitude: Option<f64>,
-    longitude: Option<f64>,
-    elevation_m: Option<f64>,
-}
 #[derive(Clone, Debug)]
 pub(crate) struct CatalogStation {
     pub(crate) id: String,
@@ -28,19 +21,7 @@ pub(crate) struct CatalogStation {
 }
 impl CatalogStation {
     pub(crate) fn describe(&self, batch: &mut Batch) {
-        let s = &self.station;
-        for (name, value) in [
-            ("name", s.name.clone()),
-            ("municipality", s.municipality.clone()),
-            ("uf", s.uf.clone()),
-            ("latitude", s.latitude.map(|v| v.to_string())),
-            ("longitude", s.longitude.map(|v| v.to_string())),
-            ("elevation_m", s.elevation_m.map(|v| v.to_string())),
-        ] {
-            if let Some(value) = value {
-                batch.dataset.attributes.insert(name.into(), value);
-            }
-        }
+        batch.dataset.station = Some(self.station.clone());
     }
 }
 
@@ -214,6 +195,7 @@ fn parse_catalog_station(value: &Value) -> Result<CatalogStation> {
         id,
         code: code.clone(),
         station: Station {
+            provider: "ana".into(),
             code,
             name: text_field(object, "nome"),
             municipality: text_field(object, "nomeMunicipio"),
@@ -221,6 +203,7 @@ fn parse_catalog_station(value: &Value) -> Result<CatalogStation> {
             latitude,
             longitude,
             elevation_m,
+            ..Default::default()
         },
     })
 }
@@ -381,4 +364,89 @@ pub fn parse(
         }
     }
     groups.into_values().map(SeriesBuilder::finish).collect()
+}
+
+pub(crate) fn import_file(
+    request: &crate::Request,
+    path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    let bytes = std::fs::read(path)?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let id = value
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.get("id"))
+        .context("ANA file has no internal station ID")?;
+    let id = id
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| id.as_u64().map(|v| v.to_string()))
+        .context("invalid internal ID")?;
+    for batch in parse(&bytes, request.station()?, &id, request.range)? {
+        emit(batch)?;
+    }
+
+    Ok(Vec::new())
+}
+
+const API: &str = "https://www.snirh.gov.br/hidroweb/rest/api/";
+
+pub(crate) fn fetch(
+    request: &crate::Request,
+    _path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    let client = hidroweb::portal_client()?;
+    let mut limiter = RequestRateLimiter::default();
+    let portal = PortalConfig::load(&client, "fetch", &mut limiter)?;
+
+    let mut stations = Vec::new();
+    if request.stations.is_empty() {
+        stations = catalog_stations(&client, &portal, "fetch", &mut limiter, API, None)?;
+    } else {
+        for code in &request.stations {
+            let found = catalog_stations(&client, &portal, "fetch", &mut limiter, API, Some(code))?;
+            ensure!(
+                found.len() == 1,
+                "ANA telemetry station {code} was not uniquely found"
+            );
+            stations.extend(found);
+        }
+    }
+    for station in stations {
+        for range in crate::common::windows::windows(request.range, 365) {
+            let start = range.start.pred_opt().context("date overflow")?;
+            let end = range
+                .end
+                .checked_add_days(Days::new(2))
+                .context("date overflow")?;
+            let mut url = reqwest::Url::parse(API)?.join("documento/gerarTelemetricas")?;
+            url.query_pairs_mut()
+                .append_pair("codigosEstacoes", &station.id)
+                .append_pair("tipoArquivo", "3")
+                .append_pair("periodoInicial", &format!("{start}T00:00:00.000Z"))
+                .append_pair("periodoFinal", &format!("{end}T00:00:00.000Z"));
+            let bytes = fetch_public_authenticated_json(
+                &client,
+                &portal,
+                "fetch",
+                &mut limiter,
+                url.as_str(),
+                64 * 1024 * 1024,
+                "downloading ANA telemetry",
+            )?;
+            for mut batch in parse(&bytes, &station.code, &station.id, range)? {
+                station.describe(&mut batch);
+                emit(batch)?;
+            }
+        }
+    }
+
+    Ok(Vec::new())
+}
+
+pub(crate) fn validate(request: &crate::Request) -> anyhow::Result<()> {
+    super::validate_stations(request)?;
+    request.variables(&["rain", "level", "flow"])
 }

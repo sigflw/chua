@@ -11,7 +11,7 @@ fn dataset() -> Dataset {
         id: "provider/product/station/variable".into(),
         provider: "provider".into(),
         product: "product".into(),
-        station: Some("0001".into()),
+        station: Some(chua_store::Station::new("provider", "0001")),
         variable: "temperature".into(),
         units: "degree_C".into(),
         statistic: "reading".into(),
@@ -54,7 +54,9 @@ fn appends_replace_current_values_without_history_and_preserve_labels() {
     let entry = &c.list().unwrap()[0];
     assert_eq!(entry.samples, 3);
     assert_eq!(
-        std::fs::read_dir(dir.path().join("data")).unwrap().count(),
+        std::fs::read_dir(dir.path().join("data/provider/product/station/variable"))
+            .unwrap()
+            .count(),
         entry.files
     );
     drop(c);
@@ -166,13 +168,12 @@ fn offset_instants_are_distinct_and_metadata_is_current() {
         ),
     )
     .unwrap();
-    d.attributes
-        .insert("name".into(), "New station name".into());
+    d.station.as_mut().unwrap().name = Some("New station name".into());
     c.append(&d, &block(&["2025-01-01T02:00:00+02:00"], vec![Some(3.0)]))
         .unwrap();
     assert_eq!(
-        c.dataset(&d.id).unwrap().attributes["name"],
-        "New station name"
+        c.dataset(&d.id).unwrap().station.unwrap().name.as_deref(),
+        Some("New station name")
     );
     let filter = chua_store::Filter {
         station: Some("0001"),

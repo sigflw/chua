@@ -1,5 +1,8 @@
 //! Provider data organized as a small SQLite index and sliceable NetCDF files.
+mod export;
+mod naming;
 mod netcdf;
+mod registry;
 
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
@@ -12,13 +15,50 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Current provider station metadata, shared by its datasets.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Station {
+    pub provider: String,
+    pub code: String,
+    pub name: Option<String>,
+    pub municipality: Option<String>,
+    pub region: Option<String>,
+    pub uf: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub elevation_m: Option<f64>,
+    pub founded_on: Option<String>,
+}
+impl Station {
+    pub fn new(provider: impl Into<String>, code: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            code: code.into(),
+            ..Default::default()
+        }
+    }
+    pub(crate) fn merge(&mut self, other: &Self) {
+        macro_rules! update {($($field:ident),*)=>{$(if other.$field.is_some(){self.$field=other.$field.clone();})*};}
+        update!(
+            name,
+            municipality,
+            region,
+            uf,
+            latitude,
+            longitude,
+            elevation_m,
+            founded_on
+        );
+    }
+}
+
 /// Structural identity and measurement meaning, supplied by acquisition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Dataset {
     pub id: String,
     pub provider: String,
     pub product: String,
-    pub station: Option<String>,
+    pub station: Option<Station>,
     pub variable: String,
     pub units: String,
     pub statistic: String,
@@ -185,12 +225,7 @@ impl Collection {
         );
         let db = Connection::open(root.join("registry.sqlite"))?;
         fs::File::create(root.join(".write.lock"))?;
-        db.execute_batch("PRAGMA foreign_keys=ON;
-            PRAGMA user_version=1;
-            CREATE TABLE dataset(id TEXT PRIMARY KEY, definition TEXT NOT NULL);
-            CREATE INDEX dataset_lookup ON dataset(json_extract(definition,'$.provider'),json_extract(definition,'$.product'),json_extract(definition,'$.station'),json_extract(definition,'$.variable'));
-            CREATE TABLE chunk(id INTEGER PRIMARY KEY AUTOINCREMENT, dataset TEXT NOT NULL REFERENCES dataset(id), file TEXT NOT NULL UNIQUE, first INTEGER NOT NULL, last INTEGER NOT NULL, first_label TEXT NOT NULL, last_label TEXT NOT NULL, samples INTEGER NOT NULL);
-            CREATE INDEX chunk_time ON chunk(dataset,first,last);")?;
+        db.execute_batch(include_str!("schema.sql"))?;
         Ok(Self {
             root: root.to_path_buf(),
             db,
@@ -210,8 +245,8 @@ impl Collection {
         };
         let db = Connection::open_with_flags(root.join("registry.sqlite"), flags)?;
         ensure!(
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 1,
-            "unsupported collection schema"
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2,
+            "unsupported collection schema; create a fresh collection and re-import provider files"
         );
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
@@ -223,21 +258,13 @@ impl Collection {
         &self.root
     }
     pub fn dataset(&self, id: &str) -> Result<Dataset> {
-        let json: String = self
-            .db
-            .query_row("SELECT definition FROM dataset WHERE id=?1", [id], |r| {
-                r.get(0)
-            })
-            .with_context(|| format!("unknown dataset {id:?}"))?;
-        Ok(serde_json::from_str(&json)?)
+        registry::dataset(&self.db, id)
     }
     pub fn list(&self) -> Result<Vec<Entry>> {
         self.find(&Filter::default())
     }
     pub fn find(&self, filter: &Filter<'_>) -> Result<Vec<Entry>> {
-        let mut q = self.db.prepare("SELECT d.definition,sum(c.samples),(SELECT first_label FROM chunk WHERE dataset=d.id ORDER BY first LIMIT 1),(SELECT last_label FROM chunk WHERE dataset=d.id ORDER BY last DESC LIMIT 1),count(*) FROM dataset d JOIN chunk c ON c.dataset=d.id
-            WHERE (?1 IS NULL OR json_extract(d.definition,'$.provider')=?1) AND (?2 IS NULL OR json_extract(d.definition,'$.product')=?2) AND (?3 IS NULL OR json_extract(d.definition,'$.station')=?3) AND (?4 IS NULL OR json_extract(d.definition,'$.variable')=?4)
-            GROUP BY d.id ORDER BY d.id")?;
+        let mut q=self.db.prepare("SELECT d.id,sum(a.samples),(SELECT first_label FROM artifact WHERE dataset=d.id ORDER BY first LIMIT 1),(SELECT last_label FROM artifact WHERE dataset=d.id ORDER BY last DESC LIMIT 1),count(*) FROM dataset d JOIN artifact a ON a.dataset=d.id WHERE (?1 IS NULL OR d.provider=?1) AND (?2 IS NULL OR d.product=?2) AND (?3 IS NULL OR d.station_code=?3) AND (?4 IS NULL OR d.variable=?4) GROUP BY d.id ORDER BY d.id")?;
         let rows = q.query_map(
             params![
                 filter.provider,
@@ -256,9 +283,9 @@ impl Collection {
             },
         )?;
         rows.map(|r| {
-            let (json, samples, first, last, files) = r?;
+            let (id, samples, first, last, files) = r?;
             Ok(Entry {
-                dataset: serde_json::from_str(&json)?,
+                dataset: self.dataset(&id)?,
                 samples,
                 first,
                 last,
@@ -269,7 +296,7 @@ impl Collection {
     }
     fn chunks(&self, id: &str, start: i64, end: i64) -> Result<Vec<Chunk>> {
         let mut q = self.db.prepare(
-            "SELECT id,file FROM chunk WHERE dataset=?1 AND last>=?2 AND first<=?3 ORDER BY first",
+            "SELECT id,file FROM artifact WHERE dataset=?1 AND last>=?2 AND first<=?3 ORDER BY first",
         )?;
         Ok(q.query_map(params![id, start, end], |r| {
             Ok(Chunk {
@@ -300,17 +327,47 @@ impl Collection {
             .write(true)
             .open(self.root.join(".write.lock"))?;
         lock.lock()?;
+        if let Some(station) = &dataset.station {
+            ensure!(
+                station.provider == dataset.provider && !station.code.is_empty(),
+                "station identity differs from dataset provider or has an empty code"
+            );
+            ensure!(
+                [station.latitude, station.longitude, station.elevation_m]
+                    .into_iter()
+                    .flatten()
+                    .all(f64::is_finite),
+                "nonfinite station coordinate"
+            );
+        }
         let existing: Option<String> = self
             .db
             .query_row(
-                "SELECT definition FROM dataset WHERE id=?1",
+                "SELECT directory FROM dataset WHERE id=?1",
                 [&dataset.id],
                 |r| r.get(0),
             )
             .optional()?;
         let mut definition = dataset.clone();
-        if let Some(json) = existing {
-            let mut old = serde_json::from_str::<Dataset>(&json)?;
+        if let Some(incoming) = &mut definition.station
+            && let Some(mut known) =
+                registry::station(&self.db, &incoming.provider, &incoming.code)?
+        {
+            known.merge(incoming);
+            *incoming = known;
+        }
+        let directory = if let Some(directory) = existing {
+            let mut old = self.dataset(&dataset.id)?;
+            let same_station = old.station.as_ref().map(|s| (&s.provider, &s.code))
+                == dataset.station.as_ref().map(|s| (&s.provider, &s.code));
+            ensure!(
+                same_station,
+                "dataset station changed; use a distinct dataset ID"
+            );
+            if let (Some(old_station), Some(incoming)) = (&mut old.station, &dataset.station) {
+                old_station.merge(incoming);
+                definition.station = Some(old_station.clone());
+            }
             let mut attributes = std::mem::take(&mut old.attributes);
             let incoming = std::mem::take(&mut definition.attributes);
             ensure!(
@@ -319,20 +376,27 @@ impl Collection {
             );
             attributes.extend(incoming);
             definition.attributes = attributes;
-        }
+            directory
+        } else {
+            let mut query = self.db.prepare("SELECT directory FROM dataset")?;
+            let reserved = query
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            naming::directory(&self.root, &dataset.id, &reserved)?
+        };
         let ticks = block.ticks()?;
         let chunks = self.chunks(&dataset.id, ticks[0], *ticks.last().unwrap())?;
         // Every chunk in one dataset has the same spatial coordinates.
         if let Some(c) = self.chunks(&dataset.id, i64::MIN, i64::MAX)?.first() {
             ensure!(
-                netcdf::axes(&self.root.join("data").join(&c.file))? == block.axes,
+                netcdf::axes(&self.root.join(&c.file))? == block.axes,
                 "dataset axes changed; use a distinct dataset ID"
             );
         }
         let frame = block.frame_size();
         let mut rows = BTreeMap::new();
         for c in &chunks {
-            let old = netcdf::read(&self.root.join("data").join(&c.file), &Selection::default())?;
+            let old = netcdf::read(&self.root.join(&c.file), &Selection::default())?;
             for (i, t) in old.times.iter().enumerate() {
                 rows.insert(
                     time_key(t)?,
@@ -351,11 +415,11 @@ impl Collection {
         let rows: Vec<_> = rows.into_values().collect();
         let root = self.root.clone();
         let tx = self.db.transaction()?;
-        tx.execute("INSERT INTO dataset VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET definition=excluded.definition",params![dataset.id,serde_json::to_string(&definition)?])?;
+        registry::write_dataset(&tx, &definition, &directory)?;
         let mut installed = Vec::new();
         let result = (|| -> Result<()> {
             for c in &chunks {
-                tx.execute("DELETE FROM chunk WHERE id=?1", [c.id])?;
+                tx.execute("DELETE FROM artifact WHERE id=?1", [c.id])?;
             }
             for part in rows.chunks(batch) {
                 let new = Block {
@@ -363,37 +427,20 @@ impl Collection {
                     axes: block.axes.clone(),
                     values: part.iter().flat_map(|r| r.1.iter().copied()).collect(),
                 };
-                let label: String = format!("{}-{}", dataset.id, new.times[0])
-                    .chars()
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() || c == '-' {
-                            c
-                        } else {
-                            '_'
-                        }
-                    })
-                    .take(120)
-                    .collect();
-                let tmp = tempfile::Builder::new()
-                    .prefix(&format!(".stage-{label}-"))
-                    .tempfile_in(root.join("data"))?;
+                let directory_path = root.join(&directory);
+                fs::create_dir_all(&directory_path)?;
+                let tmp = tempfile::NamedTempFile::new_in(&directory_path)?;
                 netcdf::write(tmp.path(), &definition, &new)?;
                 tmp.as_file().sync_all()?;
-                let file = format!(
-                    "{}.nc",
-                    tmp.path()
-                        .file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .trim_start_matches(".stage-")
-                );
-                let path = root.join("data").join(&file);
+                let file =
+                    naming::artifact(&root, &directory, &new.times[0], new.times.last().unwrap())?;
+                let path = root.join(&file);
                 tmp.persist_noclobber(&path)?;
                 installed.push(path);
-                tx.execute("INSERT INTO chunk(dataset,file,first,last,first_label,last_label,samples) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![dataset.id,file,time_key(&new.times[0])?,time_key(new.times.last().unwrap())?,new.times[0],new.times.last().unwrap(),new.times.len()])?;
+                tx.execute("INSERT INTO artifact(dataset,file,first,last,first_label,last_label,samples) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![dataset.id,file,time_key(&new.times[0])?,time_key(new.times.last().unwrap())?,new.times[0],new.times.last().unwrap(),new.times.len()])?;
             }
             #[cfg(unix)]
-            fs::File::open(root.join("data"))?.sync_all()?;
+            fs::File::open(root.join(&directory))?.sync_all()?;
             Ok(())
         })();
         if let Err(e) = result {
@@ -409,7 +456,7 @@ impl Collection {
             return Err(e.into());
         }
         for c in chunks {
-            let _ = fs::remove_file(root.join("data").join(c.file));
+            let _ = fs::remove_file(root.join(c.file));
         }
         Ok(())
     }
@@ -450,7 +497,7 @@ impl Collection {
                 .collect();
         }
         for c in chunks {
-            let block = netcdf::read(&self.root.join("data").join(c.file), selection)?;
+            let block = netcdf::read(&self.root.join(c.file), selection)?;
             f(block)?;
         }
         Ok(())

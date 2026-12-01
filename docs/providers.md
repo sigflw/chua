@@ -58,3 +58,26 @@ Current tests exercise retained ANA and INMET fixtures, native XML/BNDMET/ONS
 records, native IMERG crop data, GRIB parsing, and the collection/export pipeline.
 Live endpoints, forecast availability, credentials and nationwide completeness
 have not been qualified by this refactor.
+
+## Rust route modules
+
+The facade's `Request`, `Source`, `fetch` and `import_file` remain the common
+entry points. Parsers and route-specific behavior live together in:
+
+| Source | Module under `acquisition::providers` |
+| --- | --- |
+| `ana-conventional` | `ana::conventional` |
+| `ana-telemetry` | `ana::telemetry_json` |
+| `ana-xml` | `ana::telemetry_xml` |
+| `inmet-automatic` | `inmet::automatic` |
+| `bndmet` | `inmet::bndmet` |
+| `ons` | `ons::hourly` |
+| `imerg` | `nasa::imerg_early` |
+| `ecmwf` | `ecmwf::ifs` |
+| `noaa` | `noaa::gfs` |
+
+The old mixed `station`, `grid` and provider-client modules are removed.
+`ana::conventional` and `inmet::automatic` expose `parse_csv`/`parse_zip`;
+telemetry JSON, telemetry XML, BNDMET and ONS expose `parse`; gridded routes
+expose `parse_file`. Station facts use `chua::store::Station`, and CSV export
+is `Collection::export_csv` in store.

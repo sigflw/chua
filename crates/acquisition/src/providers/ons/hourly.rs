@@ -1,0 +1,109 @@
+use crate::common::http::{ProviderError, read_response, send};
+use crate::common::windows::in_range;
+use crate::{Batch, DateRange, SeriesBuilder};
+use anyhow::{Context, Result};
+use chrono::Datelike;
+use serde::Deserialize;
+use std::fs::File;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+};
+#[derive(Deserialize)]
+struct OnsRow {
+    id_reservatorio: String,
+    din_instante: String,
+    val_vazaoafluente: String,
+    val_vazaodefluente: String,
+}
+pub fn parse(
+    bytes: impl Read,
+    reservoirs: &BTreeSet<String>,
+    range: DateRange,
+) -> Result<Vec<Batch>> {
+    let mut csv = csv::ReaderBuilder::new()
+        .delimiter(b';')
+        .trim(csv::Trim::All)
+        .from_reader(bytes);
+    let mut builders = BTreeMap::new();
+    for row in csv.deserialize::<OnsRow>() {
+        let row = row?;
+        if !reservoirs.is_empty() && !reservoirs.contains(&row.id_reservatorio) {
+            continue;
+        }
+        if !in_range(&row.din_instante, range)? {
+            continue;
+        }
+        for (variable, raw) in [
+            ("inflow", row.val_vazaoafluente),
+            ("outflow", row.val_vazaodefluente),
+        ] {
+            let value = if raw.is_empty() {
+                None
+            } else {
+                Some(raw.parse::<f64>().context("invalid ONS flow")?)
+            };
+            let key = format!("ons/hourly/{}/{variable}", row.id_reservatorio);
+            let builder = builders.entry(key.clone()).or_insert_with(|| {
+                SeriesBuilder::new(
+                    &key,
+                    "ons",
+                    "hourly",
+                    &row.id_reservatorio,
+                    variable,
+                    "m3/s",
+                    "as_published",
+                    "America/Sao_Paulo",
+                )
+            });
+            // Source 23:59 labels, negative measurements and fractional values stay intact.
+            builder.push(&row.din_instante, value)?;
+        }
+    }
+    builders.into_values().map(SeriesBuilder::finish).collect()
+}
+
+pub(crate) fn import_file(
+    request: &crate::Request,
+    path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    for batch in parse(
+        File::open(path)?,
+        &request.stations.iter().cloned().collect(),
+        request.range,
+    )? {
+        emit(batch)?;
+    }
+
+    Ok(Vec::new())
+}
+
+pub(crate) fn fetch(
+    request: &crate::Request,
+    _path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    let client = crate::common::http::client(10, 60, false)?;
+    let reservoirs: BTreeSet<_> = request.stations.iter().cloned().collect();
+    let mut month = request.range.start.with_day(1).unwrap();
+    while month <= request.range.end {
+        let bytes = download_at(&client, &format!("{ONS}_{}.csv", month.format("%Y_%m")))?;
+        for batch in parse(bytes.as_slice(), &reservoirs, request.range)? {
+            emit(batch)?;
+        }
+        month = month
+            .checked_add_months(chrono::Months::new(1))
+            .context("month overflow")?;
+    }
+
+    Ok(Vec::new())
+}
+
+const ONS: &str = "https://ons-aws-prod-opendata.s3.amazonaws.com/dataset/dados_hidrologicos_ho/DADOS_HIDROLOGICOS_HO";
+fn download_at(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, ProviderError> {
+    read_response(send(client.get(url))?, 64 * 1024 * 1024)
+}
+pub(crate) fn validate(request: &crate::Request) -> anyhow::Result<()> {
+    request.variables(&["inflow", "outflow"])
+}

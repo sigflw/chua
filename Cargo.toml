@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/store", "crates/acquisition", "crates/analysis", "crates/export"]
+members = ["crates/store", "crates/acquisition", "crates/analysis"]
 resolver = "3"
 
 [workspace.package]
@@ -14,7 +14,6 @@ serde_json = "1"
 chua-store = { path = "crates/store" }
 chua-acquisition = { path = "crates/acquisition" }
 chua-analysis = { path = "crates/analysis" }
-chua-export = { path = "crates/export" }
 
 [package]
 name = "chua"
@@ -30,7 +29,6 @@ serde_json.workspace = true
 chua-store.workspace = true
 chua-acquisition.workspace = true
 chua-analysis.workspace = true
-chua-export.workspace = true
 
 [dev-dependencies]
 rust-hdf5 = { version = "=0.7.16", default-features = false, features = ["deflate", "threadsafe"] }

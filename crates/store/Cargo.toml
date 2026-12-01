@@ -12,6 +12,7 @@ serde_json.workspace = true
 rusqlite = { version = "0.32", features = ["bundled"] }
 rust-hdf5 = { version = "=0.7.16", default-features = false, features = ["deflate", "threadsafe"] }
 tempfile = "3"
+csv = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

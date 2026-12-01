@@ -1,16 +1,15 @@
 # Architecture
 
 The workspace separates provider acquisition, canonical storage, analysis and
-export. A thin CLI and the root `chua` library compose the four crates.
+export. A thin CLI and the root `chua` library compose the three crates.
 
 | Crate | Owns |
 | --- | --- |
-| `chua-store` | Dataset definitions, registry, NetCDF encoding, current-value append/replacement and window reads |
+| `chua-store` | Typed stations, dataset definitions, relational registry, meaningful artifact names, NetCDF encoding, current-value append/replacement, window reads and CSV export |
 | `chua-acquisition` | Provider clients, source catalogs, parsers, request windows and acquisition into a collection |
 | `chua-analysis` | Streaming count/missing/minimum/maximum/mean over explicit dataset selections |
-| `chua-export` | Streaming long-form CSV export of explicit selections |
 
-Acquisition, analysis and export depend on store; store depends on none of them.
+Acquisition and analysis depend on store; store depends on neither of them.
 The root library exposes each crate. Clients such as `mgb-ops` can use these
 interfaces without invoking the CLI. The `mgb-ops` integration itself is still
 consumer work; its model-specific and operational storage has not moved here.
@@ -23,6 +22,12 @@ store does not include model mini-basins, forcing/results, station offsets,
 local replacements, QC flags, recipes, run caches, input sets or assistant state.
 Its registry is independent of observations and supports station series and
 numeric multidimensional grids through the same dataset/block interface.
+`station` stores typed provider/code identities and optional metadata. `dataset`
+stores individual measurement columns and its directory. `dataset_attribute`
+stores route-specific properties one per row, and `artifact` indexes NetCDF files.
+The registry does not serialize complete dataset definitions into a text column.
+`Dataset.station` is an optional typed `Station`; station facts are shared across
+the provider's datasets and are not stored as string-valued dataset attributes.
 
 NetCDF values are row-major with time first and zero or more named numeric axes.
 Original source time labels accompany the numeric time coordinate. Store uses
@@ -32,12 +37,28 @@ application's broader private store framework.
 
 ## Acquisition and access
 
+Each public module under `acquisition::providers::<provider>::<route>` owns that
+route's fetching, import handling, request parameters, validation, catalogs and
+parsing. ANA conventional, telemetry JSON and telemetry XML are separate routes;
+INMET automatic and BNDMET are separate routes; ONS hourly, IMERG Early, IFS and
+GFS each have their own route module. Shared ANA frontend authentication stays
+within the ANA namespace.
+
+The acquisition facade dispatches `fetch` and `import_file`, filters batches and
+counts results. Common helpers handle HTTP responses, size bounds, credentials,
+date windows and series assembly. Shared GRIB decoding handles grid/array
+mechanics; IFS and GFS independently validate their parameter metadata and units.
+Common helpers do not switch between provider implementations.
+
 Provider parsers produce `Batch { dataset, block }`. Native measurements are
 retained without hourly aggregation, level rounding, forecast deaccumulation,
 negative-value clipping or conversion into an operation timezone. See
 [provider details](providers.md) for the source-specific representation.
 
-`Collection::append` writes bounded NetCDF files. Existing source timestamps
+`Collection::append` writes bounded NetCDF files under directories derived from
+the semantic dataset ID. Filenames describe the first and last source timestamps.
+Unsafe path characters are escaped, traversal components are rejected, and
+numeric suffixes resolve occupied names without overwriting unrelated files. Existing source timestamps
 are replaced when explicitly returned again; other samples remain. Only current
 data is cataloged. There is no checksum, provenance, request history, revision
 history or local editing layer. Downloads are temporary files in a caller-chosen
@@ -46,7 +67,8 @@ directory, with the CLI defaulting to `runs/downloads`.
 `Collection::find` filters structural metadata. `visit` reads selected time
 ranges and numeric-axis index windows, passing each artifact window to a
 callback. `read` collects those windows for callers wanting an owned block.
-Analysis and CSV export use `visit`, so they do not load a whole collection.
+Analysis and store-owned `Collection::export_csv` use `visit`, so they do not load
+a whole collection.
 
 The CLI accepts source dates rather than a database timezone. Incremental CLI
 retrieval resumes from stored samples and rereads the boundary day; it does not

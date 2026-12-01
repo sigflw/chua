@@ -1,9 +1,3 @@
-use std::{
-    io::Read,
-    thread,
-    time::{Duration, Instant, SystemTime},
-};
-
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
@@ -16,6 +10,12 @@ use ring::{
     hmac,
     rand::{SecureRandom, SystemRandom},
 };
+use std::{
+    io::Read,
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
 const PORTAL: &str = "https://www.snirh.gov.br/hidroweb/";
 pub(crate) const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 

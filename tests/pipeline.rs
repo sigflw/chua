@@ -61,13 +61,9 @@ fn inmet_import_slice_analyze_and_export() {
     assert_eq!(summary.count, 1);
     assert_eq!(summary.mean, Some(0.0));
     let mut csv = Vec::new();
-    chua::export::csv(
-        &collection,
-        "inmet/automatic/A001/rain",
-        &selected,
-        &mut csv,
-    )
-    .unwrap();
+    collection
+        .export_csv("inmet/automatic/A001/rain", &selected, &mut csv)
+        .unwrap();
     assert_eq!(
         String::from_utf8(csv).unwrap(),
         "time,value\n2025-01-01T01:00:00Z,0\n"
@@ -93,7 +89,7 @@ fn ana_native_json_and_conventional_times_are_not_shifted_or_rounded() {
         .unwrap();
     assert_eq!(block.times[0], "2026-10-20T03:00:00.000+0000");
     assert_eq!(block.values[0], Some(0.0));
-    let (batches, _) = acquisition::ana_conventional::parse_csv(
+    let (batches, _) = acquisition::providers::ana::conventional::parse_csv(
         &std::fs::read(fixture("ana-74100000-cotas.csv")).unwrap(),
         "74100000",
         "level",
@@ -109,7 +105,7 @@ fn ana_native_json_and_conventional_times_are_not_shifted_or_rounded() {
     for batch in batches {
         batch.store(&mut collection).unwrap();
     }
-    let (batches, _) = acquisition::ana_conventional::parse_csv(
+    let (batches, _) = acquisition::providers::ana::conventional::parse_csv(
         &std::fs::read(fixture("ana-737039-chuvas.csv")).unwrap(),
         "737039",
         "rain",
@@ -124,7 +120,7 @@ fn ana_native_json_and_conventional_times_are_not_shifted_or_rounded() {
 fn extracted_station_parsers_keep_subhour_values_and_source_labels() {
     let r = range("2026-10-31", "2026-10-31");
     let xml=b"<DataTable><DadosHidrometereologicos><CodEstacao>001</CodEstacao><DataHora>2026-10-31T12:15:12.125-03:00</DataHora><Chuva>2.5</Chuva><Nivel>-1.25</Nivel><Vazao>0</Vazao></DadosHidrometereologicos></DataTable>";
-    let batches = acquisition::station::ana_xml(xml, "1", r).unwrap();
+    let batches = acquisition::providers::ana::telemetry_xml::parse(xml, "1", r).unwrap();
     let level = batches
         .iter()
         .find(|b| b.dataset.variable == "level")
@@ -132,25 +128,30 @@ fn extracted_station_parsers_keep_subhour_values_and_source_labels() {
     assert_eq!(level.block.values, [Some(-1.25)]);
     assert_eq!(level.block.times, ["2026-10-31T12:15:12.125-03:00"]);
     let ons=b"id_reservatorio;din_instante;val_vazaoafluente;val_vazaodefluente\nGAR;2026-10-31 23:59:00;-5;0\n";
-    let batches = acquisition::station::ons(ons.as_slice(), &BTreeSet::new(), r).unwrap();
+    let batches =
+        acquisition::providers::ons::hourly::parse(ons.as_slice(), &BTreeSet::new(), r).unwrap();
     assert_eq!(batches[0].block.times, ["2026-10-31 23:59:00"]);
     assert!(batches.iter().any(|b| b.block.values == [Some(-5.0)]));
     let bndmet = br#"[["2026-10-31T12:15:00-03:00",2],["2026-10-31T12:30:00-03:00",3]]"#;
-    let batches =
-        acquisition::station::bndmet(bndmet, "A001", acquisition::station::BndmetProduct::Rain, r)
-            .unwrap();
+    let batches = acquisition::providers::inmet::bndmet::parse(
+        bndmet,
+        "A001",
+        acquisition::providers::inmet::bndmet::BndmetProduct::Rain,
+        r,
+    )
+    .unwrap();
     assert_eq!(batches[0].block.values, [Some(2.0), Some(3.0)]);
 }
 
 #[test]
 fn forecasts_preserve_native_accumulations_units_and_grid_windows() {
-    for (name, provider, units) in [
-        ("ecmwf", acquisition::ForecastProvider::Ecmwf, "m"),
-        ("noaa", acquisition::ForecastProvider::Noaa, "kg m^-2"),
-    ] {
-        let batches = acquisition::grid::forecast(
+    for (name, units) in [("ecmwf", "m"), ("noaa", "kg m^-2")] {
+        let batches = (if name == "ecmwf" {
+            acquisition::providers::ecmwf::ifs::parse_file
+        } else {
+            acquisition::providers::noaa::gfs::parse_file
+        })(
             &fixture(&format!("forecast/{name}.grib2")),
-            provider,
             [-0.1, -0.1, 0.35, 0.35],
         )
         .unwrap();
@@ -173,9 +174,8 @@ fn forecasts_preserve_native_accumulations_units_and_grid_windows() {
         assert_eq!(c.list().unwrap()[0].samples, 2);
     }
     assert!(
-        acquisition::grid::forecast(
+        acquisition::providers::noaa::gfs::parse_file(
             &fixture("forecast/noaa-changed-grid.grib2"),
-            acquisition::ForecastProvider::Noaa,
             [-0.1, -0.1, 0.35, 0.35]
         )
         .is_err()
@@ -246,7 +246,7 @@ fn imerg_reads_native_half_hour_rate_and_reorders_axes_without_aggregation() {
     drop(lat);
     drop(lon);
     file.close().unwrap();
-    let batch = acquisition::grid::imerg(
+    let batch = acquisition::providers::nasa::imerg_early::parse_file(
         &path,
         "2026-01-01T00:00:00Z".parse().unwrap(),
         [0.0, 0.0, 0.2, 0.2],
@@ -281,7 +281,7 @@ fn inmet_zip_empty_scopes_and_changed_unit_spelling_are_supported() {
     zip.finish().unwrap();
     let stations = std::collections::HashSet::from(["A001".to_owned()]);
     let mut emitted = false;
-    let found = acquisition::inmet::parse_zip(
+    let found = acquisition::providers::inmet::automatic::parse_zip(
         std::fs::File::open(&path).unwrap(),
         Some(&stations),
         range("2024-01-01", "2024-01-01"),
@@ -313,11 +313,20 @@ fn inmet_zip_empty_scopes_and_changed_unit_spelling_are_supported() {
         }
     }
     let r = range("2025-01-01", "2025-01-01");
-    let original =
-        acquisition::inmet::parse_csv(bytes.as_slice(), "fixture", Some(&stations), r).unwrap();
-    let updated =
-        acquisition::inmet::parse_csv(updated_bytes.as_slice(), "fixture", Some(&stations), r)
-            .unwrap();
+    let original = acquisition::providers::inmet::automatic::parse_csv(
+        bytes.as_slice(),
+        "fixture",
+        Some(&stations),
+        r,
+    )
+    .unwrap();
+    let updated = acquisition::providers::inmet::automatic::parse_csv(
+        updated_bytes.as_slice(),
+        "fixture",
+        Some(&stations),
+        r,
+    )
+    .unwrap();
     let mut c = Collection::create(dir.join("collection")).unwrap();
     for b in original.into_iter().chain(updated) {
         b.store(&mut c).unwrap();

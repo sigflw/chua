@@ -7,15 +7,38 @@ collection/
   registry.sqlite
   .write.lock
   data/
-    <readable-dataset-label>-<unique-suffix>.nc
+    inmet/automatic/A001/rain/
+      2025-01-01T000000Z--2025-01-01T010000Z.nc
 ```
 
-The registry indexes dataset definitions, current artifact filenames, sample
-counts and time bounds. It stores no observation values, local overrides,
-checksums, request records or historical revisions. Dataset metadata describes
-provider/product, station if applicable, variable, units, statistic, time basis,
-and useful structural attributes such as station coordinates or measurement
-method. Provider/product/station/variable fields have an index for discovery.
+Registry schema 2 uses ordinary columns and relational tables:
+
+| Table | Fields and role |
+| --- | --- |
+| `station` | Provider/code key; name, municipality, region, state, numeric latitude/longitude/elevation and founding date |
+| `dataset` | ID, provider, product, station reference, variable, units, statistic, time basis and relative directory |
+| `dataset_attribute` | One route-specific named measurement property per row |
+| `artifact` | Dataset reference, relative filename, numeric time bounds, original boundary labels and sample count |
+
+Stations are keyed by provider and original text code, preserving leading zeroes.
+Dataset discovery uses ordinary indexed provider/product/station/variable columns.
+Coordinates and sample arrays remain in NetCDF. No complete dataset definition
+is serialized into a registry text column.
+
+Directories follow the existing semantic dataset-ID components, including
+measurement-method/consistency qualifiers or forecast cycle/accumulation/crop
+qualifiers. Source time range filenames retain fractional precision and offsets,
+with colons removed for filesystem compatibility. Date-only labels stay dates.
+Unsafe ID characters use reversible percent escapes; empty, absolute and traversal
+components fail. Names are not truncated. Case-insensitive name conflicts use a
+readable numeric suffix such as `-2`; the chosen directory is retained in the
+registry for subsequent appends. A source ID component longer than 240 encoded
+bytes is rejected rather than silently shortened.
+
+Temporary staging names are private to a write. Published names contain no
+random suffix or checksum. Replacement installs a new named file before its
+registry transaction commits, then removes superseded files. Occupied unrelated
+files are preserved.
 
 ## Dataset and block APIs
 
@@ -23,7 +46,7 @@ method. Provider/product/station/variable fields have an index for discovery.
 use chua::store::{Collection, Filter, Selection};
 
 # fn main() -> anyhow::Result<()> {
-let collection = Collection::open("runs/example")?;
+let collection = Collection::open("runs/example-v2")?;
 let datasets = collection.find(&Filter {
     provider: Some("inmet"),
     station: Some("A001"),
@@ -38,6 +61,20 @@ assert_eq!(data.shape(), vec![1]);
 # Ok(())
 # }
 ```
+
+`Dataset.station` is `Option<Station>`. A station has typed provider/code
+identity, optional names and administrative fields, optional f64 coordinates and
+elevation, and an optional founding-date label. For example,
+`Station::new("inmet", "A001")` creates an identity with unknown metadata. Source
+metadata updates supplied fields in place; omitted fields preserve known values.
+Every dataset referring to that station reads its current metadata from the
+registry. Standalone NetCDF station metadata is written when each artifact is
+produced; later station updates do not rewrite existing sample files. Measurement
+properties such as consistency and accumulation start remain dataset attributes.
+
+`Collection::export_csv(dataset_id, &selection, writer)` streams long-form CSV
+with time, numeric axis coordinates and value columns. Missing values are blank;
+an empty selection still writes the appropriate column header.
 
 A `Block` contains original time labels, named numeric axes and optional f64
 values. Shape is `[time, axis_1, axis_2, ...]`; a station series has shape `[time]`.
@@ -76,7 +113,8 @@ timestamps the incoming value wins, including `None`; samples not returned in
 the new block remain. Overlapping files are rewritten and removed after the new
 files are registered. There is no history of superseded measurements. Dataset
 identity/measurement definitions and spatial axes must agree across appends;
-source metadata attributes can be updated without creating a new dataset.
+station metadata and extra measurement attributes can be updated without
+creating a new dataset.
 
 Files contain at most 65,536 time labels, targeting roughly one million value
 cells per file (a single larger frame stays intact). Appending means adding
@@ -86,7 +124,8 @@ Array files are installed before a SQLite transaction selects them.
 
 `create` requires a new registry. `open` is read-only; `open_writable` opens an
 existing collection. No migration or import of the old observation database is
-provided. Use fresh collections. `scratch/history.sqlite` is never opened by
+provided. Schema 1 registries are also rejected with fresh-collection/re-import
+guidance and are left unchanged. Use fresh collections. `scratch/history.sqlite` is never opened by
 these APIs.
 
 NetCDF artifacts contain coordinates, f64 values, a validity mask, source labels

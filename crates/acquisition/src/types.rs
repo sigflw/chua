@@ -1,0 +1,128 @@
+use anyhow::{Result, bail, ensure};
+use chrono::{DateTime, NaiveDate, Utc};
+use chua_store::{Block, Collection, Dataset};
+use serde::{Deserialize, Serialize};
+use std::str::FromStr;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+    AnaConventional,
+    AnaTelemetry,
+    AnaXml,
+    InmetAutomatic,
+    Bndmet,
+    Ons,
+    Imerg,
+    Ecmwf,
+    Noaa,
+}
+impl FromStr for Source {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s {
+            "ana-conventional" => Self::AnaConventional,
+            "ana-telemetry" => Self::AnaTelemetry,
+            "ana-xml" => Self::AnaXml,
+            "inmet-automatic" => Self::InmetAutomatic,
+            "bndmet" => Self::Bndmet,
+            "ons" => Self::Ons,
+            "imerg" => Self::Imerg,
+            "ecmwf" => Self::Ecmwf,
+            "noaa" => Self::Noaa,
+            _ => bail!("unknown source {s:?}"),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub source: Source,
+    pub range: DateRange,
+    /// Empty selects all available stations where the provider supports discovery.
+    pub stations: Vec<String>,
+    /// Empty selects all implemented variables from this source.
+    pub variables: Vec<String>,
+    pub bbox: Option<[f64; 4]>,
+    pub cycle: Option<DateTime<Utc>>,
+}
+impl Request {
+    pub fn new(source: Source, range: DateRange) -> Self {
+        Self {
+            source,
+            range,
+            stations: Vec::new(),
+            variables: Vec::new(),
+            bbox: None,
+            cycle: None,
+        }
+    }
+    pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(self.range.start <= self.range.end, "start is after end");
+        for code in &self.stations {
+            ensure!(
+                !code.is_empty()
+                    && code.len() <= 32
+                    && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                "invalid station identifier"
+            );
+        }
+        if let Some(bbox) = self.bbox {
+            crate::common::grib::validate_bbox(bbox)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn selected(&self, batch: &Batch) -> bool {
+        self.variables.is_empty() || self.variables.contains(&batch.dataset.variable)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Report {
+    pub batches: usize,
+    pub samples: usize,
+    pub warnings: Vec<String>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct DateRange {
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+}
+impl DateRange {
+    pub fn new(start: NaiveDate, end: NaiveDate) -> Result<Self> {
+        ensure!(start <= end, "start is after end");
+        Ok(Self { start, end })
+    }
+    pub fn contains(&self, date: NaiveDate) -> bool {
+        self.start <= date && date <= self.end
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Batch {
+    pub dataset: Dataset,
+    pub block: Block,
+}
+impl Batch {
+    pub fn store(&self, collection: &mut Collection) -> Result<()> {
+        collection.append(&self.dataset, &self.block)
+    }
+}
+
+impl Request {
+    pub(crate) fn station(&self) -> Result<&str> {
+        ensure!(
+            self.stations.len() == 1,
+            "this source file requires exactly one explicit station"
+        );
+        Ok(&self.stations[0])
+    }
+    pub(crate) fn variables(&self, allowed: &[&str]) -> Result<()> {
+        for v in &self.variables {
+            ensure!(
+                allowed.contains(&v.as_str()),
+                "unsupported variable {v:?} for {:?}",
+                self.source
+            );
+        }
+        Ok(())
+    }
+}
