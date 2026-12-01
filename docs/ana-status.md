@@ -1,98 +1,29 @@
-# ANA HidroWeb retrieval status
+# ANA support and limits
 
-The CLI implements ANA conventional CSV and telemetry JSON routes through the
-public HidroWeb frontend. It does not use personal credentials, authenticated
-HidroWebService or SOAP routes, browser automation, or CAPTCHA workarounds. The
-frontend is undocumented and may change; compatibility beyond the described
-formats and fixtures is unverified.
+Implemented sources are `ana-conventional` (HidroWeb CSV), `ana-telemetry`
+(HidroWeb JSON) and `ana-xml` (telemetry web service XML). They supply `rain`,
+`level` and `flow` in mm, cm and m3/s.
 
-## Conventional stations
+Conventional imports read daily fields from Chuvas, Cotas and Vazoes. Provider
+consistency level, measurement type/method, daily mode and source hour separate
+datasets with different meanings. Rain dates remain dates; source hours remain
+wall-clock labels. Recognized climate, summary, sediment, water-quality,
+rating-curve and cross-section files are skipped with a warning. No observations
+from those files are imported.
 
-```sh
-cargo run -- fetch --provider ana --station-type conventional \
-  --stations 74100000 --mode historical \
-  --start 1965-01-01 --end 2026-05-31 --variables all \
-  --db observations.sqlite
-```
+Telemetry JSON maps public station codes to the catalog's internal IDs and
+validates returned station identity. Values and timestamps are retained as
+published, including null and zero. Its cadence/statistic is `as_published`.
+Quality-field presence is validated; per-sample quality flags are not stored.
+XML values likewise retain their source times and precision without the hourly
+aggregation or integer-level rounding performed downstream in `mgb-ops`.
 
-The supported variables are `rain`, `level`, and `flow`.
-`--variables all` selects those three. Their station-variable registrations
-use a daily interval. Values are read from
-`Chuvas.csv`, `Cotas.csv`, and `Vazoes.csv`. The importer recognizes
-`Clima.csv`, `ResumoDescarga.csv`, `Sedimentos.csv`, `QualAgua.csv`,
-`CurvaDescarga.csv`, and `PerfilTransversal.csv`, skips them with a warning,
-and fails if no supported core CSV is present. Monthly summaries, climate,
-event, rating-curve, and cross-section observations are not imported. An
-explicit unsupported variable fails before retrieval.
+Conventional consistency levels are source data categories, not locally curated
+versions. The application has no local override or preferred-version mechanism.
+Different acquisition routes have distinct dataset identities and are not
+silently combined. Repeated requests replace current values at matching source
+timestamps; no coverage or revision history is kept.
 
-ANA consistency code `1` is stored as `provider_raw`; code `2` is stored as
-`provider_curated`. Unknown or missing codes fail. Blank daily measurements
-remain `NULL`; valid zeroes remain zero. Provider updates never replace
-`local_curated` values.
-
-Level and discharge daily records carry a source measurement type or method,
-`MediaDiaria`, source hour, and time basis. These source definitions are
-registered with the canonical station-variable pair; incompatible meanings
-fail instead of allowing processing order to choose. Rainfall source types are
-also distinguished. Registration happens only for rows in the requested
-uncovered scope, so an out-of-scope historical definition in a multi-year CSV
-does not block a newer query. Source wall times without a timezone use the
-database offset; date-only values remain dates.
-
-Selected stations download their individual archive. `--stations all` reads
-the paginated public catalog and downloads station archives serially; a
-nationwide run has not been performed. Successful archive responses cover the
-requested gaps, including no-data gaps. Values and coverage commit together.
-Failed downloads, malformed CSV, and archives without a supported product do
-not cover the affected periods. `--start latest` resumes at the latest
-successful coverage end. A fully covered range is a no-op; `--refresh` rereads
-the selected range without deleting observations omitted by the new archive.
-
-## Telemetry stations
-
-```sh
-cargo run -- fetch --provider ana --station-type telemetry \
-  --stations 65310001 --mode historical \
-  --start 2026-10-20 --end 2026-10-20 --variables all \
-  --db observations.sqlite
-```
-
-The public catalog maps each numeric public station code to ANA's separate
-internal ID. A selected station queries the catalog by its public code;
-`--stations all` reads the complete catalog. The importer requests
-`documento/gerarTelemetricas` and accepts inline `medicoes` JSON. It does not
-download the optional ZIP. It validates station identity and required quality
-fields but stores only measurements and timestamps.
-
-Telemetry variables are `rain` (mm), `level` (cm), and `flow` (m3/s). Their
-interval and statistic are `as_published`, because the response does not
-establish cadence or whether values are readings or aggregates. Values use
-`provider_raw`; numeric zero and explicit null are preserved. Known source
-offsets are converted to the database offset. Quality flags are not retained as
-an observation dimension.
-
-Telemetry windows use dates in the database timezone, convert midnight
-boundaries to UTC for the API, and pad remote requests by one calendar day at
-both ends. Returned values are filtered to each assigned gap window and
-selected variable. `--request-window-days` limits the remote elapsed interval
-including padding; it defaults to 3650 days and cannot be less than three. An
-empty successful `medicoes` array still covers its requested gap. Failed
-requests, malformed JSON, and missing station data do not advance coverage.
-
-`--start latest` resumes each station-variable from its latest covered local
-boundary. It does not automatically reread older dates for source revisions;
-use `--refresh` to do so. Incremental ranges longer than 60 days warn and
-continue. Historical completeness, nationwide availability, and variants
-outside the retained fixtures have not been established.
-
-## Shared behavior and follow-up
-
-All route end dates are inclusive; `--end now` resolves once in the database
-timezone. New databases default to fixed `-03:00`; use `--timezone ±HH:MM` when
-creating a database. Changing an existing database's timezone is rejected
-because stored observations and coverage need conversion. See
-[database behavior](database.md).
-
-Additional ANA HidroWebService/SOAP routes, rating curves, cross-sections, and
-source products are not implemented. INMET conventional BDMEP and other
-provider routes are future work, not current CLI commands.
+The public HidroWeb frontend is undocumented and can change. Retained fixtures
+test known formats, not historical completeness or nationwide availability.
+See [provider commands](providers.md) and [collection semantics](collections.md).

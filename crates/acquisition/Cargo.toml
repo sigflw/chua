@@ -1,0 +1,26 @@
+[package]
+name = "chua-acquisition"
+version.workspace = true
+edition.workspace = true
+description = "Retrieve and parse climate and hydrology provider data"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chua-store.workspace = true
+base64 = "0.22"
+csv = "1"
+encoding_rs = "0.8"
+httpdate = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "cookies", "rustls-tls", "json"] }
+ring = "0.17"
+roxmltree = "0.20"
+rust-hdf5 = { version = "=0.7.16", default-features = false, features = ["deflate", "threadsafe"] }
+terrio = { git = "https://github.com/opengeos/terrio", rev = "29fd6e78ba290e37e58aac16df61883e8ed4aed3", version = "0.8.0", default-features = false, features = ["grib"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"

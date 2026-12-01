@@ -1,23 +1,39 @@
-[package]
-name = "inmet-observations"
+[workspace]
+members = ["crates/store", "crates/acquisition", "crates/analysis", "crates/export"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "Retrieve ANA conventional, ANA telemetry, and INMET automatic observations into SQLite"
 
-[dependencies]
+[workspace.dependencies]
 anyhow = "1"
-base64 = "0.22"
-chrono = { version = "0.4", features = ["clock"] }
-clap = { version = "4", features = ["derive"] }
-csv = "1"
-encoding_rs = "0.8"
-httpdate = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "cookies", "rustls-tls"] }
-ring = "0.17"
-rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+chua-store = { path = "crates/store" }
+chua-acquisition = { path = "crates/acquisition" }
+chua-analysis = { path = "crates/analysis" }
+chua-export = { path = "crates/export" }
+
+[package]
+name = "chua"
+version.workspace = true
+edition.workspace = true
+description = "Access provider data through indexed NetCDF collections"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap = { version = "4", features = ["derive"] }
+serde_json.workspace = true
+chua-store.workspace = true
+chua-acquisition.workspace = true
+chua-analysis.workspace = true
+chua-export.workspace = true
+
+[dev-dependencies]
+rust-hdf5 = { version = "=0.7.16", default-features = false, features = ["deflate", "threadsafe"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [lints.rust]

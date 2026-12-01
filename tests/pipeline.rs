@@ -1,0 +1,326 @@
+use chua::{
+    acquisition::{self, DateRange, Request, Source},
+    store::{Collection, Selection},
+};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+fn range(start: &str, end: &str) -> DateRange {
+    DateRange::new(start.parse().unwrap(), end.parse().unwrap()).unwrap()
+}
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+fn directory() -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("runs")
+        .join(format!(
+            "pipeline-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+#[test]
+fn inmet_import_slice_analyze_and_export() {
+    let dir = directory();
+    let mut collection = Collection::create(&dir).unwrap();
+    let mut request = Request::new(Source::InmetAutomatic, range("2025-01-01", "2025-01-01"));
+    request.stations = vec!["A001".into()];
+    let report =
+        acquisition::import_file(&mut collection, &request, &fixture("inmet-2025-a001.csv"))
+            .unwrap();
+    assert_eq!(report.batches, 17);
+    let rain = collection
+        .read("inmet/automatic/A001/rain", &Selection::default())
+        .unwrap();
+    assert_eq!(rain.times[0], "2025-01-01T00:00:00Z");
+    assert_eq!(rain.values, vec![Some(0.0), Some(0.0)]);
+    let radiation = collection
+        .read(
+            "inmet/automatic/A001/global_radiation",
+            &Selection::default(),
+        )
+        .unwrap();
+    assert_eq!(radiation.values, vec![None, None]);
+    let selected = Selection {
+        start: Some("2025-01-01T01:00:00Z".into()),
+        ..Default::default()
+    };
+    let summary =
+        chua::analysis::summarize(&collection, "inmet/automatic/A001/rain", &selected).unwrap();
+    assert_eq!(summary.count, 1);
+    assert_eq!(summary.mean, Some(0.0));
+    let mut csv = Vec::new();
+    chua::export::csv(
+        &collection,
+        "inmet/automatic/A001/rain",
+        &selected,
+        &mut csv,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(csv).unwrap(),
+        "time,value\n2025-01-01T01:00:00Z,0\n"
+    );
+    acquisition::import_file(&mut collection, &request, &fixture("inmet-2025-a001.csv")).unwrap();
+    assert_eq!(collection.list().unwrap()[0].samples, 2);
+}
+
+#[test]
+fn ana_native_json_and_conventional_times_are_not_shifted_or_rounded() {
+    let dir = directory();
+    let mut collection = Collection::create(&dir).unwrap();
+    let mut request = Request::new(Source::AnaTelemetry, range("2026-10-20", "2026-10-20"));
+    request.stations = vec!["65310001".into()];
+    acquisition::import_file(
+        &mut collection,
+        &request,
+        &fixture("ana-telemetry-65310001.json"),
+    )
+    .unwrap();
+    let block = collection
+        .read("ana/telemetry-json/65310001/rain", &Selection::default())
+        .unwrap();
+    assert_eq!(block.times[0], "2026-10-20T03:00:00.000+0000");
+    assert_eq!(block.values[0], Some(0.0));
+    let (batches, _) = acquisition::ana_conventional::parse_csv(
+        &std::fs::read(fixture("ana-74100000-cotas.csv")).unwrap(),
+        "74100000",
+        "level",
+        range("2026-05-01", "2026-05-02"),
+    )
+    .unwrap();
+    assert!(!batches.is_empty());
+    assert!(
+        batches
+            .iter()
+            .all(|b| b.block.times[0] == "2026-05-01T17:00")
+    );
+    for batch in batches {
+        batch.store(&mut collection).unwrap();
+    }
+    let (batches, _) = acquisition::ana_conventional::parse_csv(
+        &std::fs::read(fixture("ana-737039-chuvas.csv")).unwrap(),
+        "737039",
+        "rain",
+        range("1984-05-01", "1984-05-31"),
+    )
+    .unwrap();
+    assert!(!batches.is_empty());
+    assert!(batches.iter().all(|b| b.block.times[0].len() == 10));
+}
+
+#[test]
+fn extracted_station_parsers_keep_subhour_values_and_source_labels() {
+    let r = range("2026-10-31", "2026-10-31");
+    let xml=b"<DataTable><DadosHidrometereologicos><CodEstacao>001</CodEstacao><DataHora>2026-10-31T12:15:12.125-03:00</DataHora><Chuva>2.5</Chuva><Nivel>-1.25</Nivel><Vazao>0</Vazao></DadosHidrometereologicos></DataTable>";
+    let batches = acquisition::station::ana_xml(xml, "1", r).unwrap();
+    let level = batches
+        .iter()
+        .find(|b| b.dataset.variable == "level")
+        .unwrap();
+    assert_eq!(level.block.values, [Some(-1.25)]);
+    assert_eq!(level.block.times, ["2026-10-31T12:15:12.125-03:00"]);
+    let ons=b"id_reservatorio;din_instante;val_vazaoafluente;val_vazaodefluente\nGAR;2026-10-31 23:59:00;-5;0\n";
+    let batches = acquisition::station::ons(ons.as_slice(), &BTreeSet::new(), r).unwrap();
+    assert_eq!(batches[0].block.times, ["2026-10-31 23:59:00"]);
+    assert!(batches.iter().any(|b| b.block.values == [Some(-5.0)]));
+    let bndmet = br#"[["2026-10-31T12:15:00-03:00",2],["2026-10-31T12:30:00-03:00",3]]"#;
+    let batches =
+        acquisition::station::bndmet(bndmet, "A001", acquisition::station::BndmetProduct::Rain, r)
+            .unwrap();
+    assert_eq!(batches[0].block.values, [Some(2.0), Some(3.0)]);
+}
+
+#[test]
+fn forecasts_preserve_native_accumulations_units_and_grid_windows() {
+    for (name, provider, units) in [
+        ("ecmwf", acquisition::ForecastProvider::Ecmwf, "m"),
+        ("noaa", acquisition::ForecastProvider::Noaa, "kg m^-2"),
+    ] {
+        let batches = acquisition::grid::forecast(
+            &fixture(&format!("forecast/{name}.grib2")),
+            provider,
+            [-0.1, -0.1, 0.35, 0.35],
+        )
+        .unwrap();
+        assert_eq!(batches.len(), 2);
+        assert!(batches.iter().all(|b| b.dataset.units == units));
+        assert_eq!(batches[0].block.shape(), [1, 2, 2]);
+        assert!(
+            batches[1]
+                .block
+                .values
+                .iter()
+                .flatten()
+                .any(|v| *v > 0.0025 && *v < 0.01)
+        );
+        let dir = directory();
+        let mut c = Collection::create(dir).unwrap();
+        for b in &batches {
+            b.store(&mut c).unwrap();
+        }
+        assert_eq!(c.list().unwrap()[0].samples, 2);
+    }
+    assert!(
+        acquisition::grid::forecast(
+            &fixture("forecast/noaa-changed-grid.grib2"),
+            acquisition::ForecastProvider::Noaa,
+            [-0.1, -0.1, 0.35, 0.35]
+        )
+        .is_err()
+    );
+    let mut c = Collection::create(directory()).unwrap();
+    let mut request = Request::new(Source::Noaa, range("2026-07-21", "2026-07-21"));
+    request.bbox = Some([-0.1, -0.1, 0.35, 0.35]);
+    let report =
+        acquisition::import_file(&mut c, &request, &fixture("forecast/noaa.grib2")).unwrap();
+    assert_eq!(report.samples, 0);
+    assert!(c.list().unwrap().is_empty());
+}
+
+#[test]
+fn imerg_reads_native_half_hour_rate_and_reorders_axes_without_aggregation() {
+    let dir = directory();
+    let path = dir.join("source.HDF5");
+    let file = rust_hdf5::H5File::create(&path).unwrap();
+    let group = file.create_group("Grid").unwrap();
+    let lat = group
+        .new_dataset::<f32>()
+        .shape([1800])
+        .create("lat")
+        .unwrap();
+    lat.write_raw(
+        &(0..1800)
+            .map(|i| (-89.95 + i as f64 * 0.1) as f32)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let lon = group
+        .new_dataset::<f32>()
+        .shape([3600])
+        .create("lon")
+        .unwrap();
+    lon.write_raw(
+        &(0..3600)
+            .map(|i| (-179.95 + i as f64 * 0.1) as f32)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let rain = group
+        .new_dataset::<f32>()
+        .shape([1, 3600, 1800])
+        .chunk(&[1, 16, 16])
+        .fill_value(-9999.0)
+        .create("precipitation")
+        .unwrap();
+    rain.new_attr::<f32>()
+        .create("_FillValue")
+        .unwrap()
+        .write_numeric(&-9999.0f32)
+        .unwrap();
+    rain.set_attr_typed(
+        "units",
+        rust_hdf5::DatatypeMessage::FixedString {
+            size: 5,
+            padding: 1,
+            charset: 1,
+        },
+        b"mm/hr".to_vec(),
+    )
+    .unwrap();
+    rain.write_slice(&[0, 1800, 900], &[1, 2, 2], &[2.0f32, -9999.0, 0.0, -1.0])
+        .unwrap();
+    drop(rain);
+    drop(group);
+    drop(lat);
+    drop(lon);
+    file.close().unwrap();
+    let batch = acquisition::grid::imerg(
+        &path,
+        "2026-01-01T00:00:00Z".parse().unwrap(),
+        [0.0, 0.0, 0.2, 0.2],
+    )
+    .unwrap();
+    assert_eq!(batch.block.shape(), [1, 2, 2]);
+    assert_eq!(batch.block.values, [Some(2.0), Some(0.0), None, Some(-1.0)]);
+    assert_eq!(batch.dataset.units, "mm/hr");
+    let mut collection = Collection::create(dir.join("collection")).unwrap();
+    batch.store(&mut collection).unwrap();
+    assert_eq!(
+        collection
+            .read(&batch.dataset.id, &Selection::default())
+            .unwrap(),
+        batch.block
+    );
+}
+
+#[test]
+fn inmet_zip_empty_scopes_and_changed_unit_spelling_are_supported() {
+    use std::io::Write;
+    let dir = directory();
+    let path = dir.join("source.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    zip.start_file(
+        "INMET_CO_DF_A001_BRASILIA_2025.CSV",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(&std::fs::read(fixture("inmet-2025-a001.csv")).unwrap())
+        .unwrap();
+    zip.finish().unwrap();
+    let stations = std::collections::HashSet::from(["A001".to_owned()]);
+    let mut emitted = false;
+    let found = acquisition::inmet::parse_zip(
+        std::fs::File::open(&path).unwrap(),
+        Some(&stations),
+        range("2024-01-01", "2024-01-01"),
+        |_| {
+            emitted = true;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(found, stations);
+    assert!(!emitted);
+    let bytes = std::fs::read(fixture("inmet-2025-a001.csv")).unwrap();
+    let changed = bytes
+        .windows(2)
+        .enumerate()
+        .filter(|(_, s)| *s == b"mB")
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    assert!(!changed.is_empty());
+    let mut updated_bytes = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"(mB)") {
+            updated_bytes.extend_from_slice(b"(hPa)");
+            i += 4;
+        } else {
+            updated_bytes.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let r = range("2025-01-01", "2025-01-01");
+    let original =
+        acquisition::inmet::parse_csv(bytes.as_slice(), "fixture", Some(&stations), r).unwrap();
+    let updated =
+        acquisition::inmet::parse_csv(updated_bytes.as_slice(), "fixture", Some(&stations), r)
+            .unwrap();
+    let mut c = Collection::create(dir.join("collection")).unwrap();
+    for b in original.into_iter().chain(updated) {
+        b.store(&mut c).unwrap();
+    }
+    assert_eq!(c.list().unwrap().len(), 17);
+}

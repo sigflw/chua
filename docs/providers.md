@@ -1,0 +1,60 @@
+# Provider acquisition
+
+`fetch --source SOURCE` downloads into a collection. `import --source SOURCE
+--file PATH` uses the same parsers on retained provider files. Both accept
+`--stations`, `--variables`, `--start`, `--end` and `--collection`. A comma-separated
+selection or `all` is accepted. Unsupported variable names fail.
+
+Dates are inclusive source-calendar dates. Source time labels are retained;
+`now` resolves to the current UTC calendar date. Explicit stations are required
+by ANA XML and BNDMET. INMET, ANA HidroWeb and ONS can discover/select all stations
+available in their respective sources. All-station operation has not been
+qualified nationwide.
+
+| Source | Measurements | Representation |
+| --- | --- | --- |
+| `ana-conventional` | `rain`, `level`, `flow` | Daily native date or source-hour labels; distinct methods, measurement types and provider consistency levels remain distinct datasets |
+| `ana-telemetry` | `rain`, `level`, `flow` | HidroWeb JSON as published; public station code mapped to internal catalog ID |
+| `ana-xml` | `rain`, `level`, `flow` | Telemetry web service XML, with source time precision and fractional levels retained |
+| `inmet-automatic` | 17 automatic station measurements | Annual archives; native UTC hours, maxima/minima and other statistics remain distinct |
+| `bndmet` | `rain`, `wind_speed`, `wind_direction` | Original observation times; separate wind components, no hourly rain aggregation |
+| `ons` | `inflow`, `outflow` | Original reservoir records, including 23:59 labels and finite signed values |
+| `imerg` | `precipitation_rate` | Early V07 half-hour mean rates in mm/hr, cropped to the requested bbox |
+| `ecmwf`, `noaa` | `rain` | Native IFS/GFS surface accumulations in m / kg m^-2; no differencing, clipping or unit conversion |
+
+BNDMET uses `INMET_API_KEY` and IMERG uses `EARTHDATA_TOKEN`, read at request time.
+Credentials are neither written to artifacts nor included in request errors.
+The ANA HidroWeb routes retain public frontend token handling from the existing
+implementation; they do not use personal credentials.
+
+Gridded sources require `--bbox west,south,east,north`. Live forecasts also
+require an explicit UTC `--cycle`, for example `2026-07-20T00:00:00Z`. Forecast
+messages retain cycle and accumulation start in dataset metadata; time labels
+identify the source valid time. Different accumulation starts remain distinct
+datasets. Retained IMERG HDF5 import uses `--cycle` as the granule start time.
+A forecast import reads source cycle metadata from the GRIB file.
+
+```sh
+cargo run -- import --source ecmwf \
+  --file tests/fixtures/forecast/ecmwf.grib2 \
+  --bbox=-0.1,-0.1,0.35,0.35 \
+  --start 2026-07-20 --end 2026-07-20 --collection runs/forecast
+```
+
+Retained BNDMET JSON import requires exactly one `--variables` selection. ANA
+conventional CSV names must identify Chuvas, Cotas or Vazoes; ZIPs may contain
+those products together. Other recognized ANA products are skipped with a
+warning, and archives containing no supported product fail.
+
+Serial request windows are bounded: ANA XML/BNDMET use 30-day windows,
+HidroWeb telemetry uses 365-day windows with one-day remote padding, ONS uses
+monthly CSVs, IMERG catalogs one UTC day at a time, and forecasts use explicit
+provider lead schedules. INMET annual downloads are streamed to temporary files;
+station CSVs are parsed one at a time. There is no persisted HTTP history,
+acquisition coverage or retry checkpoint. Earlier completed batches remain when
+a later transfer fails, and rerunning the request replaces matching samples.
+
+Current tests exercise retained ANA and INMET fixtures, native XML/BNDMET/ONS
+records, native IMERG crop data, GRIB parsing, and the collection/export pipeline.
+Live endpoints, forecast availability, credentials and nationwide completeness
+have not been qualified by this refactor.

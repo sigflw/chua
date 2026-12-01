@@ -1,0 +1,13 @@
+[package]
+name = "chua-export"
+version.workspace = true
+edition.workspace = true
+description = "Export selections from provider data collections"
+
+[dependencies]
+anyhow.workspace = true
+chua-store.workspace = true
+csv = "1"
+
+[lints.rust]
+unsafe_code = "forbid"

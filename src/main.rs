@@ -1,7 +1,4 @@
-mod adapters;
-mod ana_hidroweb;
 mod cli;
-mod db;
 
 fn main() {
     if let Err(error) = cli::run() {

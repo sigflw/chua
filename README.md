@@ -1,65 +1,91 @@
 # CHUA — Climate & Hydrology Unified Access
 
-CHUA aims to provide easy access to multiple sources of climate and hydrology
-data, together with analytical tools. The current implementation focuses on
-data retrieval and storage; analytical tools and broader provider coverage are
-planned.
+CHUA retrieves provider data into a collection of NetCDF artifacts, indexed by
+`registry.sqlite`. Rust consumers can discover datasets, append observations,
+read time and spatial slices, compute summaries, and export selections as CSV.
+The CLI uses the same libraries.
 
-This Rust CLI stores public observations in a fresh SQLite database. The
-implemented routes are ANA conventional HidroWeb CSV, ANA telemetry JSON, and
-INMET automatic annual archives. ANA conventional imports currently support
-only daily rainfall, water level, and discharge fields from `Chuvas.csv`,
-`Cotas.csv`, and `Vazoes.csv`. Recognized summary, climate, sediment, water
-quality, rating-curve, and cross-section files are skipped with a warning.
-See [ANA support and limits](docs/ana-status.md).
+Source values and time labels are retained. The application does not shift data
+into an operation timezone, aggregate observations into hourly bins, round water
+levels, or apply local edits. It keeps current provider data, with no checksum,
+provenance, request-history or revision system.
+
+## Use a collection
+
+An offline example using a retained provider fixture:
 
 ```sh
-cargo run -- fetch --provider ana --station-type conventional \
-  --stations 74100000 --mode historical \
-  --start 1965-01-01 --end 2026-05-31 --variables all \
-  --db observations.sqlite
+cargo run -- import --source inmet-automatic \
+  --file tests/fixtures/inmet-2025-a001.csv \
+  --stations A001 --start 2025-01-01 --end 2025-01-01 \
+  --collection runs/example
 
-cargo run -- fetch --provider ana --station-type telemetry \
-  --stations 65310001 --mode historical \
-  --start 2026-10-20 --end 2026-10-20 --variables all \
-  --db observations.sqlite
+cargo run -- list --collection runs/example
 
-cargo run -- fetch --provider inmet --station-type automatic \
-  --stations A001 --mode historical \
-  --start 2025-01-01 --end 2025-01-02 --variables rain \
-  --db observations.sqlite
+cargo run -- export --collection runs/example \
+  --dataset inmet/automatic/A001/rain \
+  --start 2025-01-01T01:00:00Z --format csv
 
-cargo run -- status --db observations.sqlite
+cargo run -- summary --collection runs/example \
+  --dataset inmet/automatic/A001/rain
 ```
 
-All routes accept comma-separated station and variable selections or `all`.
-Dates are inclusive; `--end now` resolves once to the current date in the
-database timezone. `--start latest` resumes from the end of successful
-station-variable coverage and does not reread covered dates. Use `--refresh` to
-retrieve the requested period again. Unsupported variables fail explicitly.
-ANA conventional and telemetry share `rain`, `level`, and `flow`; INMET
-precipitation also uses `rain`. Cadence and statistic belong to each
-station-variable registration. Other INMET codes identify measurements, with
-maximum and minimum measurements kept distinct.
+Live acquisition uses `fetch` with the same source, station, variable and date
+arguments. `init` creates an empty collection; `fetch` and `import` also create
+one when needed. `status` aliases `list`, and `slice` aliases `export`.
 
-New databases use the fixed `-03:00` offset. Choose another fixed offset with
-`--timezone +02:00` when creating a database. A later explicit mismatch is
-rejected because existing timestamps and coverage would need conversion.
-Known-offset source timestamps are converted to the database offset; unknown
-wall times use it directly. Date-only observations stay dates.
+```sh
+cargo run -- fetch --source ana-telemetry --stations 65310001 \
+  --variables rain,level,flow --start 2026-10-20 --end 2026-10-20 \
+  --collection runs/ana
+```
 
-Successful coverage, including successful no-data responses, suppresses repeat
-downloads for the covered scope. Failed or incomplete retrievals do not advance
-coverage. `status` reports station inventory, registered station-variable
-pairs, preferred observations, stored versions, checked coverage, and timezone.
+Dates are inclusive source-calendar dates. `--end now` uses the current UTC
+calendar date. `--start latest` requires explicit stations and variables with
+stored data for every selected pair. It rereads the last stored day so later
+arrivals and changed values can be appended. No request coverage is tracked;
+empty responses do not move an acquisition checkpoint. Repeating an import
+replaces matching source timestamps with the newly returned values, including
+missing values, without deleting samples omitted from the new response.
 
-Downloads and generated diagnostic files belong under the ignored `runs/`
-directory. The reference database at `scratch/history.sqlite` is read-only for
-this application. The application has no migrations or legacy variable aliases;
-use a fresh database and re-import after variable-code changes. See
-[SQLite schema](docs/database.md),
-[architecture](docs/architecture.md), and [INMET archive behavior](docs/inmet-automatic.md).
+## Implemented sources
 
-Planned provider routes are tracked under `.dev/`; they are not implemented
-unless listed above. Build and check with `cargo build`, `cargo test`, and
-`cargo clippy --all-targets -- -D warnings`.
+| Source argument | Provider data |
+| --- | --- |
+| `ana-conventional` | HidroWeb conventional ZIP/CSV: daily rain, level, flow |
+| `ana-telemetry` | HidroWeb telemetry catalog and JSON measurements |
+| `ana-xml` | ANA telemetry web-service XML measurements |
+| `inmet-automatic` | INMET automatic annual ZIP/CSV, 17 variables |
+| `bndmet` | BNDMET rain, wind speed and wind direction |
+| `ons` | ONS reservoir inflow and outflow CSV |
+| `imerg` | IMERG Early V07 native half-hour precipitation rates |
+| `ecmwf`, `noaa` | IFS/GFS native surface precipitation accumulation messages |
+
+The acquisition and parser implementations combine this repository's ANA/INMET
+routes with provider and NetCDF functionality extracted from `mgb-ops`.
+Fixture tests exercise station and GRIB paths; this refactor has not qualified
+live endpoints or nationwide acquisition. See [provider behavior](docs/providers.md),
+[ANA limits](docs/ana-status.md) and [INMET behavior](docs/inmet-automatic.md).
+
+## Rust libraries
+
+The workspace contains `chua-store`, `chua-acquisition`, `chua-analysis` and
+`chua-export`. The root `chua` library re-exports them as `store`, `acquisition`,
+`analysis` and `export`. Consumers can depend on just the crates they use.
+See [architecture](docs/architecture.md) and [collection APIs and layout](docs/collections.md).
+
+CSV export is implemented. TIFF, Zarr and Parquet export are not yet implemented.
+Model workflows, operational corrections, run management and integration of
+`mgb-ops` callers remain outside these libraries. The sibling `mgb-ops` checkout
+has not been changed.
+
+Use a new collection; previous observation SQLite databases are not imported or
+migrated. `scratch/history.sqlite` remains a read-only reference. Repository
+examples, downloaded files and diagnostic outputs belong under ignored `runs/`.
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+```

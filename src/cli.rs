@@ -1,398 +1,376 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, NaiveDate, Utc};
+use chua::{
+    acquisition::{self, DateRange, Request, Source},
+    store::{Collection, Selection},
 };
-
-use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
-use rusqlite::Connection;
-use serde::Serialize;
-use sha2::{Digest, Sha256};
-
-use crate::{adapters, db};
+use std::{collections::BTreeMap, fs::File, ops::Range, path::PathBuf};
 
 #[derive(Parser)]
 #[command(
-    name = "inmet-observations",
+    name = "chua",
     version,
-    about = "Retrieve ANA conventional, ANA telemetry, and INMET automatic observations into SQLite"
+    about = "Acquire, slice and export provider data in NetCDF collections"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
-
 #[derive(Subcommand)]
 enum Command {
-    Fetch(Box<FetchArgs>),
-    Status(StatusArgs),
+    /// Create an empty collection directory.
+    Init(Location),
+    /// Fetch provider data and append it to a collection.
+    Fetch(Intake),
+    /// Import a retained provider file using the same native parsers.
+    Import {
+        #[command(flatten)]
+        intake: Intake,
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// List indexed datasets and their source time ranges.
+    #[command(alias = "status")]
+    List(Location),
+    /// Export a dataset selection (CSV is currently implemented).
+    #[command(alias = "slice")]
+    Export {
+        #[command(flatten)]
+        window: Window,
+        #[arg(long, default_value = "csv")]
+        format: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Summarize a selected dataset without loading the complete collection.
+    Summary(Window),
 }
-
 #[derive(Args)]
-struct FetchArgs {
+struct Location {
+    #[arg(long, default_value = "collection")]
+    collection: PathBuf,
+}
+#[derive(Args)]
+struct Intake {
+    #[command(flatten)]
+    location: Location,
     #[arg(long)]
-    provider: String,
-    #[arg(long = "station-type")]
-    station_type: String,
-    #[arg(long)]
-    stations: String,
-    #[arg(long)]
-    mode: String,
-    #[arg(long)]
+    source: Source,
+    #[arg(long, value_delimiter = ',', default_value = "all")]
+    stations: Vec<String>,
+    #[arg(
+        long,
+        default_value = "1800-01-01",
+        help = "Source calendar date, or latest to reread from the last stored day"
+    )]
     start: String,
-    #[arg(long)]
+    #[arg(long, default_value = "now")]
     end: String,
-    #[arg(long)]
-    variables: String,
-    #[arg(
-        long,
-        help = "Re-read the requested period even when successful coverage exists"
-    )]
-    refresh: bool,
-    #[arg(long, allow_hyphen_values = true, value_parser = db::validate_timezone, help = "Fixed database time offset (for example -03:00); choose on database creation")]
-    timezone: Option<String>,
-    #[arg(
-        long,
-        help = "Maximum elapsed ANA telemetry request-window days, including one-day padding at each end (default: 3650; telemetry only)"
-    )]
-    request_window_days: Option<u64>,
-    #[arg(long, default_value = "observations.sqlite")]
-    db: PathBuf,
-}
-
-#[derive(Args)]
-struct StatusArgs {
-    #[arg(long, default_value = "observations.sqlite")]
-    db: PathBuf,
-}
-
-#[derive(Clone, Debug, Serialize)]
-struct RunResults {
-    request_id: String,
-    mode: String,
-    end: String,
-    years: Vec<i32>,
-    artifacts: Vec<String>,
-    stations: usize,
+    #[arg(long, value_delimiter = ',', default_value = "all")]
     variables: Vec<String>,
-    counts: db::ImportCounts,
-    warnings: Vec<String>,
-    failures: Vec<String>,
+    #[arg(long, value_parser = parse_bbox, allow_hyphen_values = true)]
+    bbox: Option<[f64; 4]>,
+    #[arg(long)]
+    cycle: Option<DateTime<Utc>>,
+    #[arg(long, default_value = "runs/downloads")]
+    downloads: PathBuf,
 }
-
-pub fn run() -> Result<()> {
-    let cli = Cli::parse();
-    match cli.command {
-        Command::Fetch(args) => run_fetch(*args),
-        Command::Status(args) => {
+#[derive(Args)]
+struct Window {
+    #[command(flatten)]
+    location: Location,
+    #[arg(long)]
+    dataset: String,
+    #[arg(long)]
+    start: Option<String>,
+    #[arg(long)]
+    end: Option<String>,
+    #[arg(long,value_parser=parse_axis,help="Half-open named coordinate index range, e.g. latitude=2:5")]
+    axis: Vec<(String, Range<usize>)>,
+}
+fn parse_bbox(s: &str) -> std::result::Result<[f64; 4], String> {
+    let values = s
+        .split(',')
+        .map(str::parse::<f64>)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    values
+        .try_into()
+        .map_err(|_| "use west,south,east,north".into())
+}
+fn parse_axis(s: &str) -> std::result::Result<(String, Range<usize>), String> {
+    let (name, range) = s.split_once('=').ok_or("use axis=start:end")?;
+    let (start, end) = range.split_once(':').ok_or("use axis=start:end")?;
+    Ok((
+        name.to_owned(),
+        start.parse::<usize>().map_err(|e| e.to_string())?
+            ..end.parse::<usize>().map_err(|e| e.to_string())?,
+    ))
+}
+impl Window {
+    fn selection(&self) -> Result<Selection> {
+        let mut axes = BTreeMap::new();
+        for (name, range) in &self.axis {
             ensure!(
-                args.db.exists(),
-                "database {} does not exist",
-                args.db.display()
+                axes.insert(name.clone(), range.clone()).is_none(),
+                "duplicate selection axis"
             );
-            let connection = db::open(&args.db)?;
-            db::status(&connection)
         }
+        Ok(Selection {
+            start: self.start.clone(),
+            end: self.end.clone(),
+            axes,
+        })
     }
 }
-
-fn run_fetch(args: FetchArgs) -> Result<()> {
-    let telemetry_request_window_days = effective_telemetry_request_window_days(&args)?;
-    let _run_lock = db::acquire_run_lock(&args.db)?;
-    let mut connection = db::open_with_timezone(&args.db, args.timezone.as_deref())?;
-    let request_id = db::request_id();
-
-    let result = run_fetch_inner(
-        &args,
-        &mut connection,
-        &request_id,
-        telemetry_request_window_days,
-    );
-    match result {
-        Ok(results) => {
-            let status = if results.failures.is_empty() {
-                "completed"
-            } else if results.stations > 0 {
-                "partial"
-            } else {
-                "failed"
-            };
-            println!("request={} status={status}", request_id);
-            let source_scope = if results.artifacts.is_empty() {
-                format!("years={}", join_years(&results.years))
-            } else {
-                format!("artifacts={}", results.artifacts.join(","))
-            };
-            println!(
-                "{} stations={} variables={} parsed_rows={} inserted={} updated={} missing={} bytes={}",
-                source_scope,
-                results.stations,
-                results.variables.len(),
-                results.counts.parsed_rows,
-                results.counts.inserted,
-                results.counts.updated,
-                results.counts.missing,
-                results.counts.fetched_bytes
-            );
-            for warning in &results.warnings {
-                eprintln!("warning: {warning}");
-            }
-            for failure in &results.failures {
-                eprintln!("failed: {failure}");
-            }
-            if !results.failures.is_empty() {
-                let description = if status == "partial" {
-                    "partially completed"
-                } else {
-                    "failed"
-                };
-                bail!(
-                    "retrieval {description}: {} station(s) failed; see the request result above",
-                    results.failures.len()
-                );
-            }
-            Ok(())
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn run_fetch_inner(
-    args: &FetchArgs,
-    connection: &mut Connection,
-    request_id: &str,
-    telemetry_request_window_days: Option<u64>,
-) -> Result<RunResults> {
-    let imported = if args.provider.eq_ignore_ascii_case("ana") {
-        if args.station_type.eq_ignore_ascii_case("conventional") {
-            let downloads_dir = download_directory(&args.db)?;
-            adapters::ana_hidroweb_conventional::run_fetch(
-                connection,
-                request_id,
-                &args.stations,
-                &args.mode,
-                &args.start,
-                &args.end,
-                &args.variables,
-                &downloads_dir,
-                args.refresh,
-            )?
+impl Intake {
+    fn request(&self, collection: &Collection) -> Result<Request> {
+        let stations = selection(&self.stations)?;
+        let variables = selection(&self.variables)?;
+        let end = if self.end == "now" {
+            Utc::now().date_naive()
         } else {
+            NaiveDate::parse_from_str(&self.end, "%Y-%m-%d")?
+        };
+        let start = if self.start == "latest" {
+            let entries: Vec<_> = collection
+                .list()?
+                .into_iter()
+                .filter(|e| {
+                    source_matches(self.source, &e.dataset.provider, &e.dataset.product)
+                        && (stations.is_empty()
+                            || e.dataset
+                                .station
+                                .as_ref()
+                                .is_some_and(|s| stations.contains(s)))
+                        && (variables.is_empty() || variables.contains(&e.dataset.variable))
+                })
+                .collect();
             ensure!(
-                args.station_type.eq_ignore_ascii_case("telemetry"),
-                "ANA supports --station-type conventional or telemetry"
+                !entries.is_empty(),
+                "latest requires stored data for the selected source"
             );
-            let request_window_days = telemetry_request_window_days
-                .context("ANA telemetry request-window-days was not resolved")?;
-            adapters::ana_hidroweb_telemetry::run_fetch(
-                connection,
-                request_id,
-                &args.stations,
-                &args.mode,
-                &args.start,
-                &args.end,
-                &args.variables,
-                request_window_days,
-                args.refresh,
-            )?
-        }
-    } else {
-        ensure!(
-            args.provider.eq_ignore_ascii_case("inmet"),
-            "provider {:?} is not implemented; this build supports ANA conventional CSV and telemetry, plus INMET automatic archives",
-            args.provider
-        );
-        ensure!(
-            args.station_type.eq_ignore_ascii_case("automatic"),
-            "station type {:?} is not implemented; use --station-type automatic",
-            args.station_type
-        );
-        let downloads_dir = download_directory(&args.db)?;
-        adapters::inmet_automatic_archives::run_fetch(
-            connection,
-            request_id,
-            &args.stations,
-            &args.mode,
-            &args.start,
-            &args.end,
-            &args.variables,
-            &downloads_dir,
-            args.refresh,
-        )?
-    };
-    Ok(RunResults {
-        request_id: request_id.to_owned(),
-        mode: args.mode.to_ascii_lowercase(),
-        end: imported.end,
-        years: imported.years,
-        artifacts: imported.artifacts,
-        stations: imported.stations,
-        variables: imported.variables,
-        counts: imported.counts,
-        warnings: imported.warnings,
-        failures: imported.failures,
-    })
-}
-
-fn effective_telemetry_request_window_days(args: &FetchArgs) -> Result<Option<u64>> {
-    let is_telemetry = args.provider.eq_ignore_ascii_case("ana")
-        && args.station_type.eq_ignore_ascii_case("telemetry");
-    if !is_telemetry {
-        ensure!(
-            args.request_window_days.is_none(),
-            "--request-window-days is only valid for --provider ana --station-type telemetry"
-        );
-        return Ok(None);
+            ensure!(
+                !stations.is_empty() && !variables.is_empty(),
+                "latest requires explicit stations and variables; use a date to discover new series"
+            );
+            for station in &stations {
+                for variable in &variables {
+                    ensure!(
+                        entries
+                            .iter()
+                            .any(|e| e.dataset.station.as_ref() == Some(station)
+                                && &e.dataset.variable == variable),
+                        "latest has no data for {station}/{variable}"
+                    );
+                }
+            }
+            entries
+                .iter()
+                .map(|e| NaiveDate::parse_from_str(&e.last[..10], "%Y-%m-%d"))
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .into_iter()
+                .min()
+                .unwrap()
+        } else {
+            NaiveDate::parse_from_str(&self.start, "%Y-%m-%d")?
+        };
+        Ok(Request {
+            source: self.source,
+            range: DateRange::new(start, end)?,
+            stations,
+            variables,
+            bbox: self.bbox,
+            cycle: self.cycle,
+        })
     }
-    let days = args
-        .request_window_days
-        .unwrap_or(adapters::ana_hidroweb_telemetry::DEFAULT_REQUEST_WINDOW_DAYS);
-    ensure!(
-        days >= adapters::ana_hidroweb_telemetry::MIN_REQUEST_WINDOW_DAYS,
-        "--request-window-days must be at least {} to include the one-day padding on each end",
-        adapters::ana_hidroweb_telemetry::MIN_REQUEST_WINDOW_DAYS
-    );
-    ensure!(
-        days <= adapters::ana_hidroweb_telemetry::MAX_REQUEST_WINDOW_DAYS,
-        "--request-window-days must not exceed {}",
-        adapters::ana_hidroweb_telemetry::MAX_REQUEST_WINDOW_DAYS
-    );
-    Ok(Some(days))
 }
-
-fn download_directory(database: &Path) -> Result<PathBuf> {
-    let canonical_database = fs::canonicalize(database).with_context(|| {
-        format!(
-            "resolving database identity for downloads at {}",
-            database.display()
-        )
-    })?;
-    let digest = Sha256::digest(canonical_database.as_os_str().as_encoded_bytes());
-    let identity = format!("{digest:x}");
-    Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("runs")
-        .join(format!("{identity}.downloads")))
+fn selection(values: &[String]) -> Result<Vec<String>> {
+    if values == ["all"] {
+        return Ok(Vec::new());
+    }
+    ensure!(
+        !values.iter().any(|v| v == "all"),
+        "all cannot be combined with explicit selections"
+    );
+    Ok(values.to_vec())
 }
-
-fn join_years(years: &[i32]) -> String {
-    years
-        .iter()
-        .map(i32::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+fn source_matches(source: Source, provider: &str, product: &str) -> bool {
+    match source {
+        Source::AnaConventional => provider == "ana" && product == "conventional",
+        Source::AnaTelemetry => provider == "ana" && product == "telemetry-json",
+        Source::AnaXml => provider == "ana" && product == "telemetry-xml",
+        Source::InmetAutomatic => provider == "inmet" && product == "automatic",
+        Source::Bndmet => provider == "inmet" && product == "bndmet",
+        Source::Ons => provider == "ons",
+        Source::Imerg => provider == "nasa" && product == "imerg-early-v07",
+        Source::Ecmwf => provider == "ecmwf",
+        Source::Noaa => provider == "noaa",
+    }
+}
+fn collection_for_intake(path: &std::path::Path) -> Result<Collection> {
+    if path.join("registry.sqlite").exists() {
+        Collection::open_writable(path)
+    } else {
+        Collection::create(path)
+    }
+}
+pub fn run() -> Result<()> {
+    match Cli::parse().command {
+        Command::Init(location) => {
+            Collection::create(&location.collection)?;
+            println!("created {}", location.collection.display());
+        }
+        Command::Fetch(intake) => {
+            let mut collection = collection_for_intake(&intake.location.collection)?;
+            let request = intake.request(&collection)?;
+            let report = acquisition::fetch(&mut collection, &request, &intake.downloads)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::Import { intake, file } => {
+            let mut collection = collection_for_intake(&intake.location.collection)?;
+            let request = intake.request(&collection)?;
+            let report = acquisition::import_file(&mut collection, &request, &file)
+                .with_context(|| format!("importing {}", file.display()))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::List(location) => println!(
+            "{}",
+            serde_json::to_string_pretty(&Collection::open(location.collection)?.list()?)?
+        ),
+        Command::Export {
+            window,
+            format,
+            output,
+        } => {
+            ensure!(
+                format == "csv",
+                "export format {format:?} is not implemented; use csv"
+            );
+            let collection = Collection::open(&window.location.collection)?;
+            let selection = window.selection()?;
+            if let Some(path) = output {
+                ensure!(
+                    path.extension()
+                        .is_none_or(|ext| ext != "nc" && ext != "sqlite"),
+                    "CSV output needs a CSV destination"
+                );
+                let file = File::options().write(true).create_new(true).open(path)?;
+                chua::export::csv(&collection, &window.dataset, &selection, file)?;
+            } else {
+                chua::export::csv(
+                    &collection,
+                    &window.dataset,
+                    &selection,
+                    std::io::stdout().lock(),
+                )?;
+            }
+        }
+        Command::Summary(window) => {
+            let summary = chua::analysis::summarize(
+                &Collection::open(&window.location.collection)?,
+                &window.dataset,
+                &window.selection()?,
+            )?;
+            println!(
+                "count={} missing={} min={:?} max={:?} mean={:?}",
+                summary.count, summary.missing, summary.minimum, summary.maximum, summary.mean
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chua::store::{Block, Dataset};
 
-    fn fetch_args(
-        provider: &str,
-        station_type: &str,
-        request_window_days: Option<u64>,
-    ) -> FetchArgs {
-        FetchArgs {
-            provider: provider.to_owned(),
-            station_type: station_type.to_owned(),
-            stations: "all".to_owned(),
-            mode: "historical".to_owned(),
-            start: "2020-01-01".to_owned(),
-            end: "2020-01-01".to_owned(),
-            variables: "all".to_owned(),
-            refresh: false,
-            timezone: None,
-            request_window_days,
-            db: PathBuf::from("unused.sqlite"),
+    fn intake(args: &[&str]) -> Intake {
+        let mut argv = vec!["chua", "fetch"];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv).unwrap().command {
+            Command::Fetch(intake) => intake,
+            _ => unreachable!(),
         }
     }
 
     #[test]
-    fn telemetry_request_window_defaults_and_is_restricted_to_telemetry() {
-        assert_eq!(
-            effective_telemetry_request_window_days(&fetch_args("ana", "telemetry", None)).unwrap(),
-            Some(adapters::ana_hidroweb_telemetry::DEFAULT_REQUEST_WINDOW_DAYS)
-        );
-        assert_eq!(
-            effective_telemetry_request_window_days(&fetch_args("ANA", "TELEMETRY", Some(120)))
-                .unwrap(),
-            Some(120)
-        );
-        assert!(
-            effective_telemetry_request_window_days(&fetch_args("ana", "conventional", Some(120)))
-                .is_err()
-        );
-        assert!(
-            effective_telemetry_request_window_days(&fetch_args("inmet", "automatic", Some(120)))
-                .is_err()
-        );
-        assert!(
-            effective_telemetry_request_window_days(&fetch_args("ana", "telemetry", Some(2)))
-                .is_err()
-        );
-        assert!(
-            effective_telemetry_request_window_days(&fetch_args(
-                "ana",
-                "telemetry",
-                Some(i64::MAX as u64 + 1)
-            ))
-            .is_err()
-        );
+    fn comma_separated_bbox_accepts_negative_coordinates() {
+        let args = intake(&["--source", "ecmwf", "--bbox=-0.1,-0.1,0.35,0.35"]);
+        assert_eq!(args.bbox, Some([-0.1, -0.1, 0.35, 0.35]));
+        assert!(parse_bbox("1,2,3").is_err());
     }
 
     #[test]
-    fn timezone_offset_can_start_with_a_hyphen_as_a_separate_argument() {
-        let cli = Cli::try_parse_from([
-            "inmet-observations",
-            "fetch",
-            "--provider",
-            "ana",
-            "--station-type",
-            "telemetry",
-            "--stations",
-            "74100000",
-            "--mode",
-            "historical",
-            "--start",
-            "2026-01-01",
-            "--end",
-            "2026-01-01",
-            "--variables",
-            "all",
-            "--timezone",
-            "-03:00",
-        ])
-        .unwrap();
-        let Command::Fetch(args) = cli.command else {
-            panic!("fetch command was not parsed");
-        };
-        assert_eq!(args.timezone.as_deref(), Some("-03:00"));
-    }
-
-    #[test]
-    fn download_directories_use_canonical_database_identity() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    fn latest_requires_every_station_variable_pair_and_rereads_boundary_day() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("runs")
-            .join(format!("cli-download-identity-{}", std::process::id()));
-        let first_dir = root.join("first");
-        let second_dir = root.join("second");
-        fs::create_dir_all(&first_dir).unwrap();
-        fs::create_dir_all(&second_dir).unwrap();
-        let first_db = first_dir.join("observations.sqlite");
-        let second_db = second_dir.join("observations.sqlite");
-        fs::write(&first_db, b"first").unwrap();
-        fs::write(&second_db, b"second").unwrap();
-
-        let first_downloads = download_directory(&first_db).unwrap();
-        let second_downloads = download_directory(&second_db).unwrap();
-        assert_ne!(first_downloads, second_downloads);
-
-        #[cfg(unix)]
-        {
-            let alias = root.join("first-alias.sqlite");
-            std::os::unix::fs::symlink(&first_db, &alias).unwrap();
-            assert_eq!(download_directory(&alias).unwrap(), first_downloads);
+            .join(format!(
+                "latest-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+        let mut collection = Collection::create(root).unwrap();
+        for (station, variable, units) in [("1", "rain", "mm"), ("2", "flow", "m3/s")] {
+            let dataset = Dataset {
+                id: format!("ana/{station}/{variable}"),
+                provider: "ana".into(),
+                product: "telemetry-xml".into(),
+                station: Some(station.into()),
+                variable: variable.into(),
+                units: units.into(),
+                statistic: "as_published".into(),
+                time_basis: "as_published".into(),
+                attributes: BTreeMap::new(),
+            };
+            collection
+                .append(
+                    &dataset,
+                    &Block {
+                        times: vec!["2025-01-02T17:00:00-03:00".into()],
+                        axes: Vec::new(),
+                        values: vec![Some(1.0)],
+                    },
+                )
+                .unwrap();
         }
-
-        fs::remove_dir_all(root).unwrap();
+        let both = intake(&[
+            "--source",
+            "ana-xml",
+            "--stations",
+            "1,2",
+            "--variables",
+            "rain,flow",
+            "--start",
+            "latest",
+            "--end",
+            "2025-01-03",
+        ]);
+        assert!(
+            both.request(&collection)
+                .unwrap_err()
+                .to_string()
+                .contains("1/flow")
+        );
+        let one = intake(&[
+            "--source",
+            "ana-xml",
+            "--stations",
+            "1",
+            "--variables",
+            "rain",
+            "--start",
+            "latest",
+            "--end",
+            "2025-01-03",
+        ]);
+        assert_eq!(
+            one.request(&collection).unwrap().range.start.to_string(),
+            "2025-01-02"
+        );
     }
 }
