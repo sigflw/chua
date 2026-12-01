@@ -444,7 +444,7 @@ fn retrieve(
             .get(LOCATION)
             .and_then(|h| h.to_str().ok())
         {
-            location = api_url(&base, next)?;
+            location = api_url(&location, next)?;
         }
         let bytes = http::read_response(response, 4 * 1024 * 1024)?;
         let body: Value = serde_json::from_slice(&bytes)
@@ -765,6 +765,15 @@ mod tests {
             .is_err()
         );
         worker.join().unwrap();
+        assert_eq!(
+            api_url(
+                &reqwest::Url::parse("https://api.ecmwf.int/v1/services/mars/requests/").unwrap(),
+                "job-1"
+            )
+            .unwrap()
+            .as_str(),
+            "https://api.ecmwf.int/v1/services/mars/requests/job-1"
+        );
         assert!(
             api_url(
                 &reqwest::Url::parse("https://api.ecmwf.int/v1/").unwrap(),
