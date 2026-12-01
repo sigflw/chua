@@ -130,10 +130,101 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
     Ok(())
 }
 
+// Exact ecCodes parameter concepts also constrain level bounds and statistics.
+// In particular, the same WMO number can represent a rate, an amount, or TOA radiation.
+fn matches_native(v: &Variable, edition: u8, d: &grib::NativeDescriptor) -> bool {
+    if v.pressure != d.pressure_hpa.is_some() {
+        return false;
+    }
+    let parameter = if edition == 1 {
+        d.parameter == format!("128/{}", v.parameter)
+    } else {
+        v.grib2.split('|').any(|p| p == d.parameter)
+    };
+    if !parameter {
+        return false;
+    }
+    let amount = matches!(
+        v.name,
+        "tp" | "sf" | "ssrd" | "strd" | "ssr" | "str" | "e" | "ro"
+    );
+    if d.statistic
+        != if amount {
+            "accumulation"
+        } else {
+            "instantaneous"
+        }
+    {
+        return false;
+    }
+    if v.pressure {
+        return d.second_level_type.is_none();
+    }
+    if edition == 1 {
+        return match v.name {
+            "stl1" | "swvl1" => {
+                d.level_type == 112
+                    && d.second_level_type == Some(112)
+                    && d.level == 0.0
+                    && d.second_level == Some(7.0)
+            }
+            "t2m" | "d2m" => d.level_type == 1 || (d.level_type == 105 && d.level == 2.0),
+            "u10" | "v10" => d.level_type == 1 || (d.level_type == 105 && d.level == 10.0),
+            "msl" => matches!(d.level_type, 1 | 102),
+            "tcc" | "tcwv" => matches!(d.level_type, 1 | 200),
+            _ => d.level_type == 1,
+        };
+    }
+    match v.name {
+        "stl1" | "swvl1" => {
+            d.level_type == 106
+                && d.second_level_type == Some(106)
+                && d.level == 0.0
+                && d.second_level
+                    .is_some_and(|depth| (depth - 0.07).abs() <= 1e-12)
+        }
+        "tcc" | "tcwv" => d.level_type == 1 && d.second_level_type == Some(8),
+        "t2m" | "d2m" => d.level_type == 103 && d.level == 2.0 && d.second_level_type.is_none(),
+        "u10" | "v10" => d.level_type == 103 && d.level == 10.0 && d.second_level_type.is_none(),
+        "msl" => d.level_type == 101 && d.second_level_type.is_none(),
+        _ => d.level_type == 1 && d.second_level_type.is_none(),
+    }
+}
+
+fn native_units(v: &Variable, edition: u8, d: &grib::NativeDescriptor) -> &'static str {
+    // ecCodes grib2/{units.def,localConcepts/ecmf/units.def}; these labels
+    // describe the accepted native statistic, overriding GDAL's static rate tables.
+    if edition == 2 {
+        match d.parameter.as_str() {
+            "0/1/52" | "0/1/53" | "0/1/60" | "2/0/33" => return "kg m**-2",
+            "0/6/1" => return "%",
+            _ => {}
+        }
+    }
+    match v.name {
+        "z" => "m**2 s**-2",
+        "t" | "t2m" | "d2m" | "skt" | "stl1" => "K",
+        "u" | "v" | "u10" | "v10" => "m s**-1",
+        "sp" | "msl" => "Pa",
+        "tp" | "ro" => "m",
+        "sf" | "sd" | "e" => "m of water equivalent",
+        "swvl1" => "m**3 m**-3",
+        "ssrd" | "strd" | "ssr" | "str" => "J m**-2",
+        "tcc" | "cc" => "(0 - 1)",
+        "tcwv" => "kg m**-2",
+        "q" | "o3" | "clwc" | "ciwc" => "kg kg**-1",
+        "w" => "Pa s**-1",
+        "vo" | "d" => "s**-1",
+        "r" => "%",
+        _ => unreachable!("validated catalog variable"),
+    }
+}
+
 fn convert(field: grib::NativeField, request: &Request) -> Result<Option<Batch>> {
     let descriptor = field.descriptor()?;
     let mars = descriptor
         .mars
+        .as_ref()
         .context("ERA5 requires native ECMWF MARS labels")?;
     ensure!(
         mars.class == 23 && mars.stream == 1025 && [2, 9].contains(&mars.kind),
@@ -144,25 +235,23 @@ fn convert(field: grib::NativeField, request: &Request) -> Result<Option<Batch>>
         "0001" | "1" => "final",
         _ => bail!("unsupported ERA5 experiment version"),
     };
-    let pressure = descriptor.pressure_hpa.is_some();
-    let variable = VARIABLES.iter().find(|v| {
-        v.pressure == pressure
-            && if field.edition == 1 {
-                descriptor.parameter == format!("128/{}", v.parameter)
-            } else {
-                v.grib2.split('|').any(|p| descriptor.parameter == p)
-                    && match v.name {
-                        "t2m" | "d2m" => descriptor.level_type == 103 && descriptor.level == 2.0,
-                        "u10" | "v10" => descriptor.level_type == 103 && descriptor.level == 10.0,
-                        "sp" => descriptor.level_type == 1,
-                        "msl" => descriptor.level_type == 101,
-                        _ => true,
-                    }
-            }
-    });
+    if field.edition == 2
+        && matches!(
+            descriptor.parameter.as_str(),
+            "0/1/193" | "0/1/198" | "0/1/199" | "0/1/254" | "2/0/201" | "0/6/192"
+        )
+    {
+        ensure!(
+            field.sections.get(&1).and_then(|p| p.get(10)) == Some(&1),
+            "unsupported ECMWF local parameter table version"
+        );
+    }
+    let variable = VARIABLES
+        .iter()
+        .find(|v| matches_native(v, field.edition, &descriptor));
     let Some(variable) = variable else {
         bail!(
-            "unsupported ERA5 native parameter or level: {}",
+            "unsupported ERA5 native parameter, level bounds or statistic: {}",
             descriptor.parameter
         )
     };
@@ -193,51 +282,40 @@ fn convert(field: grib::NativeField, request: &Request) -> Result<Option<Batch>>
         );
         format!("pressure={level}")
     } else {
-        format!("level={}:{}", descriptor.level_type, descriptor.level)
+        format!(
+            "level={}:{}/second={:?}:{:?}",
+            descriptor.level_type,
+            descriptor.level,
+            descriptor.second_level_type,
+            descriptor.second_level
+        )
     };
-    let decoded_units = field
-        .metadata
-        .get("GRIB_UNIT")
-        .context("GRIB missing native units")?
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-    // GDAL does not ship every ECMWF local table. These are native unit labels
-    // from ecCodes grib2/localConcepts/ecmf/units.def, with no value conversion.
-    let units = if decoded_units == "-" || decoded_units.is_empty() {
-        match descriptor.parameter.as_str() {
-            "0/1/193" | "2/0/201" => "m",
-            "0/1/198" | "0/1/199" | "0/1/254" => "m of water equivalent",
-            "0/6/192" => "(0 - 1)",
-            "192/128/139" => "K",
-            "192/128/39" => "m**3 m**-3",
-            "192/180/176" | "192/180/177" => "J m**-2",
-            _ => bail!("native GRIB parameter units are unavailable"),
-        }
-    } else {
-        decoded_units
-    }
-    .to_owned();
+    let units = native_units(variable, field.edition, &descriptor).to_owned();
     let mut attributes = BTreeMap::new();
-    attributes.insert("expver".into(), mars.expver);
+    attributes.insert("expver".into(), mars.expver.clone());
+    attributes.insert("kind".into(), mars.kind.to_string());
+    let reference_key = if mars.kind == 9 || descriptor.interval_start.is_some() {
+        attributes.insert("reference_time".into(), field.cycle.to_rfc3339());
+        format!("/reference={}", field.cycle.format("%Y%m%dT%H%M%SZ"))
+    } else {
+        String::new()
+    };
     let interval_key = if let Some(start) = descriptor.interval_start {
         attributes.insert("interval_start".into(), start.to_rfc3339());
-        attributes.insert("reference_time".into(), field.cycle.to_rfc3339());
-        format!(
-            "/reference={}/start={}",
-            field.cycle.format("%Y%m%dT%H%M%SZ"),
-            start.format("%Y%m%dT%H%M%SZ")
-        )
+        format!("/start={}", start.format("%Y%m%dT%H%M%SZ"))
     } else {
         String::new()
     };
     Ok(Some(Batch {
         dataset: Dataset {
             id: format!(
-                "era5t/{product}/{}/parameter={}/{level_key}/{}/bbox={}{}",
+                "era5t/{product}/kind={}/{}/parameter={}/{level_key}/{}/bbox={}{}{}",
+                mars.kind,
                 variable.name,
                 descriptor.parameter,
                 descriptor.statistic,
                 grib::bbox_key(request.bbox.unwrap()),
+                reference_key,
                 interval_key
             ),
             provider: "era5t".into(),
@@ -543,6 +621,239 @@ mod tests {
         }
         bytes
     }
+    fn grib2_case(
+        parameter: (u8, u8),
+        first: (u8, Option<f64>),
+        second: Option<(u8, Option<f64>)>,
+        statistic: Option<u8>,
+    ) -> Vec<u8> {
+        let mut bytes = labelled(2, false, b"0005");
+        bytes[26] = 1;
+        let mut product = bytes[126..160].to_vec();
+        product[9] = parameter.0;
+        product[10] = parameter.1;
+        let boundary = |product: &mut Vec<u8>, index: usize, (kind, value): (u8, Option<f64>)| {
+            product[index] = kind;
+            if let Some(value) = value {
+                product[index + 1] = 2;
+                product[index + 2..index + 6]
+                    .copy_from_slice(&((value * 100.0).round() as u32).to_be_bytes());
+            } else {
+                product[index + 1..index + 6].fill(255);
+            }
+        };
+        boundary(&mut product, 22, first);
+        boundary(&mut product, 28, second.unwrap_or((255, None)));
+        if let Some(statistic) = statistic {
+            product.resize(58, 0);
+            product[..4].copy_from_slice(&58u32.to_be_bytes());
+            product[8] = 8;
+            product[34..36].copy_from_slice(&2007u16.to_be_bytes());
+            product[36..41].copy_from_slice(&[3, 23, 13, 0, 0]);
+            product[41] = 1;
+            product[46] = statistic;
+            product[47] = 2;
+            product[48] = 1;
+            product[49..53].copy_from_slice(&1u32.to_be_bytes());
+            product[53] = 1;
+        }
+        bytes.splice(126..160, product);
+        let size = bytes.len() as u64;
+        bytes[8..16].copy_from_slice(&size.to_be_bytes());
+        bytes
+    }
+    fn decode_case(bytes: &[u8], scratch: &Path) -> Result<Batch> {
+        let file = tempfile::NamedTempFile::new_in(scratch)?;
+        std::fs::write(file.path(), bytes)?;
+        let mut batches = Vec::new();
+        import_at(&request(), file.path(), scratch, &mut |b| {
+            batches.push(b);
+            Ok(())
+        })?;
+        ensure!(batches.len() == 1, "expected one test field");
+        Ok(batches.remove(0))
+    }
+    #[test]
+    fn amounts_require_native_surface_and_accumulation_and_use_amount_units() {
+        let scratch = scratch();
+        for (parameter, name, units) in [
+            ((1, 52), "tp", "kg m**-2"),
+            ((1, 53), "sf", "kg m**-2"),
+            ((1, 193), "tp", "m"),
+            ((1, 198), "sf", "m of water equivalent"),
+            ((1, 199), "e", "m of water equivalent"),
+            ((4, 7), "ssrd", "J m**-2"),
+            ((5, 3), "strd", "J m**-2"),
+            ((4, 9), "ssr", "J m**-2"),
+            ((5, 5), "str", "J m**-2"),
+            ((180, 176), "ssr", "J m**-2"),
+            ((180, 177), "str", "J m**-2"),
+            ((0, 33), "ro", "kg m**-2"),
+            ((0, 201), "ro", "m"),
+        ] {
+            let mut valid = grib2_case(parameter, (1, None), None, Some(1));
+            if name == "ro" {
+                valid[6] = 2;
+            } else if parameter.0 == 180 {
+                valid[6] = 192;
+            }
+            let batch = decode_case(&valid, scratch.path()).unwrap();
+            assert_eq!(batch.dataset.variable, name);
+            assert_eq!(batch.dataset.units, units);
+            assert!(
+                batch
+                    .block
+                    .values
+                    .iter()
+                    .all(|v| *v == Some(273.1499938964844)),
+                "values changed for {name}"
+            );
+            for statistic in [None, Some(0)] {
+                let mut bad = grib2_case(parameter, (1, None), None, statistic);
+                if name == "ro" {
+                    bad[6] = 2;
+                } else if parameter.0 == 180 {
+                    bad[6] = 192;
+                }
+                assert!(
+                    decode_case(&bad, scratch.path()).is_err(),
+                    "rate accepted as {name}"
+                );
+            }
+            valid[126 + 22] = 8;
+            assert!(
+                decode_case(&valid, scratch.path()).is_err(),
+                "TOA accepted as {name}"
+            );
+        }
+    }
+    #[test]
+    fn surface_columns_heights_and_snow_units_are_exact() {
+        let scratch = scratch();
+        for (parameter, name, units) in [
+            ((6, 1), "tcc", "%"),
+            ((6, 192), "tcc", "(0 - 1)"),
+            ((1, 64), "tcwv", "kg m**-2"),
+        ] {
+            let valid = grib2_case(parameter, (1, None), Some((8, None)), None);
+            let batch = decode_case(&valid, scratch.path()).unwrap();
+            assert_eq!(batch.dataset.variable, name);
+            assert_eq!(batch.dataset.units, units);
+            assert!(
+                decode_case(
+                    &grib2_case(parameter, (1, None), None, None),
+                    scratch.path()
+                )
+                .is_err()
+            );
+        }
+        for (parameter, name, units) in [
+            ((1, 60), "sd", "kg m**-2"),
+            ((1, 254), "sd", "m of water equivalent"),
+            ((0, 17), "skt", "K"),
+            ((3, 4), "z", "m**2 s**-2"),
+        ] {
+            let batch = decode_case(
+                &grib2_case(parameter, (1, None), None, None),
+                scratch.path(),
+            )
+            .unwrap();
+            assert_eq!(batch.dataset.variable, name);
+            assert_eq!(batch.dataset.units, units);
+            assert!(
+                decode_case(
+                    &grib2_case(parameter, (8, None), None, None),
+                    scratch.path()
+                )
+                .is_err()
+            );
+        }
+        for (parameter, height) in [((0, 0), 2.0), ((0, 6), 2.0), ((2, 2), 10.0), ((2, 3), 10.0)] {
+            assert!(
+                decode_case(
+                    &grib2_case(parameter, (103, Some(height)), None, None),
+                    scratch.path()
+                )
+                .is_ok()
+            );
+            assert!(
+                decode_case(
+                    &grib2_case(parameter, (103, Some(height + 1.0)), None, None),
+                    scratch.path()
+                )
+                .is_err()
+            );
+        }
+    }
+    #[test]
+    fn soil_layer_one_requires_both_published_boundaries() {
+        let scratch = scratch();
+        for (parameter, name, units) in [(139, "stl1", "K"), (39, "swvl1", "m**3 m**-3")] {
+            let mut grib1 = labelled(1, false, b"0005");
+            grib1[16] = parameter;
+            grib1[17] = 112;
+            grib1[18] = 0;
+            grib1[19] = 7;
+            let b = decode_case(&grib1, scratch.path()).unwrap();
+            assert_eq!(b.dataset.variable, name);
+            assert_eq!(b.dataset.units, units);
+            grib1[18] = 7;
+            grib1[19] = 28;
+            assert!(decode_case(&grib1, scratch.path()).is_err());
+            let mut grib2 = grib2_case(
+                (128, parameter),
+                (106, Some(0.0)),
+                Some((106, Some(0.07))),
+                None,
+            );
+            grib2[6] = 192;
+            let b = decode_case(&grib2, scratch.path()).unwrap();
+            assert_eq!(b.dataset.variable, name);
+            assert_eq!(b.dataset.units, units);
+            for (first, second) in [
+                (Some(0.07), Some(0.28)),
+                (None, Some(0.07)),
+                (Some(0.0), None),
+            ] {
+                let mut bad = grib2_case((128, parameter), (106, first), Some((106, second)), None);
+                bad[6] = 192;
+                assert!(
+                    decode_case(&bad, scratch.path()).is_err(),
+                    "incorrect soil bounds accepted"
+                );
+            }
+        }
+    }
+    #[test]
+    fn forecast_instantaneous_reference_and_kind_prevent_valid_time_collisions() {
+        let scratch = scratch();
+        let mut collection =
+            chua_store::Collection::create(scratch.path().join("forecasts")).unwrap();
+        let analysis = labelled(2, false, b"0005");
+        let analysis_batch = decode_case(&analysis, scratch.path()).unwrap();
+        let mut forecast = analysis.clone();
+        forecast[46..48].copy_from_slice(&9u16.to_be_bytes());
+        let forecast_batch = decode_case(&forecast, scratch.path()).unwrap();
+        forecast[32] = 11;
+        forecast[126 + 18..126 + 22].copy_from_slice(&1u32.to_be_bytes());
+        let earlier_batch = decode_case(&forecast, scratch.path()).unwrap();
+        assert_eq!(analysis_batch.block.times, forecast_batch.block.times);
+        assert_eq!(forecast_batch.block.times, earlier_batch.block.times);
+        for batch in [&analysis_batch, &forecast_batch, &earlier_batch] {
+            batch.store(&mut collection).unwrap();
+        }
+        assert_eq!(collection.list().unwrap().len(), 3);
+        assert_eq!(forecast_batch.dataset.attributes["kind"], "9");
+        assert_eq!(
+            forecast_batch.dataset.attributes["reference_time"],
+            "2007-03-23T12:00:00+00:00"
+        );
+        assert_eq!(
+            earlier_batch.dataset.attributes["reference_time"],
+            "2007-03-23T11:00:00+00:00"
+        );
+    }
+
     #[test]
     fn native_surface_pressure_variants_and_collection_roundtrip() {
         let scratch = scratch();

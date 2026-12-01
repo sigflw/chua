@@ -81,12 +81,30 @@ with different native units separate (for example GRIB2 total precipitation
 `0/1/52` in mass per area and ECMWF `0/1/193` in metres).
 Each pressure level has a numeric singleton `pressure` axis in hPa and a distinct
 dataset identifier. Intervals retain their reference time and interval start in
-dataset identity and attributes. No temporal aggregation, deaccumulation,
+dataset identity and attributes. Native analysis/forecast kind is part of every
+dataset identity, and forecast records retain their reference time even when
+instantaneous; forecasts from different cycles with the same valid time stay
+separate. No temporal aggregation, deaccumulation,
 quality control, unit conversion, interpolation, or CSV intermediary is applied.
-For registered ECMWF local parameters missing from the decoder's unit tables,
-native unit labels come from the official
-[ecCodes ECMWF units definitions](https://github.com/ecmwf/eccodes/blob/develop/definitions/grib2/localConcepts/ecmf/units.def);
-values remain unchanged.
+Parameter matching checks native fixed surfaces, layer boundaries, and the
+statistical process. Surface radiation and precipitation amounts require native
+accumulation statistics; rate fields and top-of-atmosphere radiation are rejected.
+Evaporation and runoff also require accumulation; remaining catalog variables
+require instantaneous records.
+Total cloud cover and total column water vapour require the native surface-to-top
+column in GRIB2. Soil layer 1 requires the encoded 0–7 cm boundaries in GRIB1,
+or 0–0.07 m in GRIB2; deeper layers and missing boundaries are rejected.
+
+Native units come from the exact accepted ecCodes parameter/statistic concepts,
+including when the decoder has a nonempty static rate-unit label. Accumulated
+GRIB2 precipitation `0/1/52` and snowfall `0/1/53` use `kg m**-2`; accumulated
+surface radiation uses `J m**-2`. ECMWF local precipitation `0/1/193` uses metres.
+Standard GRIB2 snow-water equivalent `0/1/60` uses `kg m**-2`, while local `0/1/254`
+uses metres of water equivalent. Standard total cloud cover `0/6/1` uses percent;
+ECMWF local `0/6/192` uses a fraction. Values remain unchanged. The authoritative
+[ecCodes units definitions](https://github.com/ecmwf/eccodes/blob/develop/definitions/grib2/units.def)
+and [ECMWF local definitions](https://github.com/ecmwf/eccodes/blob/develop/definitions/grib2/localConcepts/ecmf/units.def)
+define these meanings.
 Native archive imports are checked; generic unlabeled GRIB files are rejected.
 
 Protocol implementation follows the official
@@ -96,6 +114,6 @@ authentication, monitor status links, and `asset.value` results). Rust handles
 requests and native GRIB reading; Python is not required at runtime.
 
 Tests use a local HTTP server and the repository's public
-[ecCodes GRIB samples](../tests/fixtures/ecmwf/README.md), altering archive labels
-only in ignored `runs/` directories. Authenticated live CDS access has not been
+[ecCodes GRIB samples](../tests/fixtures/ecmwf/README.md), building archive-label,
+parameter, bound, statistic, and bitmap variants only in ignored `runs/` directories. Authenticated live CDS access has not been
 verified without user credentials.
