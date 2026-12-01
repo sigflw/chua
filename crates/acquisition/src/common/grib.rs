@@ -564,7 +564,10 @@ impl NativeField {
                 } else {
                     scaled(p[23], &p[24..28])
                 };
-                ensure!(p[28] == 255, "GRIB layers are unsupported");
+                ensure!(
+                    p[28] == 255 || (p[22] == 1 && p[28] == 8),
+                    "unsupported GRIB layer bounds"
+                );
                 let (statistic, start) = match template {
                     0 => ("instantaneous", None),
                     8 => {
@@ -715,6 +718,27 @@ mod native_tests {
                     .all(|value| *value == Some(expected))
             );
         }
+    }
+    #[test]
+    fn surface_to_atmosphere_column_is_a_supported_native_layer() {
+        let scratch = scratch();
+        let mut fields = read_native(
+            &root().join("tests/fixtures/ecmwf/regular_ll_sfc_grib2.grib"),
+            [-1.0, -1.0, 31.0, 61.0],
+            scratch.path(),
+        )
+        .unwrap();
+        let field = &mut fields[0];
+        let product = field.sections.get_mut(&4).unwrap();
+        product[22] = 1;
+        product[23..28].fill(255);
+        product[28] = 8;
+        product[29..34].fill(255);
+        let descriptor = field.descriptor().unwrap();
+        assert_eq!(descriptor.level_type, 1);
+        assert_eq!(descriptor.statistic, "instantaneous");
+        field.sections.get_mut(&4).unwrap()[28] = 100;
+        assert!(field.descriptor().is_err());
     }
     #[test]
     fn bitmap_missing_values_are_none_in_both_editions() {
