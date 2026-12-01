@@ -1,4 +1,9 @@
-# Hydrological observations CLI
+# CHUA — Climate & Hydrology Unified Access
+
+CHUA aims to provide easy access to multiple sources of climate and hydrology
+data, together with analytical tools. The current implementation focuses on
+data retrieval and storage; analytical tools and broader provider coverage are
+planned.
 
 This Rust CLI stores public observations in a fresh SQLite database. The
 implemented routes are ANA conventional HidroWeb CSV, ANA telemetry JSON, and
