@@ -53,7 +53,7 @@ pub(crate) async fn numeric<T: ?Sized + AsyncReadableStorageTraits + 'static>(
     bail!("unsupported numeric Zarr type {}", array.data_type())
 }
 
-fn dimensions<T: ?Sized>(array: &Array<T>) -> Result<Vec<String>> {
+pub(crate) fn dimensions<T: ?Sized>(array: &Array<T>) -> Result<Vec<String>> {
     if let Some(names) = array.dimension_names() {
         return names
             .iter()
@@ -82,6 +82,15 @@ fn dimensions<T: ?Sized>(array: &Array<T>) -> Result<Vec<String>> {
 }
 fn epoch(value: &str) -> Result<DateTime<Utc>> {
     let value = value.trim();
+    for format in [
+        "%Y-%m-%d %H:%M:%S%.f %:z",
+        "%Y-%m-%d %H:%M:%S%.f%:z",
+        "%Y-%m-%dT%H:%M:%S%.f %:z",
+    ] {
+        if let Ok(t) = DateTime::parse_from_str(value, format) {
+            return Ok(t.to_utc());
+        }
+    }
     if let Ok(t) = DateTime::parse_from_rfc3339(&value.replace(' ', "T")) {
         return Ok(t.to_utc());
     }
@@ -129,6 +138,40 @@ fn cf_times(
             );
             let t = origin
                 .checked_add_signed(Duration::nanoseconds(offset.round() as i64))
+                .context("CF time overflow")?;
+            Ok(t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+        })
+        .collect()
+}
+fn cf_integer_times(values: &[i64], units: &str, calendar: &str) -> Result<Vec<String>> {
+    ensure!(
+        ["standard", "gregorian", "proleptic_gregorian"].contains(&calendar),
+        "unsupported CF calendar {calendar}"
+    );
+    let (unit, origin) = units
+        .split_once(" since ")
+        .context("time coordinate requires CF units")?;
+    let factor: i128 = match unit {
+        "nanoseconds" | "nanosecond" | "ns" => 1,
+        "microseconds" | "microsecond" | "us" => 1_000,
+        "milliseconds" | "millisecond" | "ms" => 1_000_000,
+        "seconds" | "second" | "s" => 1_000_000_000,
+        "minutes" | "minute" => 60_000_000_000,
+        "hours" | "hour" => 3_600_000_000_000,
+        "days" | "day" => 86_400_000_000_000,
+        _ => bail!("unsupported CF time unit {unit}"),
+    };
+    let origin = epoch(origin)?;
+    values
+        .iter()
+        .map(|v| {
+            let nanos = i128::from(*v) * factor;
+            let seconds = i64::try_from(nanos.div_euclid(1_000_000_000))
+                .context("CF time offset out of range")?;
+            let duration = Duration::new(seconds, nanos.rem_euclid(1_000_000_000) as u32)
+                .context("CF time offset out of range")?;
+            let t = origin
+                .checked_add_signed(duration)
                 .context("CF time overflow")?;
             Ok(t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
         })
@@ -191,6 +234,14 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
                 Ok(t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
             })
             .collect::<Result<Vec<_>>>()?
+    } else if time.data_type() == &data_type::int64() {
+        cf_integer_times(
+            &time
+                .async_retrieve_array_subset::<Vec<i64>>(&time.subset_all())
+                .await?,
+            &units,
+            &calendar,
+        )?
     } else {
         cf_times(
             &numeric(&time, &time.subset_all()).await?,
@@ -295,6 +346,15 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
         .flat_map(|v| v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]))
         .filter_map(|v| v.as_f64())
         .collect::<Vec<_>>();
+    let packing = |key: &str, default: f64| -> Result<f64> {
+        array.attributes().get(key).map_or(Ok(default), |v| {
+            v.as_f64()
+                .filter(|v| v.is_finite())
+                .context("invalid CF packing attribute")
+        })
+    };
+    let scale = packing("scale_factor", 1.)?;
+    let offset = packing("add_offset", 0.)?;
     for (ti, label) in times.iter().enumerate() {
         if !request
             .range
@@ -344,7 +404,16 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
                 source += (selection[i][index] - ranges[i].start as usize) * strides[i];
             }
             let v = raw[source];
-            values.push((v.is_finite() && !missing.contains(&v)).then_some(v));
+            let physical = if v.is_finite() && !missing.contains(&v) {
+                Some(v * scale + offset)
+            } else {
+                None
+            };
+            ensure!(
+                physical.is_none_or(f64::is_finite),
+                "nonfinite unpacked Zarr measurement"
+            );
+            values.push(physical);
         }
         let block = Block {
             times: vec![label.clone()],
@@ -358,4 +427,242 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DateRange, Source};
+    use icechunk::Repository;
+    use zarrs::array::ArrayBuilder;
+    use zarrs_icechunk::AsyncIcechunkStore;
+
+    fn definition() -> Dataset {
+        Dataset {
+            id: "test".into(),
+            provider: "test".into(),
+            product: "test".into(),
+            station: None,
+            variable: "test".into(),
+            units: "1".into(),
+            statistic: "published".into(),
+            time_basis: TimeBasis::OffsetTimestamps,
+            attributes: Default::default(),
+        }
+    }
+    fn request() -> Request {
+        let date = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+        let mut r = Request::new(Source::Ecmwf, DateRange::new(date, date).unwrap());
+        r.bbox = Some([-11., -1., 1., 1.]);
+        r.pressure_levels = vec![1000, 500];
+        r
+    }
+    async fn array(
+        store: Arc<AsyncIcechunkStore>,
+        name: &str,
+        shape: Vec<u64>,
+        dims: &[&str],
+        data: &[f64],
+        units: &str,
+    ) -> Result<Array<AsyncIcechunkStore>> {
+        let chunks = shape.iter().map(|s| (*s).max(1)).collect::<Vec<_>>();
+        let mut a = ArrayBuilder::new(shape, chunks, data_type::float64(), f64::NAN)
+            .dimension_names(Some(dims.iter().copied()))
+            .build(store, name)?;
+        a.attributes_mut().insert("units".into(), units.into());
+        a.async_store_metadata().await?;
+        a.async_store_array_subset(&a.subset_all(), data).await?;
+        Ok(a)
+    }
+    #[test]
+    fn integer_cf_nanoseconds_and_spaced_offsets_are_exact() -> Result<()> {
+        let values = [946684800000000001, 946684800000000002];
+        assert_eq!(
+            cf_integer_times(
+                &values,
+                "nanoseconds since 1970-01-01 00:00:00 +00:00",
+                "standard"
+            )?,
+            vec![
+                "2000-01-01T00:00:00.000000001Z",
+                "2000-01-01T00:00:00.000000002Z"
+            ]
+        );
+        assert_eq!(
+            epoch("2000-01-01 03:00:00 +03:00")?,
+            epoch("2000-01-01T00:00:00Z")?
+        );
+        assert!(cf_integer_times(&[0], "seconds since 2000-01-01", "360_day").is_err());
+        Ok(())
+    }
+    #[test]
+    fn local_store_crops_reorders_filters_pressure_and_unpacks_missing() -> Result<()> {
+        tokio::runtime::Runtime::new()?.block_on(async {
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runs");
+            std::fs::create_dir_all(&root)?;
+            let dir = tempfile::tempdir_in(root)?;
+            let repo =
+                Repository::create(icechunk::new_local_filesystem_storage(dir.path()).await?)
+                    .execute()
+                    .await?;
+            let store = Arc::new(AsyncIcechunkStore::new(
+                repo.writable_session("main").await?,
+            ));
+            array(
+                store.clone(),
+                "/time",
+                vec![2],
+                &["time"],
+                &[0., 24.],
+                "hours since 2000-01-01",
+            )
+            .await?;
+            array(
+                store.clone(),
+                "/lat",
+                vec![3],
+                &["lat"],
+                &[2., 0., -2.],
+                "degrees_north",
+            )
+            .await?;
+            array(
+                store.clone(),
+                "/lon",
+                vec![3],
+                &["lon"],
+                &[0., 350., 351.],
+                "degrees_east",
+            )
+            .await?;
+            array(
+                store.clone(),
+                "/level",
+                vec![3],
+                &["level"],
+                &[100000., 75000., 50000.],
+                "Pa",
+            )
+            .await?;
+            // Native order lon,time,level,lat. Values encode independent indexes.
+            let mut data = vec![];
+            for x in 0..3 {
+                for t in 0..2 {
+                    for p in 0..3 {
+                        for y in 0..3 {
+                            data.push((1000 * x + 100 * t + 10 * p + y) as f64);
+                        }
+                    }
+                }
+            }
+            data[1] = -999.;
+            let mut field = array(
+                store.clone(),
+                "/field",
+                vec![3, 2, 3, 3],
+                &["lon", "time", "level", "lat"],
+                &data,
+                "K",
+            )
+            .await?;
+            field
+                .attributes_mut()
+                .insert("missing_value".into(), (-999).into());
+            field
+                .attributes_mut()
+                .insert("scale_factor".into(), 0.5.into());
+            field
+                .attributes_mut()
+                .insert("add_offset".into(), 273.15.into());
+            field.async_store_metadata().await?;
+            let mut batches = vec![];
+            read_variable(
+                store.clone(),
+                "",
+                "field",
+                &request(),
+                definition(),
+                TimePolicy::Utc,
+                &mut |b| {
+                    batches.push(b);
+                    Ok(())
+                },
+            )
+            .await?;
+            assert_eq!(batches.len(), 1);
+            let b = &batches[0];
+            assert_eq!(b.block.times, ["2000-01-01T00:00:00Z"]);
+            assert_eq!(
+                b.block
+                    .axes
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["lon", "level", "lat"]
+            );
+            assert_eq!(b.block.axes[0].values, [0., 350., 351.]);
+            assert_eq!(b.block.axes[1].values, [100000., 50000.]);
+            assert_eq!(b.block.axes[1].units, "Pa");
+            assert_eq!(b.block.axes[2].values, [0.]);
+            assert_eq!(
+                b.block.values,
+                [
+                    None,
+                    Some(283.65),
+                    Some(773.65),
+                    Some(783.65),
+                    Some(1273.65),
+                    Some(1283.65)
+                ]
+            );
+            // Scalar numpy datetime64, no time dimension in the field.
+            let mut scalar = ArrayBuilder::new(
+                vec![],
+                Vec::<u64>::new(),
+                data_type::numpy_datetime64(
+                    zarrs::metadata_ext::data_type::NumpyTimeUnit::Nanosecond,
+                    std::num::NonZeroU32::new(1).unwrap(),
+                ),
+                i64::MIN,
+            )
+            .build(store.clone(), "/time")?;
+            scalar
+                .attributes_mut()
+                .insert("calendar".into(), "proleptic_gregorian".into());
+            scalar.async_store_metadata().await?;
+            scalar
+                .async_store_array_subset(&scalar.subset_all(), &[946684800000000001i64])
+                .await?;
+            array(
+                store.clone(),
+                "/surface",
+                vec![3, 3],
+                &["lat", "lon"],
+                &[1., 2., 3., 4., f64::NAN, 6., 7., 8., 9.],
+                "m h**-1",
+            )
+            .await?;
+            let mut scalar_batches = vec![];
+            read_variable(
+                store,
+                "",
+                "surface",
+                &request(),
+                definition(),
+                TimePolicy::Utc,
+                &mut |b| {
+                    scalar_batches.push(b);
+                    Ok(())
+                },
+            )
+            .await?;
+            assert_eq!(
+                scalar_batches[0].block.times,
+                ["2000-01-01T00:00:00.000000001Z"]
+            );
+            assert_eq!(scalar_batches[0].block.values, [Some(4.), None, Some(6.)]);
+            Ok(())
+        })
+    }
+    use std::path::PathBuf;
 }
