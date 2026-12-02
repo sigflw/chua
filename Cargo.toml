@@ -1,39 +1,36 @@
-[workspace]
-members = ["crates/store", "crates/acquisition", "crates/analysis"]
-resolver = "3"
-
-[workspace.package]
-version = "0.1.0"
-edition = "2024"
-
-[workspace.dependencies]
-anyhow = "1"
-chrono = { version = "0.4", features = ["serde"] }
-chrono-tz = { version = "=0.10.4", features = ["serde"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-chua-store = { path = "crates/store" }
-chua-acquisition = { path = "crates/acquisition" }
-chua-analysis = { path = "crates/analysis" }
-
 [package]
 name = "chua"
-version.workspace = true
-edition.workspace = true
+version = "0.1.0"
+edition = "2024"
 description = "Access provider data through indexed NetCDF collections"
 
 [dependencies]
-anyhow.workspace = true
-chrono.workspace = true
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = { version = "=0.10.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
-serde_json.workspace = true
-chua-store.workspace = true
-chua-acquisition.workspace = true
-chua-analysis.workspace = true
-
-[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+csv = "1"
+encoding_rs = "0.8"
+httpdate = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "cookies", "rustls-tls", "json"] }
+ring = "0.17"
+roxmltree = "0.20"
 rust-hdf5 = { version = "=0.7.16", default-features = false, features = ["deflate", "threadsafe"] }
+terrio = { git = "https://github.com/opengeos/terrio", rev = "29fd6e78ba290e37e58aac16df61883e8ed4aed3", version = "0.8.0", default-features = false, features = ["grib"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+tempfile = "3"
+arrow-array = "58.4.2"
+arrow-schema = "58.4.2"
+parquet = { version = "58.4.2", default-features = false, features = ["arrow", "snap", "brotli", "flate2-zlib-rs", "lz4", "zstd"] }
+zarrs = { version = "0.23", features = ["async", "chrono", "pcodec", "fletcher32", "zlib"] }
+zarrs_object_store = { version = "0.7", features = ["fs", "gcp", "http"] }
+zarrs_icechunk = { version = "0.6", default-features = false, features = ["object-store-s3", "object-store-fs"] }
+icechunk = { version = "~2.3.0", default-features = false, features = ["object-store-s3", "object-store-fs"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [lints.rust]
 unsafe_code = "forbid"

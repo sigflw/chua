@@ -1,18 +1,23 @@
 # Architecture
 
-The workspace separates provider acquisition, canonical storage, analysis and
-export. A thin CLI and the root `chua` library compose the three crates.
+The single `chua` package separates provider acquisition, canonical storage,
+analysis and export into library modules. The executable keeps command parsing
+and dispatch in a private `cli` module with a thin `main` entrypoint.
 
-| Crate | Owns |
+| Module | Owns |
 | --- | --- |
-| `chua-store` | Typed stations, dataset definitions, relational registry, meaningful artifact names, NetCDF encoding, current-value append/replacement, window reads and CSV export |
-| `chua-acquisition` | Provider clients, source catalogs, parsers, request windows and acquisition into a collection |
-| `chua-analysis` | Explicit timezone alignment and streaming count/missing/minimum/maximum/mean over dataset selections |
+| `chua::store` | Typed stations, dataset definitions, relational registry, meaningful artifact names, NetCDF encoding, current-value append/replacement, window reads and CSV export |
+| `chua::acquisition` | Provider clients, source catalogs, parsers, request windows and acquisition into a collection |
+| `chua::analysis` | Explicit timezone alignment and streaming count/missing/minimum/maximum/mean over dataset selections |
 
 Acquisition and analysis depend on store; store depends on neither of them.
-The root library exposes each crate. Clients such as `mgb-ops` can use these
+The root library exposes each module. Clients such as `mgb-ops` can use these
 interfaces without invoking the CLI. The `mgb-ops` integration itself is still
 consumer work; its model-specific and operational storage has not moved here.
+
+Third-party dependencies still include C implementations of SQLite, compression
+and cryptography. The module consolidation preserves those backends and the
+collection format. Their removal is [future work](../.dev/pure-rust.md).
 
 ## Storage boundary
 
@@ -58,8 +63,9 @@ date windows and series assembly. Shared GRIB decoding handles grid/array
 mechanics; IFS and GFS independently validate their parameter metadata and units.
 Common helpers do not switch between provider implementations.
 
-Zarr and Icechunk input uses native Rust storage adapters and codecs, including
-source pressure coordinates and exact integer/datetime64 timestamps. GRIB reads
+Zarr and Icechunk readers retain source pressure coordinates and exact
+integer/datetime64 timestamps. Their Rust storage adapters use both Rust and
+C-backed codecs. GRIB reads
 stream physical messages and retain their individual grids. The native reader
 disables automatic unit normalization in a scoped configuration; route-level
 parameter/statistic definitions supply the correct physical units. Original

@@ -554,26 +554,12 @@ name = "chua"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
- "chua-acquisition",
- "chua-analysis",
- "chua-store",
- "clap",
- "rust-hdf5",
- "serde_json",
- "zip 2.6.1",
-]
-
-[[package]]
-name = "chua-acquisition"
-version = "0.1.0"
-dependencies = [
- "anyhow",
  "arrow-array",
  "arrow-schema",
  "base64 0.22.1",
  "chrono",
- "chua-store",
+ "chrono-tz",
+ "clap",
  "csv",
  "encoding_rs",
  "httpdate",
@@ -593,30 +579,6 @@ dependencies = [
  "zarrs_icechunk",
  "zarrs_object_store",
  "zip 2.6.1",
-]
-
-[[package]]
-name = "chua-analysis"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "chua-store",
-]
-
-[[package]]
-name = "chua-store"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "chrono-tz",
- "csv",
- "rusqlite",
- "rust-hdf5",
- "serde",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

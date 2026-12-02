@@ -1,0 +1,245 @@
+use chua::store::{Block, Collection, Dataset, Filter, Selection, Station, TimeBasis};
+use rusqlite::Connection;
+use std::{collections::BTreeMap, path::Path};
+
+fn directory() -> tempfile::TempDir {
+    let runs = Path::new(env!("CARGO_MANIFEST_DIR")).join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    tempfile::tempdir_in(runs).unwrap()
+}
+fn definition(id: &str) -> Dataset {
+    Dataset {
+        id: id.into(),
+        provider: "ana".into(),
+        product: "conventional".into(),
+        station: Some(Station::new("ana", "0001")),
+        variable: "rain".into(),
+        units: "mm".into(),
+        statistic: "daily_total".into(),
+        time_basis: TimeBasis::calendar_dates(),
+        attributes: BTreeMap::from([("consistency".into(), "1".into())]),
+    }
+}
+fn block(time: &str, value: Option<f64>) -> Block {
+    Block {
+        times: vec![time.into()],
+        axes: Vec::new(),
+        values: vec![value],
+    }
+}
+fn count(db: &Connection, table: &str) -> usize {
+    db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn registry_has_typed_shared_stations_and_granular_dataset_attributes() {
+    let dir = directory();
+    let mut c = Collection::create(dir.path()).unwrap();
+    let mut rain = definition("ana/conventional/0001/rain");
+    let station = rain.station.as_mut().unwrap();
+    station.name = Some("Original".into());
+    station.latitude = Some(0.0);
+    station.longitude = Some(-47.125);
+    station.founded_on = Some("1950-01-01".into());
+    c.append(&rain, &block("2025-01-01", Some(0.0))).unwrap();
+    let mut flow = definition("ana/conventional/0001/flow");
+    flow.variable = "flow".into();
+    flow.units = "m3/s".into();
+    c.append(&flow, &block("2025-01-01", Some(2.5))).unwrap();
+    let artifacts = std::fs::read_dir(dir.path().join("data/ana/conventional/0001/flow"))
+        .unwrap()
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap();
+    let file = rust_hdf5::H5File::open(artifacts[0].path()).unwrap();
+    let embedded: Dataset =
+        serde_json::from_str(&file.attr("dataset").unwrap().read_string().unwrap()).unwrap();
+    assert_eq!(embedded.station.unwrap().name.as_deref(), Some("Original"));
+    rain.station.as_mut().unwrap().name = Some("Updated".into());
+    rain.station.as_mut().unwrap().latitude = None;
+    c.append(&rain, &block("2025-01-02", Some(1.0))).unwrap();
+    let metadata = c.dataset(&flow.id).unwrap().station.unwrap();
+    assert_eq!(metadata.name.as_deref(), Some("Updated"));
+    assert_eq!(metadata.latitude, Some(0.0));
+    assert_eq!(metadata.founded_on.as_deref(), Some("1950-01-01"));
+    assert_eq!(
+        c.find(&Filter {
+            provider: Some("ana"),
+            station: Some("0001"),
+            variable: Some("rain"),
+            ..Default::default()
+        })
+        .unwrap()
+        .len(),
+        1
+    );
+    let db = Connection::open_with_flags(
+        dir.path().join("registry.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(count(&db, "station"), 1);
+    assert_eq!(count(&db, "dataset"), 2);
+    assert_eq!(count(&db, "dataset_attribute"), 2);
+    let row: (String, String, String) = db
+        .query_row(
+            "SELECT code,typeof(latitude),typeof(longitude) FROM station",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("0001".into(), "real".into(), "real".into()));
+    assert_eq!(db.query_row("SELECT count(*) FROM pragma_table_info('dataset') WHERE name IN ('definition','attributes')",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    assert_eq!(db.query_row("SELECT count(*) FROM dataset_attribute WHERE name IN ('name','latitude','longitude','founded_on')",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+}
+
+#[test]
+fn artifact_names_describe_source_bounds_and_collision_numbers_only() {
+    let dir = directory();
+    let mut c = Collection::create(dir.path()).unwrap();
+    let d = definition("ana/conventional/0001/rain");
+    let parent = dir.path().join("data/ana/conventional/0001/rain");
+    // A registered directory collision gets a readable suffix too.
+    c.append(&d, &block("2025-01-01", Some(1.0))).unwrap();
+    assert!(parent.join("2025-01-01--2025-01-01.nc").exists());
+    c.append(&d, &block("2025-01-01", None)).unwrap();
+    assert!(parent.join("2025-01-01--2025-01-01-2.nc").exists());
+    assert!(!parent.join("2025-01-01--2025-01-01.nc").exists());
+    assert_eq!(c.read(&d.id, &Selection::default()).unwrap().values, [None]);
+    c.append(&d, &block("2025-01-01", Some(3.0))).unwrap();
+    assert!(parent.join("2025-01-01--2025-01-01.nc").exists());
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
+    let mut case = d.clone();
+    case.id = "ANA/conventional/0001/RAIN".into();
+    c.append(&case, &block("2025-01-01", Some(7.0))).unwrap();
+    assert!(
+        dir.path()
+            .join("data/ana/conventional/0001/RAIN-2/2025-01-01--2025-01-01.nc")
+            .exists()
+    );
+    assert_eq!(
+        c.read(&d.id, &Selection::default()).unwrap().values,
+        [Some(3.0)]
+    );
+}
+
+#[test]
+fn unregistered_files_are_preserved_and_source_time_precision_is_named() {
+    let dir = directory();
+    let mut c = Collection::create(dir.path()).unwrap();
+    let mut d = definition("ana/conventional/0001/rain");
+    d.time_basis = TimeBasis::OffsetTimestamps;
+    c.append(&d, &block("2025-01-01T23:59:00.123456789+02:00", Some(1.0)))
+        .unwrap();
+    let parent = dir.path().join("data/ana/conventional/0001/rain");
+    assert!(
+        parent
+            .join("2025-01-01T235900.123456789+0200--2025-01-01T235900.123456789+0200.nc")
+            .exists()
+    );
+    let occupied = parent.join("2025-01-02T000000+0200--2025-01-02T000000+0200.nc");
+    std::fs::write(&occupied, b"unrelated file").unwrap();
+    c.append(&d, &block("2025-01-02T00:00:00+02:00", Some(2.0)))
+        .unwrap();
+    assert_eq!(std::fs::read(occupied).unwrap(), b"unrelated file");
+    assert!(
+        parent
+            .join("2025-01-02T000000+0200--2025-01-02T000000+0200-2.nc")
+            .exists()
+    );
+}
+
+#[test]
+fn unsafe_dataset_components_are_escaped_or_rejected() {
+    let dir = directory();
+    let mut c = Collection::create(dir.path()).unwrap();
+    let d = definition("ana/conventional/0001/rain:raw/CON");
+    c.append(&d, &block("2025-01-01", Some(1.0))).unwrap();
+    assert!(
+        dir.path()
+            .join("data/ana/conventional/0001/rain%3Araw/%43ON/2025-01-01--2025-01-01.nc")
+            .exists()
+    );
+    for id in ["../outside", "ana/../outside", "/absolute", "ana//empty"] {
+        assert!(
+            c.append(&definition(id), &block("2025-01-01", Some(1.0)))
+                .is_err()
+        );
+    }
+    assert_eq!(c.list().unwrap().len(), 1);
+    let parent = dir.path().join("data/occupied");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::write(parent.join("file"), b"unrelated").unwrap();
+    c.append(
+        &definition("occupied/file/child"),
+        &block("2025-01-01", Some(3.0)),
+    )
+    .unwrap();
+    assert!(
+        parent
+            .join("file-2/child/2025-01-01--2025-01-01.nc")
+            .exists()
+    );
+    assert_eq!(std::fs::read(parent.join("file")).unwrap(), b"unrelated");
+}
+
+#[test]
+fn old_registry_is_rejected_without_modification() {
+    let dir = directory();
+    let path = dir.path().join("registry.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "PRAGMA user_version=1;CREATE TABLE dataset(id TEXT PRIMARY KEY,definition TEXT);",
+    )
+    .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    for result in [
+        Collection::open(dir.path()),
+        Collection::open_writable(dir.path()),
+    ] {
+        let error = result.err().unwrap().to_string();
+        assert!(error.contains("fresh collection") && error.contains("re-import"));
+    }
+    assert_eq!(before, std::fs::read(path).unwrap());
+    assert!(!dir.path().join("data").exists());
+}
+
+#[test]
+fn csv_export_handles_grid_windows_missing_values_and_empty_results() {
+    let dir = directory();
+    let mut c = Collection::create(dir.path()).unwrap();
+    let mut d = definition("ana/grid/rain");
+    d.station = None;
+    c.append(
+        &d,
+        &Block {
+            times: vec!["2025-01-01".into()],
+            axes: vec![chua::store::Axis {
+                name: "x".into(),
+                units: "m".into(),
+                values: vec![1.0, 2.0],
+            }],
+            values: vec![Some(0.0), None],
+        },
+    )
+    .unwrap();
+    let mut csv = Vec::new();
+    c.export_csv(&d.id, &Selection::default(), &mut csv)
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(csv).unwrap(),
+        "time,x,value\n2025-01-01,1,0\n2025-01-01,2,\n"
+    );
+    let mut empty = Vec::new();
+    c.export_csv(
+        &d.id,
+        &Selection {
+            start: Some("2026-01-01".into()),
+            ..Default::default()
+        },
+        &mut empty,
+    )
+    .unwrap();
+    assert_eq!(empty, b"time,x,value\n");
+}

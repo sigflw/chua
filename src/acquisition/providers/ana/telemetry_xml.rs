@@ -1,0 +1,175 @@
+use crate::acquisition::common::windows::in_range;
+use crate::acquisition::common::{
+    http::{ProviderError, read_response, send},
+    windows::windows,
+};
+use crate::acquisition::{Batch, DateRange, SeriesBuilder};
+use anyhow::{Context, Result, bail, ensure};
+use chrono::NaiveDate;
+use std::collections::BTreeMap;
+use std::time::Duration;
+pub fn parse(
+    bytes: &[u8],
+    station: &str,
+    range: DateRange,
+    source_timezone: Option<&crate::store::Timezone>,
+) -> Result<Vec<Batch>> {
+    let document = roxmltree::Document::parse(std::str::from_utf8(bytes)?)?;
+    let mut builders = BTreeMap::new();
+    let mut recognized = ["DataTable", "NewDataSet", "DocumentElement"]
+        .contains(&document.root_element().tag_name().name());
+    for node in document.descendants().filter(|n| n.is_element()) {
+        if node.has_tag_name("Fault") {
+            bail!("ANA returned a SOAP fault");
+        }
+        if !node.has_tag_name("DadosHidrometereologicos") {
+            continue;
+        }
+        recognized = true;
+        let field = |name| {
+            node.children()
+                .find(|n| n.has_tag_name(name))
+                .and_then(|n| n.text())
+        };
+        if field("CodEstacao")
+            .is_none_or(|s| s.trim_start_matches('0') != station.trim_start_matches('0'))
+        {
+            continue;
+        }
+        let time = field("DataHora").context("ANA XML record has no timestamp")?;
+        if !in_range(time, range)? {
+            continue;
+        }
+        let basis = crate::store::TimeBasis::from_label(time, source_timezone)?;
+        for (field_name, variable, unit) in [
+            ("Chuva", "rain", "mm"),
+            ("Nivel", "level", "cm"),
+            ("Vazao", "flow", "m3/s"),
+        ] {
+            let raw = field(field_name).unwrap_or("").trim();
+            let value = if raw.is_empty() {
+                None
+            } else {
+                Some(
+                    raw.replace(',', ".")
+                        .parse::<f64>()
+                        .with_context(|| format!("invalid ANA {field_name}"))?,
+                )
+            };
+            let builder = builders.entry(variable).or_insert_with(|| {
+                SeriesBuilder::new(
+                    &format!("ana/telemetry-xml/{station}/{variable}"),
+                    "ana",
+                    "telemetry-xml",
+                    station,
+                    variable,
+                    unit,
+                    "as_published",
+                    basis.clone(),
+                )
+            });
+            builder.push(time, value)?;
+        }
+    }
+    ensure!(recognized, "unexpected ANA XML root");
+    builders.into_values().map(SeriesBuilder::finish).collect()
+}
+pub(crate) fn import_file(
+    request: &crate::acquisition::Request,
+    path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    for batch in parse(
+        &std::fs::read(path)?,
+        request.station()?,
+        request.range,
+        request.source_timezone.as_ref(),
+    )? {
+        emit(batch)?;
+    }
+
+    Ok(Vec::new())
+}
+
+pub(crate) fn fetch(
+    request: &crate::acquisition::Request,
+    _path: &std::path::Path,
+    emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<String>> {
+    ensure!(
+        !request.stations.is_empty(),
+        "ANA XML requires explicit stations"
+    );
+    let client = crate::acquisition::common::http::client(10, 120, true)?;
+    for code in &request.stations {
+        for range in windows(request.range, 30) {
+            let bytes = download_at(
+                &client,
+                ANA,
+                code,
+                range.start,
+                range.end,
+                Duration::from_secs(120),
+            )?;
+            for batch in parse(&bytes, code, range, request.source_timezone.as_ref())? {
+                emit(batch)?;
+            }
+        }
+    }
+
+    Ok(Vec::new())
+}
+
+const ANA: &str = "https://telemetriaws1.ana.gov.br/serviceana.asmx/DadosHidrometeorologicos";
+const MAX_GRIB: u64 = 32 * 1024 * 1024;
+fn download_at(
+    client: &reqwest::blocking::Client,
+    endpoint: &str,
+    station: &str,
+    start: NaiveDate,
+    end: NaiveDate,
+    timeout: Duration,
+) -> Result<Vec<u8>, ProviderError> {
+    let query = [
+        ("codEstacao", station.to_string()),
+        ("dataInicio", start.format("%d/%m/%Y").to_string()),
+        ("dataFim", end.format("%d/%m/%Y").to_string()),
+    ];
+    read_response(
+        send(client.get(endpoint).query(&query).timeout(timeout))?,
+        MAX_GRIB,
+    )
+}
+pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
+    super::validate_stations(request)?;
+    request.variables(&["rain", "level", "flow"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acquisition::common::http::{
+        client,
+        test_support::{response, server},
+    };
+    #[test]
+    fn request_keeps_station_code_and_source_calendar_dates() {
+        let (url, worker) = server(vec![response("200 OK", &[], b"<DataTable/>")]);
+        download_at(
+            &client(2, 5, true).unwrap(),
+            &url,
+            "00123",
+            "2026-10-01".parse().unwrap(),
+            "2026-10-02".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let requests = worker.join().unwrap();
+        let target = requests[0][0].split_whitespace().nth(1).unwrap();
+        let url = reqwest::Url::parse(&format!("{url}{target}")).unwrap();
+        let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(q["codEstacao"], "00123");
+        assert_eq!(q["dataInicio"], "01/10/2026");
+        assert_eq!(q["dataFim"], "02/10/2026");
+    }
+}

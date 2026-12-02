@@ -3,7 +3,7 @@
 CHUA retrieves provider data into a collection of NetCDF artifacts, indexed by
 `registry.sqlite`. Rust consumers can discover datasets, append observations,
 read time and spatial slices, compute summaries, and export selections as CSV.
-The CLI uses the same libraries. Artifacts are organized by semantic dataset ID,
+The CLI uses the same library. Artifacts are organized by semantic dataset ID,
 for example `data/inmet/automatic/A001/rain/2025-01-01T000000Z--2025-01-01T010000Z.nc`.
 Published names contain no random suffix or checksum.
 
@@ -54,7 +54,7 @@ Timezones have one authority: an offset in each timestamp, or a fixed offset /
 IANA zone in dataset metadata. Unzoned clocks need a source declaration; routes
 without published timezone metadata require `--source-timezone`. Date-only
 observations remain calendar dates. The analysis
-library's `align_time` resolves these declarations into a requested timezone,
+module's `align_time` resolves these declarations into a requested timezone,
 requiring an explicit observation-day definition for dates. See
 [time declarations and alignment](docs/time.md).
 
@@ -91,18 +91,23 @@ authenticated CDS/MARS retrieval and nationwide acquisition remain unqualified.
 See [provider behavior](docs/providers.md),
 [ANA limits](docs/ana-status.md) and [INMET behavior](docs/inmet-automatic.md).
 
-## Rust libraries
+## Rust library
 
-The workspace contains `chua-store`, `chua-acquisition` and `chua-analysis`.
-The root `chua` library re-exports them as `store`, `acquisition` and `analysis`.
-Store owns CSV export through `Collection::export_csv`. Consumers can depend on
-just the crates they use. Acquisition exposes one module per provider route
-under `acquisition::providers`.
+The single `chua` package provides a library with public `store`, `acquisition`
+and `analysis` modules, plus an executable with a private `cli` module.
+Consumers depend on `chua` and use paths such as `chua::store::Collection` and
+`chua::acquisition::providers`. Store owns CSV export through
+`Collection::export_csv`. Acquisition exposes one module per provider route.
+The former `chua-store`, `chua-acquisition` and `chua-analysis` packages have been
+removed; their consumers must depend on `chua` and use the corresponding modules.
 See [architecture](docs/architecture.md) and [collection APIs and layout](docs/collections.md).
+
+The dependency graph still includes C libraries for SQLite, compression and
+cryptography. Removing them is [future work](.dev/pure-rust.md).
 
 CSV export is implemented. TIFF, Zarr and Parquet export are not yet implemented.
 Model workflows, operational corrections, run management and integration of
-`mgb-ops` callers remain outside these libraries. The sibling `mgb-ops` checkout
+`mgb-ops` callers remain outside this library. The sibling `mgb-ops` checkout
 has not been changed.
 
 Use a new collection. Registry schema 3 stores typed station and time metadata
@@ -112,8 +117,8 @@ migrated or rewritten. `scratch/history.sqlite` remains a read-only reference. R
 examples, downloaded files and diagnostic outputs belong under ignored `runs/`.
 
 ```sh
-cargo build --workspace --locked
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --locked
+cargo test --locked
+cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --all --check
 ```

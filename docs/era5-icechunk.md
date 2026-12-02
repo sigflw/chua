@@ -67,6 +67,6 @@ packing, crop, and pressure selection. An optional live check decodes the first
 `t2m` and 500 hPa `t` frames from the public repository:
 
 ```sh
-cargo test -p chua-acquisition --lib live_first_surface_and_pressure_frames \
+cargo test --lib live_first_surface_and_pressure_frames \
   -- --ignored --nocapture
 ```
