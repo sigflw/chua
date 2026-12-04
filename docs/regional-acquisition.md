@@ -164,3 +164,11 @@ incoming samples have ordered append/replacement semantics, including missing
 values. Files are finalized, synced once, installed and their directories synced
 before the index commits. Failures retain previously committed data. Normal
 append remains durable; no preload shim or deferred-durability option is needed.
+
+ANA XML and BNDMET also accept `--max-cadence-seconds` with explicit station
+codes. The CLI validates each 30-day ANA XML station window before publishing
+it. BNDMET requests each variable separately, so its failure reports and
+observed cadence apply to one station, window and variable. A failed wind
+response can therefore be retried without requesting rain again. Authentication
+and collection write failures stop the command. State and network filters
+require source metadata and are unavailable for these two routes.

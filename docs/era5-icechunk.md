@@ -54,11 +54,15 @@ cargo run -- import --source era5-icechunk --file runs/local-era5.icechunk \
 ```
 
 The native Rust reader uses Zarr codecs including PCodec, Blosc, and Zstandard.
-It emits one time frame at a time and limits each selected source spatial/level
+For regular chunks it reads selected times in the same chunk together when the
+decoded chunk and selected time slab fit the memory budget. Larger slabs use
+individual frame reads. The CLI combines frames into bounded NetCDF blocks
+before publication. The reader limits each selected source spatial/level
 window to 16 million cells. Larger windows require a smaller bounding box or
 fewer levels. Coordinate arrays are read in full; source chunks are decoded as
 needed, and source compression can require a full global field even for a tiny
-crop. Completed batches remain stored if a later read fails. Rerunning the
+crop. If a later source read fails, the bulk failure message identifies the datasets
+and time bounds of blocks already published. Rerunning the
 same request replaces matching samples; no download checkpoint is persisted.
 
 Local tests exercise both group layouts and the shared reader's dimension
