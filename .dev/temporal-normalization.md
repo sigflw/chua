@@ -10,7 +10,7 @@ Native collections, QC and model workflows remain outside this change.
 
 Implementation is complete. Current API and CLI behavior are documented in
 `docs/time.md`. Validation passed: formatting, Clippy with warnings denied, the
-full locked test suite and the locked build. The 23 temporal tests cover numeric
+full locked test suite and the locked build. The 27 temporal tests cover numeric
 and boundary fixtures, streaming across artifacts, partial acquisition and CLI
 publication behavior.
 

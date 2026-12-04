@@ -811,3 +811,148 @@ fn normalization_carries_state_across_the_native_65536_label_limit() {
     assert_eq!(got[..1100], vec![Some(60.); 1100]);
     assert_eq!(got[1100], None);
 }
+
+#[test]
+fn mean_rates_use_interval_support_from_source_step_or_declared_cadence() {
+    let mut d = dataset("mm/hr");
+    d.statistic = "mean".into();
+    let b = block(&["2024-01-01T01:00:00Z"], vec![Some(2.)]);
+    let mut o = options(TemporalMethod::Integrate, 2);
+    assert!(
+        normalize_time(&d, &b, &o)
+            .unwrap_err()
+            .to_string()
+            .contains("source interval needs")
+    );
+    let dir = directory();
+    let mut c = Collection::create(dir.path().join("collection")).unwrap();
+    for cadence in [false, true] {
+        if cadence {
+            d.id = "source/mean-with-cadence".into();
+            d.attributes.insert("cadence_seconds".into(), "3600".into());
+            o.source_step = None;
+        } else {
+            o.source_step = Some(Duration::hours(1));
+        }
+        c.append(&d, &b).unwrap();
+        for position in [
+            None,
+            Some(TimestampPosition::End),
+            Some(TimestampPosition::Start),
+        ] {
+            o.timestamp_position = position;
+            let expected = if position == Some(TimestampPosition::Start) {
+                vec![None, Some(2.)]
+            } else {
+                vec![Some(2.), None]
+            };
+            close(&normalize_time(&d, &b, &o).unwrap().values, &expected);
+            close(&collect(&c, std::slice::from_ref(&d.id), &o), &expected);
+        }
+    }
+}
+
+#[test]
+fn shared_interval_boundaries_do_not_depend_on_dataset_argument_order() {
+    let dir = directory();
+    let mut c = Collection::create(dir.path().join("collection")).unwrap();
+    let mut start = dataset("mm");
+    start.statistic = "total".into();
+    start
+        .attributes
+        .insert("interval_seconds".into(), "3600".into());
+    start
+        .attributes
+        .insert("timestamp_position".into(), "interval_start".into());
+    let mut end = start.clone();
+    end.id = "source/end-labelled".into();
+    end.attributes
+        .insert("timestamp_position".into(), "interval_end".into());
+    let times = ["2024-01-01T01:00:00Z", "2024-01-01T03:00:00Z"];
+    c.append(&start, &block(&times, vec![Some(2.), Some(4.)]))
+        .unwrap();
+    c.append(&end, &block(&times, vec![Some(3.), Some(5.)]))
+        .unwrap();
+    for ids in [[start.id.clone(), end.id.clone()], [end.id, start.id]] {
+        for method in [TemporalMethod::Sum, TemporalMethod::Mean] {
+            close(
+                &collect(&c, &ids, &options(method, 4)),
+                &[Some(3.), Some(2.), Some(5.), Some(4.)],
+            );
+        }
+    }
+}
+
+#[test]
+fn point_windows_ignore_distant_predecessors_and_successors() {
+    let d = dataset("mm");
+    let b = block(
+        &["1700-01-01T01:00:00Z", "2024-01-01T01:00:00Z"],
+        vec![Some(99.), Some(4.)],
+    );
+    let dir = directory();
+    let mut c = Collection::create(dir.path().join("collection")).unwrap();
+    c.append(&d, &b).unwrap();
+    for method in [TemporalMethod::Sum, TemporalMethod::Mean] {
+        for (start, value) in [("1700-01-01T00:00:00Z", 99.), ("2024-01-01T00:00:00Z", 4.)] {
+            let o = TemporalOptions::new(
+                TimeInterval {
+                    start: at(start),
+                    end: at(start) + Duration::hours(2),
+                },
+                method,
+            );
+            let expected = [Some(value), None];
+            close(&normalize_time(&d, &b, &o).unwrap().values, &expected);
+            close(&collect(&c, std::slice::from_ref(&d.id), &o), &expected);
+        }
+    }
+}
+
+#[test]
+fn normalized_cli_rejects_axis_names_that_conflict_with_csv_columns() {
+    let dir = directory();
+    let root = dir.path().join("collection");
+    let mut c = Collection::create(&root).unwrap();
+    for name in ["time_start", "time_end", "units"] {
+        let mut d = dataset("mm");
+        d.id = format!("source/{name}");
+        let mut b = block(&["2024-01-01T01:00:00Z"], vec![Some(2.), Some(3.)]);
+        b.axes = vec![Axis {
+            name: name.into(),
+            units: "1".into(),
+            values: vec![0., 1.],
+        }];
+        c.append(&d, &b).unwrap();
+        let destination = dir.path().join(format!("{name}.csv"));
+        for file_output in [false, true] {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_chua"));
+            command.args([
+                "normalize",
+                "--collection",
+                root.to_str().unwrap(),
+                "--dataset",
+                &d.id,
+                "--method",
+                "sum",
+                "--start",
+                "2024-01-01T00:00:00Z",
+                "--end",
+                "2024-01-01T01:00:00Z",
+            ]);
+            if file_output {
+                command.arg("--output").arg(&destination);
+            }
+            let output = command.output().unwrap();
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.contains(name), "{error}");
+            assert!(
+                error.contains("conflicts with normalized CSV columns"),
+                "{error}"
+            );
+            assert!(!destination.exists());
+        }
+    }
+}

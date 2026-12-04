@@ -143,6 +143,13 @@ impl Normalize {
         let mut header = false;
         visit_normalized(&collection, &self.dataset, &selection, &options, |block| {
             if !header {
+                for axis in &block.axes {
+                    ensure!(
+                        !["time_start", "time_end", "value", "units"].contains(&axis.name.as_str()),
+                        "axis name {:?} conflicts with normalized CSV columns",
+                        axis.name
+                    );
+                }
                 let columns = std::iter::once("time_start")
                     .chain(std::iter::once("time_end"))
                     .chain(block.axes.iter().map(|a| a.name.as_str()))

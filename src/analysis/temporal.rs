@@ -338,10 +338,10 @@ impl<'a> Engine<'a> {
             "duplicate or unordered source point"
         );
         self.previous_point = Some(at);
-        let offset = elapsed(self.options.window.start, at)?;
-        if offset <= 0 || at > self.options.window.end {
+        if at <= self.options.window.start || at > self.options.window.end {
             return Ok(());
         }
+        let offset = elapsed(self.options.window.start, at)?;
         let target = usize::try_from((offset - 1) / self.step_ns)?;
         self.advance(target, emit)?;
         for (i, v) in values.iter().enumerate() {
@@ -404,12 +404,16 @@ impl<'a> Engine<'a> {
     ) -> Result<()> {
         self.compatible(d, &block.axes)?;
         let mut declared = d.clone();
-        if !matches!(
-            self.options.method,
-            TemporalMethod::Deaccumulate | TemporalMethod::Integrate
-        ) && !declared.attributes.contains_key("interval_start")
+        let needs_interval = match self.options.method {
+            TemporalMethod::Sum | TemporalMethod::Mean => {
+                self.options.timestamp_position.is_some() || self.options.source_step.is_some()
+            }
+            TemporalMethod::Integrate => d.statistic == "mean",
+            TemporalMethod::Deaccumulate => false,
+        };
+        if needs_interval
+            && !declared.attributes.contains_key("interval_start")
             && !declared.attributes.contains_key("interval_seconds")
-            && (self.options.timestamp_position.is_some() || self.options.source_step.is_some())
         {
             let position = self
                 .options

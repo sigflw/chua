@@ -151,7 +151,17 @@ impl Collection {
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| c.path.is_some())
-                .min_by_key(|(i, c)| (c.keys[c.index], *i))
+                .min_by_key(|(i, c)| {
+                    // At a shared boundary, finish the interval ending here
+                    // before consuming one that starts here.
+                    let starts_here = c.dataset.attributes.contains_key("interval_seconds")
+                        && c.dataset
+                            .attributes
+                            .get("timestamp_position")
+                            .map(String::as_str)
+                            == Some("interval_start");
+                    (c.keys[c.index], starts_here, *i)
+                })
                 .map(|(i, _)| i);
             let Some(i) = next else { break };
             let c = &mut cursors[i];

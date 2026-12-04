@@ -180,6 +180,11 @@ labels default to interval ends, with `timestamp_position` available to select
 starts. An explicit position can use declared cadence when no source step was
 supplied. Options cannot contradict existing interval bounds.
 
+For rate integration, `statistic = "mean"` denotes interval-mean rates. Without
+declared bounds, their duration comes from `source_step` or declared cadence;
+normalization fails if neither is available. Labels default to interval ends,
+and `timestamp_position` can select starts.
+
 Instantaneous-rate integration is specifically the forward-hold approximation,
 not a claim that the provider supplied interval accumulations. It uses
 `source_step` or declared cadence and does not hold values across longer gaps.
@@ -201,6 +206,8 @@ Different accumulation origins are differenced separately. Their resulting
 intervals must not overlap; select the intended fields when both cumulative and
 rolling alternatives are available. Unrelated series, cycles and mixed point /
 interval support cannot be combined in one normalization call.
+At a shared native timestamp, end-labelled intervals precede start-labelled
+intervals regardless of dataset argument order.
 
 Unit conversions cover precipitation metres and kg/m² to millimetres (the latter
 uses liquid-water equivalence). Rate integration accepts m/hour, mm/hour and
@@ -232,7 +239,9 @@ use all three `--observation-day-timezone`, `--observation-day-start` and
 `--observation-day-label start|end` options when their day is undeclared.
 
 Output is long-form CSV: `time_start,time_end,<axis coordinates>,value,units`.
-Missing values are blank. Omit `--output` to stream to stdout. File destinations
+Axis names that collide with `time_start`, `time_end`, `value` or `units` are
+rejected before the CSV header is written. Missing values are blank.
+Omit `--output` to stream to stdout. File destinations
 must be outside the source collection; an existing destination is preserved and
 a new file appears only after successful normalization. An error can leave a
 partial stdout stream, with a nonzero exit status.
