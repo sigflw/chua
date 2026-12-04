@@ -101,12 +101,17 @@ impl Intake<'_> {
         let mut committed = Vec::new();
         let mut write_failed = false;
         let result = operation(&mut |batch| {
-            if !self.request.selected(&batch) {
+            let Some(batch) = super::fetch::selected(self.request, batch)? else {
                 return Ok(());
-            }
+            };
             if let Some(old) = &mut buffered {
                 if old.dataset == batch.dataset
                     && old.block.axes == batch.block.axes
+                    && old
+                        .dataset
+                        .time_basis
+                        .key(old.block.times.last().unwrap())?
+                        < batch.dataset.time_basis.key(&batch.block.times[0])?
                     && old.block.values.len() + batch.block.values.len() <= 1_048_576
                     && old.block.times.len() + batch.block.times.len() <= 65_536
                 {
@@ -468,9 +473,14 @@ fn execute(
         Source::AnaTelemetry => providers::ana::telemetry_json::bulk(&mut intake, file)?,
         Source::InmetAutomatic => providers::inmet::automatic::bulk(&mut intake, file)?,
         Source::UnipluBr => providers::uniplu_br::bulk(&mut intake, file)?,
-        Source::Era5Icechunk => intake.grid(|emit| match file {
-            Some(file) => providers::ecmwf::era5_icechunk::import_file(request, file, emit),
-            None => providers::ecmwf::era5_icechunk::fetch(request, path, emit),
+        Source::Imerg
+        | Source::Ecmwf
+        | Source::Noaa
+        | Source::Era5t
+        | Source::IfsAnalysis
+        | Source::Era5Icechunk => intake.grid(|emit| match file {
+            Some(file) => super::fetch::import_file_batches(request, file, emit),
+            None => super::fetch::fetch_batches(request, path, emit),
         })?,
         Source::PardigNrt | Source::PardigLr => {
             intake.grid(|emit| {

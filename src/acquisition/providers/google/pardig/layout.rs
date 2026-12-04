@@ -1,8 +1,8 @@
 //! Chunk-once historical reads. A bounded native float32 spool transposes
 //! time-series chunks into time-first output without re-reading cloud chunks.
-use super::{pardig, pardig_lr, pardig_nrt};
+use super::Route;
 use crate::acquisition::{
-    Batch, PardigLayout, Request, Source,
+    Batch, PardigLayout, Request,
     common::{grib, zarr},
 };
 use crate::store::{Axis, Block, Dataset, TimeBasis};
@@ -21,9 +21,7 @@ use zarrs::{
 };
 use zarrs_object_store::{
     AsyncObjectStore,
-    object_store::{
-        self, ObjectStore, ObjectStoreExt, gcp::GoogleCloudStorageBuilder, prefix::PrefixStore,
-    },
+    object_store::{self, ObjectStore, prefix::PrefixStore},
 };
 
 struct Plan<T: ?Sized> {
@@ -39,7 +37,7 @@ struct Plan<T: ?Sized> {
 async fn plan<T: ?Sized + AsyncReadableStorageTraits + 'static>(
     store: Arc<T>,
     request: &Request,
-    route: pardig::Route,
+    route: Route,
 ) -> Result<Plan<T>> {
     let array = Array::async_open(store.clone(), "/precipitation").await?;
     ensure!(
@@ -345,132 +343,79 @@ async fn read<T: ?Sized + AsyncReadableStorageTraits + 'static>(
     }
     Ok(tiles.len())
 }
-pub(crate) fn fetch(
+pub(super) async fn read_local(
+    route: Route,
     request: &Request,
-    path: &Path,
-    file: Option<&Path>,
-    layout: PardigLayout,
+    file: &Path,
+    scratch: &Path,
     emit: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<Vec<String>> {
-    let route = if request.source == Source::PardigNrt {
-        pardig_nrt::ROUTE
+    let store = Arc::new(AsyncObjectStore::new(
+        object_store::local::LocalFileSystem::new_with_prefix(file)?,
+    ));
+    let plan = plan(store, request, route).await?;
+    let chunks = read(plan, scratch, emit).await?;
+    Ok(vec![format!(
+        "PARDIG native local read: {chunks} data chunks decoded once"
+    )])
+}
+
+pub(super) async fn read_cloud(
+    route: Route,
+    request: &Request,
+    bucket: Arc<dyn ObjectStore>,
+    original: String,
+    path: &Path,
+    layout: PardigLayout,
+    emit: &mut dyn FnMut(Batch) -> Result<()>,
+) -> Result<String> {
+    let store = Arc::new(AsyncObjectStore::new(PrefixStore::new(
+        bucket.clone(),
+        original.clone(),
+    )));
+    let spatial = plan(store, request, route).await;
+    let is_archive = original == route.archive;
+    let mut chosen = "spatial";
+    let selected = if is_archive && layout != PardigLayout::Spatial {
+        let ts_path = original.replacen("/zarr/", "/zarr_rechunked_as_timeseries/", 1);
+        let store = Arc::new(AsyncObjectStore::new(PrefixStore::new(
+            bucket.clone(),
+            ts_path,
+        )));
+        let ts = plan(store, request, route).await;
+        match (spatial, ts, layout) {
+            (_, Ok(ts), PardigLayout::Timeseries) => {
+                chosen = "timeseries";
+                Ok(ts)
+            }
+            (Ok(spatial), Ok(ts), _) if ts.cost < spatial.cost => {
+                chosen = "timeseries";
+                Ok(ts)
+            }
+            (Ok(spatial), _, PardigLayout::Auto) => Ok(spatial),
+            (Err(_), Ok(ts), PardigLayout::Auto) => {
+                chosen = "timeseries";
+                Ok(ts)
+            }
+            _ => anyhow::bail!("PARDIG archive layout metadata is unavailable or invalid"),
+        }
     } else {
-        pardig_lr::ROUTE
+        spatial
     };
-    pardig::validate(route, request)?;
-    tokio::runtime::Runtime::new()?.block_on(async {
-        if let Some(file) = file {
-            let store = Arc::new(AsyncObjectStore::new(
-                object_store::local::LocalFileSystem::new_with_prefix(file)?,
-            ));
-            let p = plan(store, request, route).await?;
-            let chunks = read(p, path, emit).await?;
-            return Ok(vec![format!(
-                "PARDIG native local read: {chunks} data chunks decoded once"
-            )]);
-        }
-        let public = object_store::http::HttpBuilder::new()
-            .with_url("https://storage.googleapis.com/pardig_1")
-            .build()
-            .map_err(|_| anyhow::anyhow!("cannot configure public PARDIG access"))?;
-        let mut bucket: Arc<dyn ObjectStore> = Arc::new(public);
-        let mut warnings = Vec::new();
-        let mut authenticated = false;
-        let mut missing = 0;
-        for original in pardig::paths(route, request) {
-            let mut result = bucket
-                .get(&object_store::path::Path::from(format!("{original}/zarr.json")))
-                .await;
-            if matches!(
-                result,
-                Err(object_store::Error::PermissionDenied { .. }
-                    | object_store::Error::Unauthenticated { .. })
-            ) && !authenticated
-            {
-                bucket = Arc::new(
-                    GoogleCloudStorageBuilder::from_env()
-                        .with_bucket_name("pardig_1")
-                        .build()
-                        .map_err(|_| anyhow::anyhow!("cannot configure PARDIG ADC credentials"))?,
-                );
-                authenticated = true;
-                result = bucket
-                    .get(&object_store::path::Path::from(format!("{original}/zarr.json")))
-                    .await;
-            }
-            match result {
-                Ok(_) => {},
-                Err(object_store::Error::NotFound { .. }) if original != route.archive => {
-                    missing += 1;
-                    continue;
-                },
-                Err(e) => anyhow::bail!("PARDIG {original}: {}", pardig::cloud_error(&e)),
-            }
-            let store = Arc::new(AsyncObjectStore::new(PrefixStore::new(
-                bucket.clone(), original.clone(),
-            )));
-            let spatial = plan(store, request, route).await;
-            let is_archive = original == route.archive;
-            let mut chosen = "spatial";
-            let selected = if is_archive && layout != PardigLayout::Spatial {
-                let ts_path = original.replacen("/zarr/", "/zarr_rechunked_as_timeseries/", 1);
-                let store = Arc::new(AsyncObjectStore::new(PrefixStore::new(
-                    bucket.clone(), ts_path,
-                )));
-                let ts = plan(store, request, route).await;
-                match (spatial, ts, layout) {
-                    (_, Ok(ts), PardigLayout::Timeseries) => {
-                        chosen = "timeseries";
-                        Ok(ts)
-                    },
-                    (Ok(spatial), Ok(ts), _) if ts.cost < spatial.cost => {
-                        chosen = "timeseries";
-                        Ok(ts)
-                    },
-                    (Ok(spatial), _, PardigLayout::Auto) => Ok(spatial),
-                    (Err(_), Ok(ts), PardigLayout::Auto) => {
-                        chosen = "timeseries";
-                        Ok(ts)
-                    },
-                    _ => anyhow::bail!("PARDIG archive layout metadata is unavailable or invalid"),
-                }
-            } else {
-                spatial
-            };
-            let selected = selected
-                .map_err(|_| anyhow::anyhow!("PARDIG metadata read failed; no frame synthesized"))?;
-            let cost = selected.cost;
-            // Cloud errors must not expose credential endpoints or response bodies.
-            let mut emission_error = None;
-            let count = read(selected, path, &mut |b| match emit(b) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    emission_error = Some(e);
-                    anyhow::bail!("collection emission failed")
-                },
-            }).await;
-            if let Some(e) = emission_error {
-                return Err(e);
-            }
-            let chunks = count
-                .map_err(|_| anyhow::anyhow!("PARDIG chunk read/staging failed; no frame synthesized"))?;
-            warnings.push(format!(
-                "PARDIG {chosen} layout: {chunks} data chunks decoded once; estimated decoded bytes={cost}"
-            ));
-        }
-        if missing > 0 {
-            warnings.push(format!(
-                "{missing} unpublished/missing live PARDIG frames skipped without filling"
-            ));
-        }
-        Ok(warnings)
-    })
+    let selected = selected
+        .map_err(|_| anyhow::anyhow!("PARDIG metadata read failed; no frame synthesized"))?;
+    let cost = selected.cost;
+    let chunks = read(selected, path, emit).await?;
+    Ok(format!(
+        "PARDIG {chosen} layout: {chunks} data chunks decoded once; estimated decoded bytes={cost}"
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::acquisition::{AcquisitionOptions, DateRange};
+    use crate::acquisition::{Source, providers::google::pardig_nrt};
     use object_store::local::LocalFileSystem;
     use std::{
         net::{TcpListener, TcpStream},

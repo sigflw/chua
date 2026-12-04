@@ -1,6 +1,7 @@
 //! Shared transport and native Zarr decoding for the two distinct PARDIG routes.
+mod layout;
 use crate::acquisition::{
-    Batch, Request,
+    Batch, PardigLayout, Request,
     common::{grib, zarr},
 };
 use crate::store::{Dataset, TimeBasis};
@@ -85,6 +86,33 @@ pub(super) fn fetch(
     _path: &Path,
     emit: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<Vec<String>> {
+    fetch_with_reader(route, request, None, emit)
+}
+pub(crate) fn fetch_bulk(
+    request: &Request,
+    path: &Path,
+    file: Option<&Path>,
+    layout: PardigLayout,
+    emit: &mut dyn FnMut(Batch) -> Result<()>,
+) -> Result<Vec<String>> {
+    let route = match request.source {
+        crate::acquisition::Source::PardigNrt => super::pardig_nrt::ROUTE,
+        crate::acquisition::Source::PardigLr => super::pardig_lr::ROUTE,
+        _ => bail!("expected a PARDIG product"),
+    };
+    if let Some(file) = file {
+        validate(route, request)?;
+        return tokio::runtime::Runtime::new()?
+            .block_on(layout::read_local(route, request, file, path, emit));
+    }
+    fetch_with_reader(route, request, Some((path, layout)), emit)
+}
+fn fetch_with_reader(
+    route: Route,
+    request: &Request,
+    layout: Option<(&Path, PardigLayout)>,
+    emit: &mut dyn FnMut(Batch) -> Result<()>,
+) -> Result<Vec<String>> {
     validate(route, request)?;
     tokio::runtime::Runtime::new()?.block_on(async {
         // Public HTTP avoids consulting credentials at all on the anonymous path.
@@ -93,7 +121,7 @@ pub(super) fn fetch(
             .build().map_err(|_| anyhow::anyhow!("cannot configure public PARDIG HTTP access"))?;
         let authenticate = || GoogleCloudStorageBuilder::from_env().with_bucket_name("pardig_1").build()
             .map(|s| Arc::new(s) as Arc<dyn ObjectStore>).map_err(|_| anyhow::anyhow!("cannot configure PARDIG GCS credentials; check Application Default Credentials"));
-        fetch_cloud(route, request, Arc::new(public), authenticate, emit).await
+        fetch_cloud(route, request, Arc::new(public), authenticate, layout, emit).await
     })
 }
 async fn fetch_cloud(
@@ -101,9 +129,11 @@ async fn fetch_cloud(
     request: &Request,
     mut bucket: Arc<dyn ObjectStore>,
     authenticate: impl Fn() -> Result<Arc<dyn ObjectStore>>,
+    layout: Option<(&Path, PardigLayout)>,
     emit: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<Vec<String>> {
     let mut authenticated = false;
+    let mut warnings = Vec::new();
     let mut missing = 0;
     for path in paths(route, request) {
         let key = object_store::path::Path::from(format!("{path}/zarr.json"));
@@ -126,33 +156,45 @@ async fn fetch_cloud(
             }
             Err(e) => bail!("PARDIG {path}: {}", cloud_error(&e)),
         }
-        let store = Arc::new(AsyncObjectStore::new(PrefixStore::new(
-            bucket.clone(),
-            path,
-        )));
-        // Do not expose upstream response bodies or credential endpoint errors.
         let mut emission_error = None;
-        let result = read(route, store, request, &mut |batch| match emit(batch) {
+        let mut publish = |batch| match emit(batch) {
             Ok(()) => Ok(()),
             Err(e) => {
                 emission_error = Some(e);
                 bail!("collection emission failed")
             }
-        })
-        .await;
+        };
+        let result = if let Some((scratch, strategy)) = layout {
+            layout::read_cloud(
+                route,
+                request,
+                bucket.clone(),
+                path,
+                scratch,
+                strategy,
+                &mut publish,
+            )
+            .await
+            .map(|summary| warnings.push(summary))
+        } else {
+            let store = Arc::new(AsyncObjectStore::new(PrefixStore::new(
+                bucket.clone(),
+                path,
+            )));
+            read(route, store, request, &mut publish).await
+        };
         if let Some(error) = emission_error {
             return Err(error);
         }
         result.map_err(|_| anyhow::anyhow!("PARDIG Zarr read failed (metadata, chunk, authentication, or transport); no frame was synthesized"))?;
     }
-    Ok(if missing > 0 {
-        vec![format!(
+    if missing > 0 {
+        warnings.push(format!(
             "{missing} requested {} frames are unpublished or missing (404); skipped without filling",
             route.product.to_uppercase()
-        )]
-    } else {
-        vec![]
-    })
+        ));
+    }
+    Ok(warnings)
 }
 pub(super) fn import_file(
     route: Route,
@@ -467,6 +509,7 @@ mod tests {
             &r,
             store,
             || bail!("unexpected auth"),
+            None,
             &mut |_| bail!("unexpected frame"),
         ))?;
         assert!(warnings[0].starts_with("96 requested"));
@@ -487,6 +530,7 @@ mod tests {
                         auth_called.set(true);
                         Ok(Arc::new(object_store::memory::InMemory::new()))
                     },
+                    None,
                     &mut |_| Ok(()),
                 ))
                 .unwrap_err();

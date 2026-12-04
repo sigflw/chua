@@ -270,11 +270,42 @@ fn forecasts_preserve_native_accumulations_units_and_grid_windows() {
                 .any(|v| *v > 0.0025 && *v < 0.01)
         );
         let dir = directory();
-        let mut c = Collection::create(dir).unwrap();
-        for b in &batches {
-            b.store(&mut c).unwrap();
-        }
-        assert_eq!(c.list().unwrap()[0].samples, 2);
+        let mut c = Collection::create(dir.join("collection")).unwrap();
+        let source = if name == "ecmwf" {
+            Source::Ecmwf
+        } else {
+            Source::Noaa
+        };
+        let day = &batches[0].block.times[0][..10];
+        let mut request = Request::new(source, range(day, day));
+        request.bbox = Some([-0.1, -0.1, 0.35, 0.35]);
+        let file = fixture(&format!("forecast/{name}.grib2"));
+        let report =
+            acquisition::import_with_options(&mut c, &request, &file, &dir, &Default::default())
+                .unwrap();
+        assert_eq!(report.samples, 2);
+        assert_eq!(report.files_written, 1);
+        let stored = c.read(&batches[0].dataset.id, &Default::default()).unwrap();
+        assert_eq!(
+            stored.times,
+            batches
+                .iter()
+                .flat_map(|b| b.block.times.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            stored.values,
+            batches
+                .iter()
+                .flat_map(|b| b.block.values.clone())
+                .collect::<Vec<_>>()
+        );
+        let mut outside = request;
+        outside.range = range("2000-01-01", "2000-01-01");
+        let report =
+            acquisition::import_with_options(&mut c, &outside, &file, &dir, &Default::default())
+                .unwrap();
+        assert_eq!((report.samples, report.files_written), (0, 0));
     }
     assert!(
         acquisition::providers::noaa::gfs::parse_file(
@@ -359,7 +390,18 @@ fn imerg_reads_native_half_hour_rate_and_reorders_axes_without_aggregation() {
     assert_eq!(batch.block.values, [Some(2.0), Some(0.0), None, Some(-1.0)]);
     assert_eq!(batch.dataset.units, "mm/hr");
     let mut collection = Collection::create(dir.join("collection")).unwrap();
-    batch.store(&mut collection).unwrap();
+    let mut request = Request::new(Source::Imerg, range("2026-01-01", "2026-01-01"));
+    request.cycle = Some("2026-01-01T00:00:00Z".parse().unwrap());
+    request.bbox = Some([0.0, 0.0, 0.2, 0.2]);
+    let report = acquisition::import_with_options(
+        &mut collection,
+        &request,
+        &path,
+        &dir,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!((report.samples, report.files_written), (1, 1));
     assert_eq!(
         collection
             .read(&batch.dataset.id, &Selection::default())
