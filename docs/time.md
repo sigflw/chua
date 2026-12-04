@@ -111,3 +111,128 @@ measurement across hours.
 These are library APIs. The CLI continues to export and summarize native time
 selections; it does not currently expose an alignment command. Registry schema 3
 requires a fresh collection and re-import of earlier schema 1/2 data.
+
+## Temporal normalization
+
+Normalization is an explicit analysis operation over acquired data. It does not
+change native measurements, collection files or acquisition behavior. The same
+implementation handles scalar station series and grids with numeric axes.
+
+`normalize_time(&dataset, &block, &options)` returns an owned `NormalizedBlock`.
+For a collection, `visit_normalized` emits bounded blocks without collecting the
+whole result. Both use `TemporalOptions` and the existing `align_time` conversion.
+
+```rust,no_run
+use chua::{
+    analysis::{visit_normalized, TemporalMethod, TemporalOptions, TimeInterval},
+    store::{Collection, Selection},
+};
+# fn main() -> anyhow::Result<()> {
+let collection = Collection::open("runs/example-v3")?;
+let mut options = TemporalOptions::new(
+    TimeInterval {
+        start: "2025-01-01T00:00:00Z".parse()?,
+        end: "2025-01-01T03:00:00Z".parse()?,
+    },
+    TemporalMethod::Sum,
+);
+options.target_timezone = "America/Sao_Paulo".parse()?;
+visit_normalized(
+    &collection,
+    &["inmet/automatic/A001/rain".into()],
+    &Selection::default(),
+    &options,
+    |normalized| {
+        // Values are time-major, followed by normalized.axes.
+        // Each interval has an explicit start and end with timezone offsets.
+        assert_eq!(normalized.intervals.len(), 1);
+        Ok(())
+    },
+)?;
+# Ok(())
+# }
+```
+
+`TemporalOptions::new` defaults to one-hour steps, UTC output and source units.
+Choose `step`, `target_timezone` and optional `output_units` as needed. The output
+window must contain a positive whole number of steps. Steps are fixed elapsed
+durations: a one-day step is 86,400 seconds. Output intervals are anchored at the
+requested start and labelled by their ends. Timezone conversion preserves
+repeated local hours through explicit offsets. Date-only observations reuse
+`observation_day` and its actual 23-, 24- or 25-hour source bounds.
+
+| Method | Calculation |
+| --- | --- |
+| `Sum` | Add point increments within `(bin_start, bin_end]`. Declared interval totals are distributed in proportion to elapsed overlap, assuming uniform distribution within each source interval. |
+| `Mean` | Arithmetic mean of point samples within `(bin_start, bin_end]`; duration-weighted mean of declared interval means. |
+| `Integrate` | Integrate declared mean rates over their intervals. Instantaneous rates use forward constant holding, capped at the selected source step or the next sample, whichever comes first. |
+| `Deaccumulate` | Difference cumulative readings sharing an accumulation origin, then distribute interval increments uniformly into target bins. |
+
+**Partial bins use available contributions.** Missing cells do not contribute.
+A bin with no valid contribution is missing; a valid zero remains zero. For
+example, one available half-hour at 2 mm/hour contributes 1 mm to its output
+hour. Means use only available samples or durations. These results do not assert
+that every output bin has complete source coverage.
+
+Normalization reads `interval_start`, `interval_seconds` and `timestamp_position`
+when declared. For undeclared interval totals or means, set `source_step`; source
+labels default to interval ends, with `timestamp_position` available to select
+starts. An explicit position can use declared cadence when no source step was
+supplied. Options cannot contradict existing interval bounds.
+
+Instantaneous-rate integration is specifically the forward-hold approximation,
+not a claim that the provider supplied interval accumulations. It uses
+`source_step` or declared cadence and does not hold values across longer gaps.
+PARDIG's declared 900-second cadence therefore supports the selected integration:
+0.001, 0.002, 0.003 and 0.004 m/hour over four successive quarters produce
+2.5 mm. An optional timestamp position for this method must be `Start`.
+
+Deaccumulation requires cumulative `accumulation` fields with `interval_start`.
+A reading at the origin supplies the baseline, including a nonzero or missing
+baseline; that zero-duration reading produces no output interval. If the first
+reading is after its declared origin, its value is the accumulated amount over
+that first interval, equivalent to a zero origin baseline. A missing operand
+makes its difference missing. Negative differences remain signed; there is no
+clipping, counter-reset inference or QC.
+
+Related forecast dataset IDs may be selected together when they describe the
+same variable, units, axes, station identity, cycle and scientific metadata.
+Different accumulation origins are differenced separately. Their resulting
+intervals must not overlap; select the intended fields when both cumulative and
+rolling alternatives are available. Unrelated series, cycles and mixed point /
+interval support cannot be combined in one normalization call.
+
+Unit conversions cover precipitation metres and kg/m² to millimetres (the latter
+uses liquid-water equivalence). Rate integration accepts m/hour, mm/hour and
+m/second or mm/second spellings used by these sources, and returns the associated
+depth unit. Other reductions preserve source units. Unsupported conversions fail;
+scalar means do not implement circular wind-direction or vector averaging.
+
+The collection visitor accepts spatial `Selection.axes`; its time selection comes
+from `TemporalOptions.window`. It reads adjacent source context for interval
+support and cumulative predecessors, buffers bounded time slices across active
+source streams, and carries unfinished bins across artifacts. Callback code runs
+under a shared collection read lease and must not write to that same collection.
+
+### CLI
+
+```sh
+chua normalize --collection runs/example-v3 \
+  --dataset inmet/automatic/A001/rain --method sum \
+  --start 2025-01-01T00:00:00Z --end 2025-01-01T03:00:00Z \
+  --step 1h --timezone America/Sao_Paulo --output runs/hourly.csv
+```
+
+`--method` is `sum`, `mean`, `integrate` or `deaccumulate`. Repeat `--dataset` for
+related forecast fragments; dataset IDs containing commas remain one argument.
+Fixed durations accept positive integer `s`, `m`, `h` or `d` suffixes.
+`--units mm`, `--source-step 15m`, `--timestamp-position start|end`, and existing
+`--axis latitude=2:5` selections expose the library options. Date-only sources can
+use all three `--observation-day-timezone`, `--observation-day-start` and
+`--observation-day-label start|end` options when their day is undeclared.
+
+Output is long-form CSV: `time_start,time_end,<axis coordinates>,value,units`.
+Missing values are blank. Omit `--output` to stream to stdout. File destinations
+must be outside the source collection; an existing destination is preserved and
+a new file appears only after successful normalization. An error can leave a
+partial stdout stream, with a nonzero exit status.
