@@ -3,7 +3,7 @@ pub(crate) const STATION_OPTIONS: &[StationOption] = &[StationOption::Cadence];
 use crate::acquisition::common::windows::in_range;
 use crate::acquisition::common::{
     http::{ProviderError, read_response, send},
-    windows::windows,
+    windows::station_products,
 };
 use crate::acquisition::{Batch, DateRange, SeriesBuilder};
 use anyhow::{Context, Result, bail, ensure};
@@ -121,42 +121,36 @@ pub(crate) fn bulk(
         });
     }
     visit_windows(request, |station, variable, range, result| {
-        intake.variable_unit(Some(station), variable, range, |emit| {
-            for batch in result? {
-                emit(batch)?;
-            }
-            Ok(())
-        })
+        intake.window(station, variable, range, result)
     })
 }
 
 fn visit_windows(
     request: &crate::acquisition::Request,
-    mut visit: impl FnMut(&str, Option<&str>, DateRange, Result<Vec<Batch>>) -> Result<()>,
+    visit: impl FnMut(&str, Option<&str>, DateRange, Result<Vec<Batch>>) -> Result<()>,
 ) -> Result<()> {
     ensure!(
         !request.stations.is_empty(),
         "ANA XML requires explicit stations"
     );
     let client = crate::acquisition::common::http::client(10, 120, true)?;
-    for code in &request.stations {
-        for range in windows(request.range, 30) {
-            let result = (|| {
-                let bytes = download_at(
-                    &client,
-                    ANA,
-                    code,
-                    range.start,
-                    range.end,
-                    Duration::from_secs(120),
-                )?;
-                parse(&bytes, code, range, request.source_timezone.as_ref())
-            })();
-            visit(code, None, range, result)?;
-        }
-    }
-
-    Ok(())
+    station_products(
+        request,
+        30,
+        &[(None, ())],
+        |code, range, ()| {
+            let bytes = download_at(
+                &client,
+                ANA,
+                code,
+                range.start,
+                range.end,
+                Duration::from_secs(120),
+            )?;
+            parse(&bytes, code, range, request.source_timezone.as_ref())
+        },
+        visit,
+    )
 }
 
 const ANA: &str = "https://telemetriaws1.ana.gov.br/serviceana.asmx/DadosHidrometeorologicos";

@@ -3,7 +3,7 @@ pub(crate) const STATION_OPTIONS: &[StationOption] = &[StationOption::Cadence];
 use crate::acquisition::common::windows::in_range;
 use crate::acquisition::common::{
     http::{ProviderError, credential, read_response, send},
-    windows::windows,
+    windows::station_products,
 };
 use crate::acquisition::{Batch, DateRange, SeriesBuilder};
 use anyhow::{Context, Result, ensure};
@@ -191,18 +191,13 @@ pub(crate) fn bulk(
         });
     }
     visit_windows(request, |station, variable, range, result| {
-        intake.variable_unit(Some(station), variable, range, |emit| {
-            for batch in result? {
-                emit(batch)?;
-            }
-            Ok(())
-        })
+        intake.window(station, variable, range, result)
     })
 }
 
 fn visit_windows(
     request: &crate::acquisition::Request,
-    mut visit: impl FnMut(&str, Option<&str>, DateRange, Result<Vec<Batch>>) -> Result<()>,
+    visit: impl FnMut(&str, Option<&str>, DateRange, Result<Vec<Batch>>) -> Result<()>,
 ) -> Result<()> {
     ensure!(
         !request.stations.is_empty(),
@@ -210,42 +205,36 @@ fn visit_windows(
     );
     let client = crate::acquisition::common::http::client(10, 60, false)?;
     let key = credential("INMET_API_KEY", "")?;
-    for code in &request.stations {
-        for range in windows(request.range, 30) {
-            for product in [
-                BndmetProduct::Rain,
-                BndmetProduct::Speed,
-                BndmetProduct::Direction,
-            ] {
-                if !request.variables.is_empty()
-                    && !request.variables.iter().any(|v| v == product.variable())
-                {
-                    continue;
-                }
-                let result = (|| {
-                    let bytes = download_at(
-                        &client,
-                        BNDMET,
-                        &key,
-                        code,
-                        product.code(),
-                        range.start,
-                        range.end,
-                    )?;
-                    parse(
-                        &bytes,
-                        code,
-                        product,
-                        range,
-                        request.source_timezone.as_ref(),
-                    )
-                })();
-                visit(code, Some(product.variable()), range, result)?;
-            }
-        }
-    }
-
-    Ok(())
+    let products = [
+        BndmetProduct::Rain,
+        BndmetProduct::Speed,
+        BndmetProduct::Direction,
+    ]
+    .map(|product| (Some(product.variable()), product));
+    station_products(
+        request,
+        30,
+        &products,
+        |code, range, product| {
+            let bytes = download_at(
+                &client,
+                BNDMET,
+                &key,
+                code,
+                product.code(),
+                range.start,
+                range.end,
+            )?;
+            parse(
+                &bytes,
+                code,
+                product,
+                range,
+                request.source_timezone.as_ref(),
+            )
+        },
+        visit,
+    )
 }
 
 const BNDMET: &str = "https://api-bndmet.decea.mil.br/v1/estacoes";

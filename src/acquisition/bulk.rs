@@ -47,6 +47,20 @@ impl Intake<'_> {
         });
         Ok(())
     }
+    pub fn window(
+        &mut self,
+        station: &str,
+        variable: Option<&str>,
+        range: DateRange,
+        batches: Result<Vec<Batch>>,
+    ) -> Result<()> {
+        self.variable_unit(Some(station), variable, range, |emit| {
+            for batch in batches? {
+                emit(batch)?;
+            }
+            Ok(())
+        })
+    }
     pub fn unit(
         &mut self,
         station: Option<&str>,
@@ -525,4 +539,57 @@ pub(crate) fn download(url: &str, path: &Path, reuse: bool, limit: u64) -> Resul
         }
     }
     Err(last.unwrap())
+}
+
+#[cfg(test)]
+mod grid_failure_tests {
+    use super::*;
+    #[test]
+    fn reports_published_dataset_if_next_grid_read_fails() -> Result<()> {
+        std::fs::create_dir_all("runs")?;
+        let dir = tempfile::tempdir_in("runs")?;
+        let mut collection = Collection::create(dir.path().join("collection"))?;
+        let date = "2024-01-01".parse()?;
+        let request = Request::new(Source::Era5Icechunk, DateRange::new(date, date)?);
+        let options = AcquisitionOptions::default();
+        let mut intake = Intake {
+            request: &request,
+            options: &options,
+            collection: &mut collection,
+            downloads: dir.path(),
+            report: Report::default(),
+        };
+        intake.grid(|emit| {
+            for field in ["first", "second"] {
+                emit(Batch {
+                    dataset: Dataset {
+                        id: field.into(),
+                        provider: "fixture".into(),
+                        product: "test".into(),
+                        station: None,
+                        variable: field.into(),
+                        units: "K".into(),
+                        statistic: "instantaneous".into(),
+                        time_basis: crate::store::TimeBasis::OffsetTimestamps,
+                        attributes: Default::default(),
+                    },
+                    block: Block {
+                        times: vec!["2024-01-01T00:00:00Z".into()],
+                        axes: vec![],
+                        values: vec![Some(0.)],
+                    },
+                })?;
+            }
+            bail!("interrupted source")
+        })?;
+        assert_eq!(intake.report.files_written, 1);
+        assert!(intake.report.has_failures());
+        assert!(
+            intake.report.issues[0]
+                .message
+                .contains("first [2024-01-01T00:00:00Z")
+        );
+        assert_eq!(collection.files(None)?[0].dataset, "first");
+        Ok(())
+    }
 }
