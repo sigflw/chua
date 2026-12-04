@@ -1,3 +1,5 @@
+use crate::acquisition::options::StationOption;
+pub(crate) const STATION_OPTIONS: &[StationOption] = &[StationOption::Cadence];
 use crate::acquisition::common::windows::in_range;
 use crate::acquisition::common::{
     http::{ProviderError, credential, read_response, send},
@@ -162,6 +164,45 @@ pub(crate) fn fetch(
     _path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
+    visit_windows(request, |_, _, _, result| {
+        for batch in result? {
+            emit(batch)?;
+        }
+        Ok(())
+    })?;
+    Ok(Vec::new())
+}
+
+pub(crate) fn bulk(
+    intake: &mut crate::acquisition::bulk::Intake<'_>,
+    file: Option<&std::path::Path>,
+) -> Result<()> {
+    let request = intake.request;
+    if let Some(file) = file {
+        let station = request.station()?;
+        ensure!(
+            request.variables.len() == 1,
+            "BNDMET file import requires one variable"
+        );
+        let variable = Some(request.variables[0].as_str());
+        return intake.variable_unit(Some(station), variable, request.range, |emit| {
+            import_file(request, file, emit).map(|_| ())
+        });
+    }
+    visit_windows(request, |station, variable, range, result| {
+        intake.variable_unit(Some(station), variable, range, |emit| {
+            for batch in result? {
+                emit(batch)?;
+            }
+            Ok(())
+        })
+    })
+}
+
+fn visit_windows(
+    request: &crate::acquisition::Request,
+    mut visit: impl FnMut(&str, Option<&str>, DateRange, Result<Vec<Batch>>) -> Result<()>,
+) -> Result<()> {
     ensure!(
         !request.stations.is_empty(),
         "BNDMET requires explicit stations"
@@ -180,29 +221,30 @@ pub(crate) fn fetch(
                 {
                     continue;
                 }
-                let bytes = download_at(
-                    &client,
-                    BNDMET,
-                    &key,
-                    code,
-                    product.code(),
-                    range.start,
-                    range.end,
-                )?;
-                for batch in parse(
-                    &bytes,
-                    code,
-                    product,
-                    range,
-                    request.source_timezone.as_ref(),
-                )? {
-                    emit(batch)?;
-                }
+                let result = (|| {
+                    let bytes = download_at(
+                        &client,
+                        BNDMET,
+                        &key,
+                        code,
+                        product.code(),
+                        range.start,
+                        range.end,
+                    )?;
+                    parse(
+                        &bytes,
+                        code,
+                        product,
+                        range,
+                        request.source_timezone.as_ref(),
+                    )
+                })();
+                visit(code, Some(product.variable()), range, result)?;
             }
         }
     }
 
-    Ok(Vec::new())
+    Ok(())
 }
 
 const BNDMET: &str = "https://api-bndmet.decea.mil.br/v1/estacoes";

@@ -1,4 +1,7 @@
 //! INMET automatic annual archive parser, using the original verified column mappings.
+use crate::acquisition::options::StationOption;
+pub(crate) const STATION_OPTIONS: &[StationOption] =
+    &[StationOption::State, StationOption::Cadence];
 use crate::acquisition::{Batch, DateRange, SeriesBuilder};
 use crate::store::Station;
 use anyhow::{Context, Result, bail, ensure};
@@ -549,6 +552,10 @@ pub fn parse_csv(
             .dataset
             .attributes
             .insert("interval".into(), v.interval.into());
+        builder
+            .dataset
+            .attributes
+            .insert("cadence_seconds".into(), "3600".into());
         builder.dataset.station = Some(station.clone());
 
         builders.push((*column, builder));

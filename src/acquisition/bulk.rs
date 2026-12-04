@@ -54,19 +54,31 @@ impl Intake<'_> {
         range: DateRange,
         operation: impl FnOnce(&mut dyn FnMut(Batch) -> Result<()>) -> Result<()>,
     ) -> Result<()> {
+        self.variable_unit(station, None, range, operation)
+    }
+    pub fn variable_unit(
+        &mut self,
+        station: Option<&str>,
+        variable: Option<&str>,
+        range: DateRange,
+        operation: impl FnOnce(&mut dyn FnMut(Batch) -> Result<()>) -> Result<()>,
+    ) -> Result<()> {
         let mut stage = Stage::new(self.downloads)?;
         let result = operation(&mut |b| stage.push(self.request, self.options, b));
         if let Err(error) = result {
             // A broken staging disk is not a provider/station exclusion.
-            if error
+            if matches!(
+                error.downcast_ref::<super::common::http::ProviderError>(),
+                Some(super::common::http::ProviderError::Authentication(_))
+            ) || error
                 .chain()
                 .any(|e| e.is::<rusqlite::Error>() || e.is::<std::io::Error>())
             {
                 return Err(error);
             }
-            return self.issue(station, None, range, "failed", format!("{error:#}"));
+            return self.issue(station, variable, range, "failed", format!("{error:#}"));
         }
-        stage.publish(self, station, range)
+        stage.publish(self, station, variable, range)
     }
     pub fn grid(
         &mut self,
@@ -197,6 +209,7 @@ impl Stage {
         &self,
         intake: &mut Intake<'_>,
         station: Option<&str>,
+        variable: Option<&str>,
         range: DateRange,
     ) -> Result<()> {
         let mut batches = Vec::new();
@@ -241,7 +254,7 @@ impl Stage {
             if total_size > 64 * 1024 * 1024 {
                 return intake.issue(
                     station,
-                    None,
+                    variable,
                     range,
                     "failed",
                     "source unit exceeds publication memory bound; narrow the date window",
@@ -285,7 +298,7 @@ impl Stage {
         if batches.is_empty() {
             intake.issue(
                 station,
-                None,
+                variable,
                 range,
                 "empty",
                 "no selected usable observations",
@@ -342,26 +355,27 @@ fn decode(bytes: &[u8]) -> Result<Vec<Option<f64>>> {
 pub(crate) fn validate_options(request: &Request, options: &AcquisitionOptions) -> Result<()> {
     request.validate()?;
     options.filter.validate()?;
-    let station_source = matches!(
-        request.source,
-        Source::AnaTelemetry | Source::InmetAutomatic | Source::UnipluBr
-    );
-    ensure!(
-        station_source
-            || (options.filter.states.is_empty()
-                && options.filter.networks.is_empty()
-                && options.filter.catalog_ids.is_empty()
-                && options.filter.max_cadence_seconds.is_none()),
-        "regional station filters are supported by HidroWeb telemetry, INMET automatic and UNIPLU-BR"
-    );
-    ensure!(
-        request.source == Source::UnipluBr || options.filter.networks.is_empty(),
-        "network selection is supported by UNIPLU-BR"
-    );
-    ensure!(
-        request.source == Source::AnaTelemetry || options.filter.catalog_ids.is_empty(),
-        "catalog ID selection is supported by HidroWeb telemetry"
-    );
+    use super::options::StationOption::*;
+    let supported = match request.source {
+        Source::AnaXml => providers::ana::telemetry_xml::STATION_OPTIONS,
+        Source::Bndmet => providers::inmet::bndmet::STATION_OPTIONS,
+        Source::InmetAutomatic => providers::inmet::automatic::STATION_OPTIONS,
+        Source::AnaTelemetry => providers::ana::telemetry_json::STATION_OPTIONS,
+        Source::UnipluBr => providers::uniplu_br::STATION_OPTIONS,
+        _ => &[],
+    };
+    for (option, requested) in [
+        (State, !options.filter.states.is_empty()),
+        (Network, !options.filter.networks.is_empty()),
+        (CatalogId, !options.filter.catalog_ids.is_empty()),
+        (Cadence, options.filter.max_cadence_seconds.is_some()),
+    ] {
+        ensure!(
+            !requested || supported.contains(&option),
+            "{:?} does not support {option:?} filtering",
+            request.source
+        );
+    }
     ensure!(
         matches!(request.source, Source::PardigNrt | Source::PardigLr)
             || options.pardig_layout == PardigLayout::Auto,
@@ -409,6 +423,8 @@ fn execute(
         report: Report::default(),
     };
     match request.source {
+        Source::AnaXml => providers::ana::telemetry_xml::bulk(&mut intake, file)?,
+        Source::Bndmet => providers::inmet::bndmet::bulk(&mut intake, file)?,
         Source::AnaTelemetry => providers::ana::telemetry_json::bulk(&mut intake, file)?,
         Source::InmetAutomatic => providers::inmet::automatic::bulk(&mut intake, file)?,
         Source::UnipluBr => providers::uniplu_br::bulk(&mut intake, file)?,

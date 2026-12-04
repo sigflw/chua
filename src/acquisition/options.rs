@@ -183,3 +183,11 @@ impl std::str::FromStr for PardigLayout {
         }
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StationOption {
+    State,
+    Network,
+    CatalogId,
+    Cadence,
+}

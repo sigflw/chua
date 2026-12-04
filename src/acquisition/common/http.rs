@@ -6,6 +6,7 @@ use reqwest::{
 use std::{error::Error, io::Read, time::Duration};
 #[derive(Debug)]
 pub(crate) enum ProviderError {
+    Authentication(StatusCode),
     Unavailable(String),
     Invalid(String),
 }
@@ -13,6 +14,7 @@ pub(crate) enum ProviderError {
 impl std::fmt::Display for ProviderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Authentication(status) => write!(f, "provider HTTP {status}"),
             Self::Unavailable(message) | Self::Invalid(message) => f.write_str(message),
         }
     }
@@ -33,6 +35,9 @@ pub(crate) fn send(request: RequestBuilder) -> Result<Response, ProviderError> {
 }
 pub(crate) fn check_status(response: Response) -> Result<Response, ProviderError> {
     let status = response.status();
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return Err(ProviderError::Authentication(status));
+    }
     if status.is_success() {
         return Ok(response);
     }

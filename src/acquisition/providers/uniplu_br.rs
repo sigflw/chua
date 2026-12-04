@@ -1,4 +1,10 @@
 //! Original UNIPLU-BR v1.0 state/year ZIP and Parquet tables.
+use crate::acquisition::options::StationOption;
+pub(crate) const STATION_OPTIONS: &[StationOption] = &[
+    StationOption::State,
+    StationOption::Cadence,
+    StationOption::Network,
+];
 use crate::acquisition::{Batch, Request, SeriesBuilder};
 use crate::store::{Dataset, TimeBasis, Timezone};
 use anyhow::{Context, Result, bail, ensure};
@@ -717,7 +723,7 @@ pub(crate) fn bulk(
             if let Some(error) = failed.remove(&code) {
                 intake.issue(Some(&code), Some("rain_mm"), request.range, "failed", error)?;
             } else {
-                stage.publish(intake, Some(&code), request.range)?;
+                stage.publish(intake, Some(&code), Some("rain_mm"), request.range)?;
             }
         }
         Ok(())

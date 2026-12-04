@@ -389,3 +389,26 @@ fn cli_reports_partial_failures_and_exposes_netcdf_inventory_coverage_and_checks
             .contains("valid_values")
     );
 }
+
+#[test]
+fn malformed_bndmet_import_attributes_failure_to_product() {
+    let dir = directory();
+    let mut collection = Collection::create(dir.path().join("out")).unwrap();
+    let file = dir.path().join("bad.json");
+    fs::write(&file, b"invalid").unwrap();
+    let mut r = request(Source::Bndmet);
+    r.variables = vec!["wind_speed".into()];
+    r.stations = vec!["A001".into()];
+    let report = acquisition::import_with_options(
+        &mut collection,
+        &r,
+        &file,
+        dir.path(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(report.has_failures());
+    assert_eq!(report.issues[0].variable.as_deref(), Some("wind_speed"));
+    assert_eq!(report.issues[0].station.as_deref(), Some("A001"));
+    assert!(collection.list().unwrap().is_empty());
+}
