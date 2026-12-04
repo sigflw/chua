@@ -73,6 +73,30 @@ pub(crate) fn read_response(response: Response, limit: u64) -> Result<Vec<u8>, P
     }
     Ok(bytes)
 }
+/// Install a completed response beside its destination so replacement is atomic.
+pub(crate) fn install_archive(
+    response: Response,
+    path: &std::path::Path,
+    limit: u64,
+) -> anyhow::Result<()> {
+    use std::io::Write;
+    let expected = response.content_length();
+    ensure!(
+        expected.is_none_or(|size| size <= limit),
+        "provider archive exceeds download limit"
+    );
+    let parent = path.parent().context("archive path has no parent")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let bytes = std::io::copy(&mut response.take(limit.saturating_add(1)), &mut tmp)?;
+    ensure!(bytes <= limit, "provider archive exceeds download limit");
+    ensure!(
+        expected.is_none_or(|size| bytes == size),
+        "incomplete archive response"
+    );
+    tmp.flush()?;
+    tmp.persist(path)?;
+    Ok(())
+}
 impl std::error::Error for ProviderError {}
 pub(crate) fn credential(name: &str, prefix: &str) -> anyhow::Result<reqwest::header::HeaderValue> {
     let value = std::env::var(name).with_context(|| format!("set {name} for this source"))?;
@@ -157,5 +181,30 @@ pub(crate) mod test_support {
             requests
         });
         (url, worker)
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+    #[test]
+    fn failed_transfers_preserve_last_complete_archive() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir_in("runs")?;
+        let path = dir.path().join("archive.zip");
+        std::fs::write(&path, b"old")?;
+        let (url, worker) = test_support::server(vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nx".to_vec(),
+            test_support::response("200 OK", &[], b"large"),
+            test_support::response("200 OK", &[], b"new"),
+        ]);
+        let client = client(2, 5, false)?;
+        for _ in 0..2 {
+            assert!(install_archive(send(client.get(&url))?, &path, 4).is_err());
+            assert_eq!(std::fs::read(&path)?, b"old");
+        }
+        install_archive(send(client.get(&url))?, &path, 4)?;
+        assert_eq!(std::fs::read(&path)?, b"new");
+        worker.join().unwrap();
+        Ok(())
     }
 }

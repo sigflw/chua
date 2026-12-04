@@ -8,7 +8,6 @@ use rusqlite::{Connection, params};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
     path::Path,
 };
 
@@ -486,14 +485,8 @@ pub(crate) fn download(url: &str, path: &Path, reuse: bool, limit: u64) -> Resul
     for _ in 0..3 {
         let result = (|| -> Result<()> {
             let client = super::common::http::client(20, 7200, true)?;
-            let mut response = super::common::http::send(client.get(url))?;
-            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-            let bytes =
-                std::io::copy(&mut std::io::Read::take(&mut response, limit + 1), &mut tmp)?;
-            ensure!(bytes <= limit, "provider archive exceeds download limit");
-            tmp.flush()?;
-            tmp.persist(path)?;
-            Ok(())
+            let response = super::common::http::send(client.get(url))?;
+            super::common::http::install_archive(response, path, limit)
         })();
         match result {
             Ok(()) => return Ok(()),

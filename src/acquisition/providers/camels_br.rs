@@ -380,12 +380,8 @@ fn download(
 ) -> Result<std::path::PathBuf> {
     let response =
         crate::acquisition::common::http::send(client.get(format!("{base}/{name}.zip")))?;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    let size = std::io::copy(&mut response.take(MAX_ARCHIVE + 1), &mut file)?;
-    ensure!(size <= MAX_ARCHIVE, "CAMELS-BR archive too large");
-    file.flush()?;
     let target = directory.join(format!("{name}.zip"));
-    file.persist(&target)?;
+    crate::acquisition::common::http::install_archive(response, &target, MAX_ARCHIVE)?;
     Ok(target)
 }
 fn fetch_at(
