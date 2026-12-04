@@ -3,6 +3,7 @@ mod export;
 mod inspection;
 mod naming;
 mod netcdf;
+mod ordered;
 mod registry;
 pub use inspection::{ArtifactInfo, IntegrityReport};
 pub mod time;

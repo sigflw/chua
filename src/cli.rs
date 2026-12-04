@@ -1,3 +1,4 @@
+mod normalize;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDate, Utc};
 use chua::{
@@ -84,6 +85,8 @@ enum Command {
     },
     /// Summarize a selected dataset without loading the complete collection.
     Summary(Window),
+    /// Normalize a station series or grid to fixed time intervals without changing its collection.
+    Normalize(normalize::Normalize),
 }
 #[derive(Args)]
 struct Location {
@@ -409,6 +412,7 @@ fn report_acquisition(
 }
 pub fn run() -> Result<()> {
     match Cli::parse().command {
+        Command::Normalize(options) => options.run()?,
         Command::Init(location) => {
             Collection::create(&location.collection)?;
             println!("created {}", location.collection.display());

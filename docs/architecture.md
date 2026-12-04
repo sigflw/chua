@@ -8,7 +8,7 @@ and dispatch in a private `cli` module with a thin `main` entrypoint.
 | --- | --- |
 | `chua::store` | Typed stations, dataset definitions, relational registry, meaningful artifact names, NetCDF encoding, current-value append/replacement, window reads and CSV export |
 | `chua::acquisition` | Provider clients, source catalogs, parsers, request windows and acquisition into a collection |
-| `chua::analysis` | Explicit timezone alignment and streaming count/missing/minimum/maximum/mean over dataset selections |
+| `chua::analysis` | Explicit timezone alignment, fixed-step temporal normalization and streaming summaries over dataset selections |
 
 Acquisition and analysis depend on store; store depends on neither of them.
 The root library exposes each module. Clients such as `mgb-ops` can use these
@@ -99,8 +99,9 @@ path from native labels to instants in a requested timezone. It uses embedded
 offsets or declared source zones, resolves named zones with historical DST rules,
 and rejects ambiguous/nonexistent local clocks. Calendar dates require an explicit
 observation day and become intervals. Conversion preserves values, precision,
-coordinates and declared source intervals; aggregation, resampling and joining
-multiple series remain downstream operations. See [time behavior](time.md).
+coordinates and declared source intervals. Explicit temporal aggregation,
+resampling, rate integration and deaccumulation are opt-in analysis operations.
+Joining unrelated series remains a consumer task. See [time behavior](time.md).
 
 See [collection layout and APIs](collections.md). Additional exporters and
 analytical functions are future work, not current commands.

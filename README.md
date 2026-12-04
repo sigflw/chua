@@ -2,7 +2,8 @@
 
 CHUA retrieves provider data into a collection of NetCDF artifacts, indexed by
 `registry.sqlite`. Rust consumers can discover datasets, append observations,
-read time and spatial slices, compute summaries, and export selections as CSV.
+read time and spatial slices, compute summaries, normalize temporal data on
+demand, and export selections as CSV.
 The CLI uses the same library. Artifacts are organized by semantic dataset ID,
 for example `data/inmet/automatic/A001/rain/2025-01-01T000000Z--2025-01-01T010000Z.nc`.
 Published names contain no random suffix or checksum.
@@ -62,6 +63,23 @@ observations remain calendar dates. The analysis
 module's `align_time` resolves these declarations into a requested timezone,
 requiring an explicit observation-day definition for dates. See
 [time declarations and alignment](docs/time.md).
+
+## Normalize time series and grids
+
+Use `normalize` to aggregate, average, integrate rates or deaccumulate acquired
+data into fixed time steps. The Rust library exposes the same calculations.
+Native collections stay unchanged; QC and operator corrections remain downstream.
+
+```sh
+chua normalize --collection runs/example-v3 \
+  --dataset inmet/automatic/A001/rain --method sum \
+  --start 2025-01-01T00:00:00Z --end 2025-01-01T03:00:00Z \
+  --step 1h --timezone America/Sao_Paulo --output runs/hourly.csv
+```
+
+Partial bins use available valid contributions; empty bins stay missing.
+See [temporal normalization](docs/time.md#temporal-normalization) for rate
+integration, forecast fragments, units, source support and streaming APIs.
 
 ## Implemented sources
 

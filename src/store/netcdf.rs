@@ -202,9 +202,7 @@ pub(super) fn axes(path: &Path) -> Result<Vec<Axis>> {
         })
         .collect()
 }
-pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
-    let file = H5File::open(path)?;
-    let definition: Dataset = serde_json::from_str(&file.attr("dataset")?.read_string()?)?;
+fn source_labels(file: &H5File, definition: &Dataset) -> Result<(Vec<String>, Vec<i64>)> {
     let basis = &definition.time_basis;
     basis.validate()?;
     let labels = file.dataset("time_label")?;
@@ -238,6 +236,14 @@ pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
             "instant time coordinate disagrees with source labels"
         );
     }
+    Ok((all_times, ticks))
+}
+fn context_range(
+    ticks: &[i64],
+    basis: &TimeBasis,
+    selection: &Selection,
+    context: bool,
+) -> Result<std::ops::Range<usize>> {
     let start = selection
         .start
         .as_deref()
@@ -251,8 +257,50 @@ pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
         .transpose()?
         .unwrap_or(i64::MAX);
     ensure!(start <= end, "selection start is after end");
-    let a = ticks.partition_point(|v| *v < start);
-    let b = ticks.partition_point(|v| *v <= end);
+    let mut a = ticks.partition_point(|v| *v < start);
+    let mut b = ticks.partition_point(|v| *v <= end);
+    if context {
+        a = a.saturating_sub(1);
+        b = (b + 1).min(ticks.len());
+    }
+    Ok(a..b)
+}
+pub(super) fn labels_with_context(path: &Path, selection: &Selection) -> Result<Vec<String>> {
+    let file = H5File::open(path)?;
+    let definition: Dataset = serde_json::from_str(&file.attr("dataset")?.read_string()?)?;
+    let (labels, ticks) = source_labels(&file, &definition)?;
+    let range = context_range(&ticks, &definition.time_basis, selection, true)?;
+    Ok(labels[range].to_vec())
+}
+pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
+    read_inner(path, selection, false, None)
+}
+pub(super) fn read_context_window(
+    path: &Path,
+    selection: &Selection,
+    window: std::ops::Range<usize>,
+) -> Result<Block> {
+    read_inner(path, selection, true, Some(window))
+}
+fn read_inner(
+    path: &Path,
+    selection: &Selection,
+    context: bool,
+    window: Option<std::ops::Range<usize>>,
+) -> Result<Block> {
+    let file = H5File::open(path)?;
+    let definition: Dataset = serde_json::from_str(&file.attr("dataset")?.read_string()?)?;
+    let (all_times, ticks) = source_labels(&file, &definition)?;
+    let mut range = context_range(&ticks, &definition.time_basis, selection, context)?;
+    if let Some(window) = window {
+        ensure!(
+            window.start <= window.end && window.end <= range.len(),
+            "time slice outside source context"
+        );
+        range = (range.start + window.start)..(range.start + window.end);
+    }
+    let a = range.start;
+    let b = range.end;
     let mut starts = vec![a];
     let mut counts = vec![b - a];
     let mut axes = Vec::new();
