@@ -956,3 +956,50 @@ fn normalized_cli_rejects_axis_names_that_conflict_with_csv_columns() {
         }
     }
 }
+
+#[test]
+fn independent_native_fragments_require_complete_cell_interval_support() {
+    use chua::analysis::TemporalNormalizer;
+    let mut dataset = dataset("mm/hr");
+    dataset
+        .attributes
+        .insert("interval_seconds".into(), "1800".into());
+    dataset
+        .attributes
+        .insert("timestamp_position".into(), "interval_start".into());
+    dataset.statistic = "mean".into();
+    let mut options = options(TemporalMethod::Integrate, 1);
+    options.output_units = Some("mm".into());
+    options.require_complete_intervals = true;
+    let first = Block {
+        times: vec!["2024-01-01T00:00:00Z".into()],
+        values: vec![Some(2.0)],
+        axes: vec![],
+    };
+    let second = Block {
+        times: vec!["2024-01-01T00:30:00Z".into()],
+        values: vec![None],
+        axes: vec![],
+    };
+    let mut engine = TemporalNormalizer::new(&dataset, &[], &options).unwrap();
+    let mut values = vec![];
+    engine
+        .push(&dataset, &first, |b| {
+            values.extend(b.values);
+            Ok(())
+        })
+        .unwrap();
+    engine
+        .push(&dataset, &second, |b| {
+            values.extend(b.values);
+            Ok(())
+        })
+        .unwrap();
+    engine
+        .finish(|b| {
+            values.extend(b.values);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(values, [None]);
+}

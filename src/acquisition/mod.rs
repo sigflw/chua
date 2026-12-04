@@ -2,12 +2,17 @@
 mod bulk;
 mod common;
 mod fetch;
+mod native;
 mod options;
 pub mod providers;
 mod types;
 pub use bulk::{discover_stations, fetch_with_options, import_with_options};
 pub(crate) use common::series::SeriesBuilder;
 pub use fetch::{fetch, import_file};
+pub use native::{
+    NativeClient, NativeOptions, NativeSource, ProviderEndpoints, SourceInterval, SourceKind,
+    SourceReceipt, StreamError, StreamFailure, StreamReport, import_native,
+};
 pub use options::{
     AcquisitionIssue, AcquisitionOptions, AcquisitionOutcome, CatalogEntry, ErrorPolicy,
     PardigLayout, StationFilter, state_code,

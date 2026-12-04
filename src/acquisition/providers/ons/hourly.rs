@@ -84,30 +84,67 @@ pub(crate) fn import_file(
 
 pub(crate) fn fetch(
     request: &crate::acquisition::Request,
-    _path: &std::path::Path,
+    path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
-    let client = crate::acquisition::common::http::client(10, 60, false)?;
-    let reservoirs: BTreeSet<_> = request.stations.iter().cloned().collect();
-    let mut month = request.range.start.with_day(1).unwrap();
-    while month <= request.range.end {
-        let bytes = download_at(&client, &format!("{ONS}_{}.csv", month.format("%Y_%m")))?;
-        for batch in parse(bytes.as_slice(), &reservoirs, request.range)? {
-            emit(batch)?;
-        }
-        month = month
-            .checked_add_months(chrono::Months::new(1))
-            .context("month overflow")?;
-    }
-
-    Ok(Vec::new())
+    crate::acquisition::native::collect_fetch(request, path, emit)
 }
 
-const ONS: &str = "https://ons-aws-prod-opendata.s3.amazonaws.com/dataset/dados_hidrologicos_ho/DADOS_HIDROLOGICOS_HO";
-fn download_at(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, ProviderError> {
+pub(crate) const ONS: &str = "https://ons-aws-prod-opendata.s3.amazonaws.com/dataset/dados_hidrologicos_ho/DADOS_HIDROLOGICOS_HO";
+pub(crate) fn download_at(
+    client: &reqwest::blocking::Client,
+    url: &str,
+) -> Result<Vec<u8>, ProviderError> {
     read_response(send(client.get(url))?, 64 * 1024 * 1024)
 }
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     request.reject_source_timezone()?;
     request.variables(&["inflow", "outflow"])
+}
+
+pub(crate) fn visit_native(
+    route: crate::acquisition::native::NativeRoute<'_, '_>,
+) -> std::result::Result<(), crate::acquisition::StreamError> {
+    use crate::acquisition::native::{failure, native_source};
+    use crate::acquisition::{SourceKind, StreamFailure};
+    let crate::acquisition::native::NativeRoute {
+        request,
+        options,
+        client,
+        endpoints,
+        sink,
+        ..
+    } = route;
+    validate(request).map_err(|e| failure(StreamFailure::Invalid, e))?;
+    let mut month = request.range.start.with_day(1).unwrap();
+    let mut last = None;
+    while month <= request.range.end {
+        options.pace(last)?;
+        let identity = format!("DADOS_HIDROLOGICOS_HO_{}.csv", month.format("%Y_%m"));
+        let bytes = download_at(
+            client,
+            &format!("{}_{}.csv", endpoints.ons, month.format("%Y_%m")),
+        )?;
+        last = Some(std::time::Instant::now());
+        let batches = parse(
+            bytes.as_slice(),
+            &request.stations.iter().cloned().collect(),
+            request.range,
+        )
+        .map_err(|e| failure(StreamFailure::Invalid, e))?;
+        sink(native_source(
+            request,
+            request.range,
+            identity,
+            SourceKind::Data,
+            &bytes,
+            None,
+            batches,
+        )?)?;
+        month = month
+            .checked_add_months(chrono::Months::new(1))
+            .context("month overflow")
+            .map_err(|e| failure(StreamFailure::Invalid, e))?;
+    }
+    Ok(())
 }

@@ -107,9 +107,20 @@ pub(crate) fn credential(name: &str, prefix: &str) -> anyhow::Result<reqwest::he
     Ok(header)
 }
 pub(crate) fn client(connect: u64, timeout: u64, redirects: bool) -> anyhow::Result<Client> {
+    client_with_timeout(
+        Duration::from_secs(connect),
+        Duration::from_secs(timeout),
+        redirects,
+    )
+}
+pub(crate) fn client_with_timeout(
+    connect: Duration,
+    timeout: Duration,
+    redirects: bool,
+) -> anyhow::Result<Client> {
     Ok(Client::builder()
-        .connect_timeout(Duration::from_secs(connect))
-        .timeout(Duration::from_secs(timeout))
+        .connect_timeout(connect)
+        .timeout(timeout)
         .user_agent("chua/0.1")
         .redirect(if redirects {
             reqwest::redirect::Policy::limited(10)

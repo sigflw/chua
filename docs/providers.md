@@ -154,3 +154,38 @@ layouts. Its layout reader compares their decoded cost and stages cropped
 float32 tiles on disk to emit time-ordered blocks. Both PARDIG acquisition
 interfaces use the same cloud traversal, credential fallback and treatment of
 unpublished live frames.
+
+## Transient native intake
+
+`NativeClient::fetch` and `import_native` send independent `NativeSource` units
+into a caller-owned sink without creating a collection. The supported live
+routes are ANA XML, BNDMET, ONS hourly, IMERG Early, ECMWF IFS and NOAA GFS.
+The same provider request and parsing path feeds the collection fetch API.
+A unit contains native datasets/blocks and a `SourceReceipt`: provider identity,
+SHA-256 and byte length of the actual source bytes, requested dates, and declared
+native intervals, cycle and lead when known. IMERG catalog responses have a
+separate catalog receipt. Temporary paths and credentials are not source identities.
+
+The caller owns durable publication, revisions, coverage, replay and retention.
+A successful sink call counts one accepted source, including a valid empty
+station response. `StreamError` distinguishes unavailable, invalid,
+authentication, cancellation, local setup/I/O and sink failures and records the
+number of sources accepted before failure. It makes no claim that the caller
+persisted them. A later failure cannot undo earlier successful sink calls.
+
+`NativeOptions` selects bounded HTTP timeouts, station window sizes, an explicit
+forecast lead order, cancellable request pacing and a cancellation callback.
+A blocking request completes or reaches its configured timeout; cancellation is
+checked between requests and during pacing. NOAA defaults to ten seconds between
+lead requests. An explicit pacing option can override this for mirrors/tests.
+Explicit lead requests still respect the inclusive source-calendar date range.
+Credentials may be supplied transiently or read from the existing environment
+variables; neither is included in receipts.
+
+For ANA XML and BNDMET, `source_timezone_is_default` explicitly permits mixed
+source labels: offset-bearing timestamps remain authoritative, and the supplied
+zone resolves only unzoned clocks. Their `parse_with_timezone_default` entry
+points expose the same interpretation for retained data. Different time kinds
+become distinct native fragments, preserving original labels. Ordinary parser
+calls retain the strict single-declaration behavior above. Equal instants with
+different offset spellings deduplicate equal measurements and reject conflicts.

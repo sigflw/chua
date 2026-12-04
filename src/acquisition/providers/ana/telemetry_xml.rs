@@ -16,6 +16,25 @@ pub fn parse(
     range: DateRange,
     source_timezone: Option<&crate::store::Timezone>,
 ) -> Result<Vec<Batch>> {
+    parse_impl(bytes, station, range, source_timezone, false)
+}
+/// Interpret the supplied zone only for unzoned labels, retaining explicit
+/// offsets and splitting time kinds into distinct native fragments.
+pub fn parse_with_timezone_default(
+    bytes: &[u8],
+    station: &str,
+    range: DateRange,
+    source_timezone: Option<&crate::store::Timezone>,
+) -> Result<Vec<Batch>> {
+    parse_impl(bytes, station, range, source_timezone, true)
+}
+fn parse_impl(
+    bytes: &[u8],
+    station: &str,
+    range: DateRange,
+    source_timezone: Option<&crate::store::Timezone>,
+    timezone_is_default: bool,
+) -> Result<Vec<Batch>> {
     let document = roxmltree::Document::parse(std::str::from_utf8(bytes)?)?;
     let mut builders = BTreeMap::new();
     let mut recognized = ["DataTable", "NewDataSet", "DocumentElement"]
@@ -42,14 +61,20 @@ pub fn parse(
         if !in_range(time, range)? {
             continue;
         }
-        let basis = crate::store::TimeBasis::from_label(time, source_timezone)?;
+        let aware = crate::store::time::parse_offset(time).is_ok();
+        let zone = if aware && timezone_is_default {
+            None
+        } else {
+            source_timezone
+        };
+        let basis = crate::store::TimeBasis::from_label(time, zone)?;
         for (field_name, variable, unit) in [
             ("Chuva", "rain", "mm"),
             ("Nivel", "level", "cm"),
             ("Vazao", "flow", "m3/s"),
         ] {
             let raw = field(field_name).unwrap_or("").trim();
-            let value = if raw.is_empty() {
+            let value = if raw.is_empty() || raw == "-" {
                 None
             } else {
                 Some(
@@ -58,9 +83,12 @@ pub fn parse(
                         .with_context(|| format!("invalid ANA {field_name}"))?,
                 )
             };
-            let builder = builders.entry(variable).or_insert_with(|| {
+            let builder = builders.entry((variable, aware)).or_insert_with(|| {
                 SeriesBuilder::new(
-                    &format!("ana/telemetry-xml/{station}/{variable}"),
+                    &format!(
+                        "ana/telemetry-xml/{station}/{variable}/{}",
+                        if aware { "offset" } else { "local" }
+                    ),
                     "ana",
                     "telemetry-xml",
                     station,
@@ -74,7 +102,21 @@ pub fn parse(
         }
     }
     ensure!(recognized, "unexpected ANA XML root");
-    builders.into_values().map(SeriesBuilder::finish).collect()
+    let mixed = builders
+        .keys()
+        .map(|key| key.1)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > 1;
+    builders
+        .into_values()
+        .map(|mut builder| {
+            if !mixed {
+                builder.dataset.id = builder.dataset.id.rsplit_once('/').unwrap().0.to_owned();
+            }
+            builder.finish()
+        })
+        .collect()
 }
 pub(crate) fn import_file(
     request: &crate::acquisition::Request,
@@ -95,16 +137,10 @@ pub(crate) fn import_file(
 
 pub(crate) fn fetch(
     request: &crate::acquisition::Request,
-    _path: &std::path::Path,
+    path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
-    visit_windows(request, |_, _, _, result| {
-        for batch in result? {
-            emit(batch)?;
-        }
-        Ok(())
-    })?;
-    Ok(Vec::new())
+    crate::acquisition::native::collect_fetch(request, path, emit)
 }
 
 pub(crate) fn bulk(
@@ -153,9 +189,10 @@ fn visit_windows(
     )
 }
 
-const ANA: &str = "https://telemetriaws1.ana.gov.br/serviceana.asmx/DadosHidrometeorologicos";
+pub(crate) const ANA: &str =
+    "https://telemetriaws1.ana.gov.br/serviceana.asmx/DadosHidrometeorologicos";
 const MAX_GRIB: u64 = 32 * 1024 * 1024;
-fn download_at(
+pub(crate) fn download_at(
     client: &reqwest::blocking::Client,
     endpoint: &str,
     station: &str,
@@ -176,6 +213,60 @@ fn download_at(
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     super::validate_stations(request)?;
     request.variables(&["rain", "level", "flow"])
+}
+
+pub(crate) fn visit_native(
+    route: crate::acquisition::native::NativeRoute<'_, '_>,
+) -> std::result::Result<(), crate::acquisition::StreamError> {
+    use crate::acquisition::native::{check_valid, failure, native_source};
+    use crate::acquisition::{SourceKind, StreamFailure};
+    let crate::acquisition::native::NativeRoute {
+        request,
+        options,
+        public,
+        endpoints,
+        sink,
+        ..
+    } = route;
+    validate(request).map_err(|e| failure(StreamFailure::Invalid, e))?;
+    check_valid(
+        !request.stations.is_empty(),
+        "ANA XML requires explicit stations",
+    )?;
+    let mut last = None;
+    for station in &request.stations {
+        for range in
+            crate::acquisition::common::windows::windows(request.range, options.window_days.into())
+        {
+            options.pace(last)?;
+            let bytes = download_at(
+                public,
+                &endpoints.ana,
+                station,
+                range.start,
+                range.end,
+                options.timeout,
+            )?;
+            last = Some(std::time::Instant::now());
+            let parse = if options.source_timezone_is_default {
+                parse_with_timezone_default
+            } else {
+                parse
+            };
+            let batches = parse(&bytes, station, range, request.source_timezone.as_ref())
+                .map_err(|e| failure(StreamFailure::Invalid, e))?;
+            sink(native_source(
+                request,
+                range,
+                format!("{station}/xml/{}-{}", range.start, range.end),
+                SourceKind::Data,
+                &bytes,
+                None,
+                batches,
+            )?)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

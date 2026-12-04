@@ -40,6 +40,27 @@ pub fn parse(
     range: DateRange,
     source_timezone: Option<&crate::store::Timezone>,
 ) -> Result<Vec<Batch>> {
+    parse_impl(bytes, station, product, range, source_timezone, false)
+}
+/// Interpret the supplied zone only for unzoned labels, retaining explicit
+/// offsets and splitting time kinds into distinct native fragments.
+pub fn parse_with_timezone_default(
+    bytes: &[u8],
+    station: &str,
+    product: BndmetProduct,
+    range: DateRange,
+    source_timezone: Option<&crate::store::Timezone>,
+) -> Result<Vec<Batch>> {
+    parse_impl(bytes, station, product, range, source_timezone, true)
+}
+fn parse_impl(
+    bytes: &[u8],
+    station: &str,
+    product: BndmetProduct,
+    range: DateRange,
+    source_timezone: Option<&crate::store::Timezone>,
+    timezone_is_default: bool,
+) -> Result<Vec<Batch>> {
     let payload: Value = serde_json::from_slice(bytes)?;
     let rows = payload
         .as_array()
@@ -47,7 +68,7 @@ pub fn parse(
         .or_else(|| payload.pointer("/data/data")?.as_array())
         .context("unexpected BNDMET schema")?;
     let variable = product.variable();
-    let mut builder: Option<SeriesBuilder> = None;
+    let mut builders = std::collections::BTreeMap::<bool, SeriesBuilder>::new();
     for row in rows {
         let (at, raw) = if let Some(pair) = row.as_array() {
             ensure!(pair.len() >= 2, "short BNDMET pair");
@@ -106,10 +127,19 @@ pub fn parse(
                     .context("invalid BNDMET value")?,
             )
         };
-        let basis = crate::store::TimeBasis::from_label(&time, source_timezone)?;
-        let builder = builder.get_or_insert_with(|| {
+        let aware = crate::store::time::parse_offset(&time).is_ok();
+        let zone = if aware && timezone_is_default {
+            None
+        } else {
+            source_timezone
+        };
+        let basis = crate::store::TimeBasis::from_label(&time, zone)?;
+        let builder = builders.entry(aware).or_insert_with(|| {
             SeriesBuilder::new(
-                &format!("inmet/bndmet/{station}/{variable}"),
+                &format!(
+                    "inmet/bndmet/{station}/{variable}/{}",
+                    if aware { "offset" } else { "local" }
+                ),
                 "inmet",
                 "bndmet",
                 station,
@@ -125,10 +155,21 @@ pub fn parse(
         });
         builder.push(&time, value)?;
     }
-    match builder {
-        None => Ok(Vec::new()),
-        Some(builder) => Ok(vec![builder.finish()?]),
-    }
+    let mixed = builders
+        .keys()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > 1;
+    builders
+        .into_values()
+        .map(|mut builder| {
+            if !mixed {
+                builder.dataset.id = builder.dataset.id.rsplit_once('/').unwrap().0.to_owned();
+            }
+            builder.finish()
+        })
+        .collect()
 }
 
 pub(crate) fn import_file(
@@ -161,16 +202,10 @@ pub(crate) fn import_file(
 
 pub(crate) fn fetch(
     request: &crate::acquisition::Request,
-    _path: &std::path::Path,
+    path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
-    visit_windows(request, |_, _, _, result| {
-        for batch in result? {
-            emit(batch)?;
-        }
-        Ok(())
-    })?;
-    Ok(Vec::new())
+    crate::acquisition::native::collect_fetch(request, path, emit)
 }
 
 pub(crate) fn bulk(
@@ -237,8 +272,8 @@ fn visit_windows(
     )
 }
 
-const BNDMET: &str = "https://api-bndmet.decea.mil.br/v1/estacoes";
-fn download_at(
+pub(crate) const BNDMET: &str = "https://api-bndmet.decea.mil.br/v1/estacoes";
+pub(crate) fn download_at(
     client: &reqwest::blocking::Client,
     endpoint: &str,
     key: &reqwest::header::HeaderValue,
@@ -265,6 +300,79 @@ fn download_at(
 }
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     request.variables(&["rain", "wind_speed", "wind_direction"])
+}
+
+pub(crate) fn visit_native(
+    route: crate::acquisition::native::NativeRoute<'_, '_>,
+) -> std::result::Result<(), crate::acquisition::StreamError> {
+    use crate::acquisition::native::{check_valid, failure, header, native_source};
+    use crate::acquisition::{SourceKind, StreamFailure};
+    let crate::acquisition::native::NativeRoute {
+        request,
+        options,
+        client,
+        endpoints,
+        sink,
+        ..
+    } = route;
+    validate(request).map_err(|e| failure(StreamFailure::Invalid, e))?;
+    check_valid(
+        !request.stations.is_empty(),
+        "BNDMET requires explicit stations",
+    )?;
+    let key = header(options.inmet_api_key, "INMET_API_KEY", "")?;
+    let mut last = None;
+    for station in &request.stations {
+        for range in
+            crate::acquisition::common::windows::windows(request.range, options.window_days.into())
+        {
+            for product in [
+                BndmetProduct::Rain,
+                BndmetProduct::Speed,
+                BndmetProduct::Direction,
+            ] {
+                if !request.variables.is_empty()
+                    && !request.variables.iter().any(|v| v == product.variable())
+                {
+                    continue;
+                }
+                options.pace(last)?;
+                let bytes = download_at(
+                    client,
+                    &endpoints.bndmet,
+                    &key,
+                    station,
+                    product.code(),
+                    range.start,
+                    range.end,
+                )?;
+                last = Some(std::time::Instant::now());
+                let parse = if options.source_timezone_is_default {
+                    parse_with_timezone_default
+                } else {
+                    parse
+                };
+                let batches = parse(
+                    &bytes,
+                    station,
+                    product,
+                    range,
+                    request.source_timezone.as_ref(),
+                )
+                .map_err(|e| failure(StreamFailure::Invalid, e))?;
+                sink(native_source(
+                    request,
+                    range,
+                    format!("{station}/{}/{}-{}", product.code(), range.start, range.end),
+                    SourceKind::Data,
+                    &bytes,
+                    None,
+                    batches,
+                )?)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

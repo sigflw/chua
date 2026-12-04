@@ -2,7 +2,7 @@
 use super::{AlignedTime, AlignmentOptions, TimeInterval, align_time, declared_cadence};
 use crate::store::{Axis, Block, Collection, Dataset, ObservationDay, Selection, Timezone};
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, Duration, FixedOffset};
+use chrono::{DateTime, Duration, FixedOffset, Timelike};
 use std::{
     collections::{BTreeMap, HashSet},
     io::Write,
@@ -55,6 +55,11 @@ pub struct TemporalOptions {
     pub source_step: Option<Duration>,
     pub timestamp_position: Option<TimestampPosition>,
     pub observation_day: Option<ObservationDay>,
+    /// Require usable interval support over the full output cell interval.
+    pub require_complete_intervals: bool,
+    /// Apply the caller's minute-label convention only when assigning point bins.
+    /// Original timestamps still determine ordering and remain in native data.
+    pub truncate_points_to_minute: bool,
 }
 impl TemporalOptions {
     pub fn new(window: TimeInterval, method: TemporalMethod) -> Self {
@@ -67,6 +72,8 @@ impl TemporalOptions {
             source_step: None,
             timestamp_position: None,
             observation_day: None,
+            require_complete_intervals: false,
+            truncate_points_to_minute: false,
         }
     }
 }
@@ -183,6 +190,7 @@ struct Engine<'a> {
     bin: usize,
     sums: Vec<f64>,
     weights: Vec<f64>,
+    covered_ns: Vec<f64>,
     previous_point: Option<DateTime<FixedOffset>>,
     previous_end: Option<DateTime<FixedOffset>>,
     previous: BTreeMap<i64, Previous>,
@@ -216,6 +224,7 @@ impl<'a> Engine<'a> {
             bin: 0,
             sums: vec![0.; frame],
             weights: vec![0.; frame],
+            covered_ns: vec![0.; frame],
             previous_point: None,
             previous_end: None,
             previous: BTreeMap::new(),
@@ -277,8 +286,11 @@ impl<'a> Engine<'a> {
             .sums
             .iter()
             .zip(&self.weights)
-            .map(|(sum, weight)| {
-                if *weight > 0. {
+            .zip(&self.covered_ns)
+            .map(|((sum, weight), covered)| {
+                if *weight > 0.
+                    && (!self.options.require_complete_intervals || *covered >= self.step_ns as f64)
+                {
                     Some(if self.options.method == TemporalMethod::Mean {
                         sum / weight
                     } else {
@@ -310,6 +322,7 @@ impl<'a> Engine<'a> {
         })?;
         self.sums.fill(0.);
         self.weights.fill(0.);
+        self.covered_ns.fill(0.);
         self.bin += 1;
         Ok(())
     }
@@ -338,6 +351,15 @@ impl<'a> Engine<'a> {
             "duplicate or unordered source point"
         );
         self.previous_point = Some(at);
+        ensure!(
+            !self.options.require_complete_intervals,
+            "complete interval support cannot be inferred from point samples"
+        );
+        let at = if self.options.truncate_points_to_minute {
+            at.with_second(0).unwrap().with_nanosecond(0).unwrap()
+        } else {
+            at
+        };
         if at <= self.options.window.start || at > self.options.window.end {
             return Ok(());
         }
@@ -390,6 +412,7 @@ impl<'a> Engine<'a> {
                 if let Some(v) = v {
                     self.sums[i] += v * self.scale * weight;
                     self.weights[i] += weight;
+                    self.covered_ns[i] += overlap;
                 }
             }
             offset = until;
@@ -653,4 +676,30 @@ pub fn visit_normalized(
     engine
         .context("selected datasets contain no readable coordinates")?
         .finish(&mut emit)
+}
+
+/// Normalize ordered native fragments without constructing a mutable Collection.
+/// The caller owns source selection and must supply one logical series in
+/// chronological order. Incompatible metadata, duplicate points and overlapping
+/// intervals fail through the same checks as collection normalization.
+pub struct TemporalNormalizer<'a> {
+    engine: Engine<'a>,
+}
+impl<'a> TemporalNormalizer<'a> {
+    pub fn new(dataset: &Dataset, axes: &[Axis], options: &'a TemporalOptions) -> Result<Self> {
+        Ok(Self {
+            engine: Engine::new(dataset, axes, options)?,
+        })
+    }
+    pub fn push(
+        &mut self,
+        dataset: &Dataset,
+        block: &Block,
+        mut emit: impl FnMut(NormalizedBlock) -> Result<()>,
+    ) -> Result<()> {
+        self.engine.consume(dataset, block, &mut emit)
+    }
+    pub fn finish(mut self, mut emit: impl FnMut(NormalizedBlock) -> Result<()>) -> Result<()> {
+        self.engine.finish(&mut emit)
+    }
 }

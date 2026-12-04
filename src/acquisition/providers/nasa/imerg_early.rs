@@ -1,7 +1,7 @@
 use crate::acquisition::Batch;
 use crate::acquisition::common::grib::{bbox_key, validate_bbox};
 use crate::acquisition::common::{
-    http::{ProviderError, check_status, credential, read_response, send},
+    http::{ProviderError, check_status, read_response, send},
     windows::windows,
 };
 use crate::store::{Axis, Block, Dataset};
@@ -17,7 +17,6 @@ use rust_hdf5::{
     H5Dataset, H5File, LinkClass, StorageLayout, format::messages::datatype::IeeeFormat,
 };
 use serde::Deserialize;
-use std::io::Write;
 use std::{collections::BTreeMap, path::Path};
 
 const RESOLUTION: f64 = 0.1;
@@ -304,32 +303,7 @@ pub(crate) fn fetch(
     path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
-    let client = crate::acquisition::common::http::client(10, 60, false)?;
-    let token = credential("EARTHDATA_TOKEN", "Bearer ")?;
-    let bbox = request.bbox.context("IMERG requires bbox")?;
-    // One day stays within the catalog's 2,000-entry page limit.
-    for range in windows(request.range, 1) {
-        let start = range.start.and_hms_opt(0, 0, 0).unwrap().and_utc();
-        let end = range
-            .end
-            .succ_opt()
-            .context("date overflow")?
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc();
-        let bytes = download_catalog(
-            &client,
-            &format!("{},{}", start.to_rfc3339(), end.to_rfc3339()),
-        )?;
-        for (time, granule) in parse_catalog(&bytes, start, end).map_err(anyhow::Error::msg)? {
-            let bytes = download_granule(&client, &granule.url, &token)?;
-            let mut file = tempfile::NamedTempFile::new_in(path)?;
-            file.write_all(&bytes)?;
-            emit(parse_file(file.path(), time, bbox)?)?;
-        }
-    }
-
-    Ok(Vec::new())
+    crate::acquisition::native::collect_fetch(request, path, emit)
 }
 pub(crate) fn import_file(
     request: &crate::acquisition::Request,
@@ -345,7 +319,7 @@ pub(crate) fn import_file(
     )?)?;
     Ok(Vec::new())
 }
-fn download_catalog(
+pub(crate) fn download_catalog(
     client: &reqwest::blocking::Client,
     temporal: &str,
 ) -> Result<Vec<u8>, ProviderError> {
@@ -363,7 +337,7 @@ fn download_catalog(
         16 * 1024 * 1024,
     )
 }
-fn download_granule(
+pub(crate) fn download_granule(
     client: &reqwest::blocking::Client,
     url: &Url,
     token: &reqwest::header::HeaderValue,
@@ -440,6 +414,67 @@ fn download_imerg(
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     request.reject_source_timezone()?;
     request.variables(&["precipitation_rate"])
+}
+
+pub(crate) fn visit_native(
+    route: crate::acquisition::native::NativeRoute<'_, '_>,
+) -> std::result::Result<(), crate::acquisition::StreamError> {
+    use crate::acquisition::native::{failure, header, native_source, with_file};
+    use crate::acquisition::{SourceKind, StreamFailure};
+    let crate::acquisition::native::NativeRoute {
+        request,
+        options,
+        client,
+        scratch,
+        sink,
+        ..
+    } = route;
+    validate(request).map_err(|e| failure(StreamFailure::Invalid, e))?;
+    let bbox = request
+        .bbox
+        .context("IMERG requires bbox")
+        .map_err(|e| failure(StreamFailure::Invalid, e))?;
+    let token = header(options.earthdata_token, "EARTHDATA_TOKEN", "Bearer ")?;
+    let mut last = None;
+    for range in windows(request.range, 1) {
+        options.pace(last)?;
+        let start = range.start.and_hms_opt(0, 0, 0).unwrap().and_utc();
+        let end = start + TimeDelta::days(1);
+        let bytes = download_catalog(
+            client,
+            &format!("{},{}", start.to_rfc3339(), end.to_rfc3339()),
+        )?;
+        last = Some(std::time::Instant::now());
+        let granules =
+            parse_catalog(&bytes, start, end).map_err(|e| failure(StreamFailure::Invalid, e))?;
+        sink(native_source(
+            request,
+            range,
+            format!("CMR/{start}/{end}"),
+            SourceKind::Catalog,
+            &bytes,
+            None,
+            vec![],
+        )?)?;
+        for (at, granule) in granules {
+            options.pace(last)?;
+            let bytes = download_granule(client, &granule.url, &token)?;
+            last = Some(std::time::Instant::now());
+            let batches = with_file(&bytes, scratch, |path| {
+                Ok(vec![parse_file(path, at, bbox)?])
+            })?;
+            sink(native_source(
+                request,
+                range,
+                granule.id,
+                SourceKind::Data,
+                &bytes,
+                None,
+                batches,
+            )?)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

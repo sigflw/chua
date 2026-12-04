@@ -5,7 +5,7 @@ use crate::acquisition::common::{
 use crate::acquisition::{Batch, Request};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
-use std::{io::Write, path::Path};
+use std::path::Path;
 
 const MAX_GRIB: u64 = 32 * 1024 * 1024;
 pub fn parse_file(path: &Path, bbox: [f64; 4]) -> Result<Vec<Batch>> {
@@ -32,7 +32,7 @@ pub(crate) fn import_file(
     }
     Ok(Vec::new())
 }
-fn forecast_leads() -> Vec<i64> {
+pub fn forecast_leads() -> Vec<i64> {
     (3..=240)
         .step_by(3)
         .chain((252..=384).step_by(12))
@@ -43,30 +43,10 @@ pub(crate) fn fetch(
     path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> Result<Vec<String>> {
-    let client = crate::acquisition::common::http::client(10, 120, true)?;
-    let cycle = request
-        .cycle
-        .context("forecast acquisition requires --cycle")?;
-    let bbox = request.bbox.context("forecast requires bbox")?;
-    for lead in forecast_leads() {
-        if !request
-            .range
-            .contains((cycle + chrono::Duration::hours(lead)).date_naive())
-        {
-            continue;
-        }
-        let bytes = download_at(&client, ENDPOINT, cycle, lead, bbox)?;
-        let mut file = tempfile::NamedTempFile::new_in(path)?;
-        file.write_all(&bytes)?;
-        for batch in parse_file(file.path(), bbox)? {
-            emit(batch)?;
-        }
-        std::thread::sleep(std::time::Duration::from_secs(10));
-    }
-    Ok(Vec::new())
+    crate::acquisition::native::collect_fetch(request, path, emit)
 }
-const ENDPOINT: &str = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl";
-fn download_at(
+pub(crate) const ENDPOINT: &str = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl";
+pub(crate) fn download_at(
     client: &reqwest::blocking::Client,
     endpoint: &str,
     cycle: DateTime<Utc>,
@@ -89,6 +69,22 @@ fn download_at(
         ("toplat", north.to_string()),
     ];
     read_response(send(client.get(endpoint).query(&query))?, MAX_GRIB)
+}
+
+pub(crate) fn visit_native(
+    route: crate::acquisition::native::NativeRoute<'_, '_>,
+) -> std::result::Result<(), crate::acquisition::StreamError> {
+    validate(route.request).map_err(|e| {
+        crate::acquisition::native::failure(crate::acquisition::StreamFailure::Invalid, e)
+    })?;
+    let endpoint = route.endpoints.noaa.clone();
+    crate::acquisition::native::forecast_native(
+        route,
+        forecast_leads(),
+        |client, cycle, lead, bbox| download_at(client, &endpoint, cycle, lead, bbox),
+        parse_file,
+        std::time::Duration::from_secs(10),
+    )
 }
 
 #[cfg(test)]

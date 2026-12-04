@@ -36,11 +36,8 @@ impl SeriesBuilder {
     pub(crate) fn push(&mut self, time: &str, value: Option<f64>) -> Result<()> {
         ensure!(value.is_none_or(f64::is_finite), "nonfinite measurement");
         let key = self.dataset.time_basis.key(time)?;
-        if let Some((old_time, old)) = self.rows.get(&key) {
-            ensure!(
-                old_time == time && *old == value,
-                "conflicting provider rows at {time}"
-            );
+        if let Some((_, old)) = self.rows.get(&key) {
+            ensure!(*old == value, "conflicting provider rows at {time}");
         }
         self.rows.insert(key, (time.into(), value));
         Ok(())

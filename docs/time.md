@@ -245,3 +245,17 @@ Omit `--output` to stream to stdout. File destinations
 must be outside the source collection; an existing destination is preserved and
 a new file appears only after successful normalization. An error can leave a
 partial stdout stream, with a nonzero exit status.
+
+`TemporalNormalizer` provides the same normalization checks incrementally over
+caller-owned native fragments, without a collection or a persistence authority.
+Push one logical series in chronological order, then call `finish` to emit the
+remaining bins. Incompatible units, grid axes, cycle or scientific metadata,
+duplicate points, and overlapping intervals fail.
+
+`TemporalOptions.require_complete_intervals` masks an output cell unless valid
+source support spans its full interval. This makes a missing IMERG half-hour
+contribution mask the corresponding hourly cell. It does not prove the presence
+of all requested source identities: the caller must still qualify complete
+acquisition coverage. `truncate_points_to_minute` applies an explicit minute-label
+convention only when assigning point samples to bins; source labels and values
+remain unchanged. The defaults retain partial-bin and original-time behavior.

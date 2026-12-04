@@ -17,6 +17,7 @@ encoding_rs = "0.8"
 httpdate = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "cookies", "rustls-tls", "json"] }
 ring = "0.17"
+sha2 = "0.10.9"
 roxmltree = "0.20"
 rust-hdf5 = { version = "=0.7.16", default-features = false, features = ["deflate", "threadsafe"] }
 terrio = { git = "https://github.com/opengeos/terrio", rev = "29fd6e78ba290e37e58aac16df61883e8ed4aed3", version = "0.8.0", default-features = false, features = ["grib"] }

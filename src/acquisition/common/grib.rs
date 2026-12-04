@@ -101,7 +101,10 @@ pub(crate) fn read(
                 && assembled.len() >= 29
                 && assembled[7] == 1
                 && assembled[12] == 255
-                && assembled[23] == 1,
+                && assembled[21] == 1
+                && assembled[23] == 1
+                && assembled[25] == 1
+                && assembled[9] == 1,
             "unsupported surface precipitation message"
         );
         validate(&assembled, get("GRIB_IDS")?)?;
@@ -114,7 +117,9 @@ pub(crate) fn read(
             .checked_add_signed(chrono::Duration::try_seconds(start).context("invalid GRIB lead")?)
             .context("GRIB lead outside timestamp range")?;
         ensure!(
-            start >= 0 && valid >= interval_start,
+            start >= 0
+                && valid >= interval_start
+                && assembled[26].checked_mul(3600) == Some((valid - interval_start).num_seconds()),
             "invalid GRIB interval"
         );
         let id = format!(
@@ -167,42 +172,79 @@ pub(crate) fn read(
 // Terrio exposes the first message's grid for all bands. Reject inconsistent grids
 // before reading them; otherwise later messages could be placed on wrong coordinates.
 fn validate_grids(path: &Path) -> Result<()> {
-    let bytes = std::fs::read(path)?;
-    let mut offset = 0;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut input = std::fs::File::open(path)?;
+    let length = input.metadata()?.len();
+    let mut offset = 0u64;
     let mut expected = None;
-    while offset < bytes.len() {
+    while offset < length {
+        ensure!(length - offset >= 20, "truncated GRIB2 message");
+        let mut header = [0u8; 16];
+        input.read_exact(&mut header)?;
         ensure!(
-            bytes.len() - offset >= 20
-                && &bytes[offset..offset + 4] == b"GRIB"
-                && bytes[offset + 7] == 2,
-            "expected GRIB2 message"
+            &header[..4] == b"GRIB" && header[7] == 2 && header[6] == 0,
+            "expected meteorological GRIB2 message"
         );
-        let size = usize::try_from(u64::from_be_bytes(
-            bytes[offset + 8..offset + 16].try_into()?,
-        ))?;
-        let end = offset.checked_add(size).context("GRIB size overflow")?;
-        ensure!(
-            size >= 20 && end <= bytes.len() && &bytes[end - 4..end] == b"7777",
-            "truncated GRIB2 message"
-        );
-        let mut p = offset + 16;
-        let mut found = false;
-        while p < end - 4 {
-            ensure!(p + 5 <= end - 4, "truncated GRIB section");
-            let n = u32::from_be_bytes(bytes[p..p + 4].try_into()?) as usize;
-            ensure!(n >= 5 && n <= end - 4 - p, "invalid GRIB section length");
-            if bytes[p + 4] == 3 {
-                let grid = bytes[p..p + n].to_vec();
-                if let Some(ref old) = expected {
-                    ensure!(*old == grid, "GRIB message grids disagree");
-                } else {
-                    expected = Some(grid);
-                }
-                found = true;
+        let size = u64::from_be_bytes(header[8..16].try_into()?);
+        let end = offset
+            .checked_add(size)
+            .filter(|end| size >= 20 && *end <= length)
+            .context("invalid GRIB2 message size")?;
+        let trailer = end - 4;
+        let mut position = offset + 16;
+        let mut grid = None;
+        let mut fields = 0usize;
+        let mut previous = 0u8;
+        let mut seen = 0u8;
+        while position < trailer {
+            ensure!(trailer - position >= 5, "truncated GRIB2 section header");
+            let mut section_header = [0u8; 5];
+            input.read_exact(&mut section_header)?;
+            let size = u64::from(u32::from_be_bytes(section_header[..4].try_into()?));
+            let section = section_header[4];
+            let next = position
+                .checked_add(size)
+                .filter(|next| size >= 5 && *next <= trailer)
+                .context("invalid GRIB2 section length")?;
+            ensure!(
+                (1..=7).contains(&section) && section > previous,
+                "unsupported GRIB2 section ordering or multi-field message"
+            );
+            previous = section;
+            seen |= 1 << section;
+            if section == 3 {
+                ensure!(
+                    (14..=1_048_576).contains(&size),
+                    "invalid GRIB2 grid section length"
+                );
+                let mut bytes = vec![0; size as usize];
+                bytes[..5].copy_from_slice(&section_header);
+                input.read_exact(&mut bytes[5..])?;
+                ensure!(
+                    u16::from_be_bytes([bytes[12], bytes[13]]) == 0,
+                    "unsupported forecast grid template"
+                );
+                grid = Some(bytes);
+            } else {
+                input.seek(SeekFrom::Start(next))?;
             }
-            p += n;
+            if section == 7 {
+                fields += 1;
+            }
+            position = next;
         }
-        ensure!(found && p == end - 4, "missing GRIB grid section");
+        let mut marker = [0u8; 4];
+        input.read_exact(&mut marker)?;
+        ensure!(
+            &marker == b"7777" && fields == 1 && previous == 7 && seen & 0b1111_1010 == 0b1111_1010,
+            "invalid GRIB2 trailer or field"
+        );
+        let grid = grid.context("missing GRIB2 grid section")?;
+        if let Some(ref old) = expected {
+            ensure!(*old == grid, "GRIB message grids disagree");
+        } else {
+            expected = Some(grid);
+        }
         offset = end;
     }
     ensure!(offset > 0, "empty GRIB file");
