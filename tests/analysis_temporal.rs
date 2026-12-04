@@ -956,3 +956,86 @@ fn normalized_cli_rejects_axis_names_that_conflict_with_csv_columns() {
         }
     }
 }
+
+#[test]
+fn independent_native_fragments_require_complete_cell_interval_support() {
+    use chua::analysis::TemporalNormalizer;
+    let mut dataset = dataset("mm/hr");
+    dataset
+        .attributes
+        .insert("interval_seconds".into(), "1800".into());
+    dataset
+        .attributes
+        .insert("timestamp_position".into(), "interval_start".into());
+    dataset.statistic = "mean".into();
+    let mut options = options(TemporalMethod::Integrate, 1);
+    options.output_units = Some("mm".into());
+    options.require_complete_intervals = true;
+    let first = Block {
+        times: vec!["2024-01-01T00:00:00Z".into()],
+        values: vec![Some(2.0)],
+        axes: vec![],
+    };
+    let second = Block {
+        times: vec!["2024-01-01T00:30:00Z".into()],
+        values: vec![None],
+        axes: vec![],
+    };
+    let mut engine = TemporalNormalizer::new(&dataset, &[], &options).unwrap();
+    let mut values = vec![];
+    engine
+        .push(&dataset, &first, |b| {
+            values.extend(b.values);
+            Ok(())
+        })
+        .unwrap();
+    engine
+        .push(&dataset, &second, |b| {
+            values.extend(b.values);
+            Ok(())
+        })
+        .unwrap();
+    engine
+        .finish(|b| {
+            values.extend(b.values);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(values, [None]);
+}
+
+#[test]
+fn minute_point_bins_keep_repeated_reading_weights_only_when_explicit() {
+    use chua::analysis::TemporalNormalizer;
+    let dataset = dataset("cm");
+    let mut opts = options(TemporalMethod::Mean, 2);
+    opts.allow_repeated_points = true;
+    opts.truncate_points_to_minute = true;
+    let first = block(&["2024-01-01T01:00:45Z"], vec![Some(-1.0)]);
+    let second = block(&["2024-01-01T01:00:45Z"], vec![Some(0.0)]);
+    let mut engine = TemporalNormalizer::new(&dataset, &[], &opts).unwrap();
+    let mut values = vec![];
+    engine
+        .push(&dataset, &first, |b| {
+            values.extend(b.values);
+            Ok(())
+        })
+        .unwrap();
+    engine
+        .push(&dataset, &second, |b| {
+            values.extend(b.values);
+            Ok(())
+        })
+        .unwrap();
+    engine
+        .finish(|b| {
+            values.extend(b.values);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(values, [Some(-0.5), None]);
+    opts.allow_repeated_points = false;
+    let mut engine = TemporalNormalizer::new(&dataset, &[], &opts).unwrap();
+    engine.push(&dataset, &first, |_| Ok(())).unwrap();
+    assert!(engine.push(&dataset, &second, |_| Ok(())).is_err());
+}

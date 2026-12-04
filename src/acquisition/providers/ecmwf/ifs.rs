@@ -10,14 +10,17 @@ use reqwest::{
     header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE},
 };
 use serde::Deserialize;
-use std::{io::Write, path::Path};
+use std::path::Path;
 const MAX_GRIB: u64 = 32 * 1024 * 1024;
 pub fn parse_file(path: &Path, bbox: [f64; 4]) -> Result<Vec<Batch>> {
     grib::read(path, bbox, "ecmwf", "ifs", "m", validate_parameter)
 }
 fn validate_parameter(values: &[i64], ids: &str) -> Result<()> {
     ensure!(
-        values[0] == 1 && values[1] == 193 && ids.contains("CENTER=98("),
+        values[0] == 1
+            && values[1] == 193
+            && ids.contains("CENTER=98(")
+            && ids.split_whitespace().any(|field| field == "LOCAL_TABLE=1"),
         "unexpected Ecmwf parameter"
     );
     Ok(())
@@ -36,7 +39,7 @@ pub(crate) fn import_file(
     }
     Ok(Vec::new())
 }
-fn forecast_leads() -> Vec<i64> {
+pub fn forecast_leads() -> Vec<i64> {
     (0..=144).step_by(3).chain((150..=360).step_by(6)).collect()
 }
 pub(crate) fn fetch(
@@ -44,34 +47,29 @@ pub(crate) fn fetch(
     path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> Result<Vec<String>> {
-    let client = crate::acquisition::common::http::client(10, 120, true)?;
-    let cycle = request
-        .cycle
-        .context("forecast acquisition requires --cycle")?;
-    let bbox = request.bbox.context("forecast requires bbox")?;
-    for lead in forecast_leads() {
-        if !request
-            .range
-            .contains((cycle + chrono::Duration::hours(lead)).date_naive())
-        {
-            continue;
-        }
-        let bytes = download_at(&client, ENDPOINT, cycle, lead)?;
-        let mut file = tempfile::NamedTempFile::new_in(path)?;
-        file.write_all(&bytes)?;
-        for batch in parse_file(file.path(), bbox)? {
-            emit(batch)?;
-        }
-    }
-    Ok(Vec::new())
+    crate::acquisition::native::collect_fetch(
+        request,
+        path,
+        emit,
+        std::time::Duration::from_secs(120),
+    )
 }
-const ENDPOINT: &str = "https://data.ecmwf.int/forecasts";
+pub(crate) const ENDPOINT: &str = "https://data.ecmwf.int/forecasts";
+#[cfg(test)]
 fn download_at(
     client: &reqwest::blocking::Client,
     endpoint: &str,
     cycle: DateTime<Utc>,
     lead: i64,
 ) -> Result<Vec<u8>, ProviderError> {
+    download_with_index(client, endpoint, cycle, lead).map(|(_, bytes)| bytes)
+}
+fn download_with_index(
+    client: &reqwest::blocking::Client,
+    endpoint: &str,
+    cycle: DateTime<Utc>,
+    lead: i64,
+) -> Result<(Vec<u8>, Vec<u8>), ProviderError> {
     let base = format!(
         "{}/{}/{}z/ifs/0p25/oper/{}-{lead}h-oper-fc",
         endpoint,
@@ -109,7 +107,7 @@ fn download_at(
             "ECMWF returned an incomplete byte range".into(),
         ));
     }
-    Ok(bytes)
+    Ok((index, bytes))
 }
 #[derive(Deserialize)]
 struct IndexField<'a> {
@@ -141,6 +139,44 @@ fn precipitation_range(index: &[u8]) -> Result<(u64, u64), ProviderError> {
         }
     }
     matched.ok_or_else(|| ProviderError::Invalid("ECMWF index has no surface tp field".into()))
+}
+
+pub(crate) fn visit_native(
+    route: crate::acquisition::native::NativeRoute<'_, '_>,
+) -> std::result::Result<(), crate::acquisition::StreamError> {
+    validate(route.request).map_err(|e| {
+        crate::acquisition::native::failure(crate::acquisition::StreamFailure::Invalid, e)
+    })?;
+    let endpoint = route.endpoints.ecmwf.clone();
+    let request = route.request;
+    let scratch = route.scratch;
+    let options = route.options;
+    crate::acquisition::native::forecast_native(
+        route,
+        forecast_leads(),
+        |client, cycle, lead, _| {
+            let (index, bytes) = download_with_index(client, &endpoint, cycle, lead)?;
+            let receipt = crate::acquisition::native::native_source(
+                request,
+                request.range,
+                format!("ecmwf/{}/+{lead}h.index", cycle.to_rfc3339()),
+                crate::acquisition::SourceKind::Catalog,
+                &index,
+                Some(lead),
+                vec![],
+            )?
+            .receipt;
+            let artifact =
+                crate::acquisition::SourceArtifact::from_bytes(&index, scratch, options)?;
+            Ok(crate::acquisition::native::DownloadedSource {
+                bytes,
+                supporting_receipts: vec![receipt],
+                source_artifacts: vec![artifact],
+            })
+        },
+        parse_file,
+        std::time::Duration::from_secs(0),
+    )
 }
 
 #[cfg(test)]

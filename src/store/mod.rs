@@ -72,6 +72,39 @@ pub struct Dataset {
     pub attributes: BTreeMap<String, String>,
 }
 
+/// Physical cell spacing retained even when a crop contains a single cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeographicSpacing {
+    pub longitude_degrees: f64,
+    pub latitude_degrees: f64,
+}
+
+impl Dataset {
+    pub fn geographic_spacing(&self) -> Result<Option<GeographicSpacing>> {
+        let longitude = self.attributes.get("longitude_spacing_degrees");
+        let latitude = self.attributes.get("latitude_spacing_degrees");
+        let (Some(longitude), Some(latitude)) = (longitude, latitude) else {
+            ensure!(
+                longitude.is_none() && latitude.is_none(),
+                "incomplete geographic spacing"
+            );
+            return Ok(None);
+        };
+        let spacing = GeographicSpacing {
+            longitude_degrees: longitude.parse()?,
+            latitude_degrees: latitude.parse()?,
+        };
+        ensure!(
+            spacing.longitude_degrees.is_finite()
+                && spacing.longitude_degrees > 0.0
+                && spacing.latitude_degrees.is_finite()
+                && spacing.latitude_degrees > 0.0,
+            "invalid geographic spacing"
+        );
+        Ok(Some(spacing))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Axis {
     pub name: String,

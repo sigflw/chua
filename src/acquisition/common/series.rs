@@ -36,14 +36,14 @@ impl SeriesBuilder {
     pub(crate) fn push(&mut self, time: &str, value: Option<f64>) -> Result<()> {
         ensure!(value.is_none_or(f64::is_finite), "nonfinite measurement");
         let key = self.dataset.time_basis.key(time)?;
-        if let Some((old_time, old)) = self.rows.get(&key) {
-            ensure!(
-                old_time == time && *old == value,
-                "conflicting provider rows at {time}"
-            );
+        if let Some((_, old)) = self.rows.get(&key) {
+            ensure!(*old == value, "conflicting provider rows at {time}");
         }
         self.rows.insert(key, (time.into(), value));
         Ok(())
+    }
+    pub(crate) fn contains_time(&self, time: &str) -> Result<bool> {
+        Ok(self.rows.contains_key(&self.dataset.time_basis.key(time)?))
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.rows.is_empty()
@@ -60,5 +60,26 @@ impl SeriesBuilder {
             dataset: self.dataset,
             block,
         })
+    }
+}
+
+/// The opt-in fallback zone also defines the provider request's calendar for
+/// absolute labels. Native labels and offsets remain unchanged.
+pub(crate) fn in_default_zone_range(
+    label: &str,
+    range: crate::acquisition::DateRange,
+    zone: Option<&crate::store::Timezone>,
+) -> Result<bool> {
+    if let (Ok(at), Some(zone)) = (crate::store::time::parse_offset(label), zone) {
+        zone.validate()?;
+        let date = match zone {
+            crate::store::Timezone::FixedOffset(seconds) => at
+                .with_timezone(&chrono::FixedOffset::east_opt(*seconds).unwrap())
+                .date_naive(),
+            crate::store::Timezone::Iana(zone) => at.with_timezone(zone).date_naive(),
+        };
+        Ok(range.contains(date))
+    } else {
+        crate::acquisition::common::windows::in_range(label, range)
     }
 }
