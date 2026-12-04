@@ -84,7 +84,9 @@ impl Intake<'_> {
         operation: impl FnOnce(&mut dyn FnMut(Batch) -> Result<()>) -> Result<Vec<String>>,
     ) -> Result<()> {
         let mut buffered: Option<Batch> = None;
-        let mut warnings = operation(&mut |batch| {
+        let mut committed = Vec::new();
+        let mut write_failed = false;
+        let result = operation(&mut |batch| {
             if !self.request.selected(&batch) {
                 return Ok(());
             }
@@ -98,11 +100,36 @@ impl Intake<'_> {
                     old.block.values.extend(batch.block.values);
                     return Ok(());
                 }
-                self.write(std::slice::from_ref(old))?;
+                if let Err(error) = self.write(std::slice::from_ref(old)) {
+                    write_failed = true;
+                    return Err(error);
+                }
+                committed.push(format!(
+                    "{} [{} through {}]",
+                    old.dataset.id,
+                    old.block.times[0],
+                    old.block.times.last().unwrap()
+                ));
             }
             buffered = Some(batch);
             Ok(())
-        })?;
+        });
+        let mut warnings = match result {
+            Ok(warnings) => warnings,
+            Err(err) if !committed.is_empty() && !write_failed => {
+                return self.issue(
+                    None,
+                    None,
+                    self.request.range,
+                    "failed",
+                    format!(
+                        "Grid read failed after publishing {}: {err:#}",
+                        committed.join(", ")
+                    ),
+                );
+            }
+            Err(err) => return Err(err),
+        };
         if let Some(batch) = buffered {
             self.write(&[batch])?;
         }
@@ -427,6 +454,10 @@ fn execute(
         Source::AnaTelemetry => providers::ana::telemetry_json::bulk(&mut intake, file)?,
         Source::InmetAutomatic => providers::inmet::automatic::bulk(&mut intake, file)?,
         Source::UnipluBr => providers::uniplu_br::bulk(&mut intake, file)?,
+        Source::Era5Icechunk => intake.grid(|emit| match file {
+            Some(file) => providers::ecmwf::era5_icechunk::import_file(request, file, emit),
+            None => providers::ecmwf::era5_icechunk::fetch(request, path, emit),
+        })?,
         Source::PardigNrt | Source::PardigLr => {
             intake.grid(|emit| {
                 providers::google::fetch_bulk(request, path, file, options.pardig_layout, emit)

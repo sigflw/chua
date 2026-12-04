@@ -112,6 +112,7 @@ pub(crate) fn bulk(
     file: Option<&std::path::Path>,
 ) -> Result<()> {
     let request = intake.request;
+    validate(request)?;
     if let Some(file) = file {
         let station = request.station()?;
         let variable = None;

@@ -170,39 +170,26 @@ async fn plan<T: ?Sized + AsyncReadableStorageTraits + 'static>(
             .is_some_and(|n| n <= 16 * 1024 * 1024),
         "PARDIG selected frame exceeds 16M cells"
     );
-    let metadata = serde_json::to_value(array.metadata())?;
-    let mut chunks = metadata["chunk_grid"]["configuration"]["chunk_shape"]
-        .as_array()
-        .context("PARDIG requires a regular Zarr v3 chunk grid")?
-        .iter()
-        .map(|v| {
-            v.as_u64()
-                .filter(|n| *n > 0)
-                .map(|n| n as usize)
-                .context("invalid chunk size")
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut chunks =
+        zarr::regular_chunks(&array)?.context("PARDIG requires a regular Zarr v3 chunk grid")?;
     if dims.len() == 2 {
         chunks.insert(0, 1);
     }
     ensure!(chunks.len() == 3, "invalid chunk dimensions");
-    let chunk_cells = chunks
-        .iter()
-        .try_fold(1usize, |n, c| n.checked_mul(*c))
-        .context("chunk size overflow")?;
+    let bytes = zarr::decoded_bytes(&chunks, 4).context("chunk size overflow")?;
     ensure!(
-        chunk_cells <= 128 * 1024 * 1024,
+        bytes <= 512 * 1024 * 1024,
         "PARDIG decoded chunk exceeds 512 MiB"
     );
-    let mut groups = Vec::new();
-    for (indices, size) in selected.iter().zip(&chunks) {
-        let mut group: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for (out, source) in indices.iter().enumerate() {
-            group.entry(source / size).or_default().push((*source, out));
-        }
-        groups.push(group);
-    }
-    let cost = groups.iter().map(|g| g.len() as u128).product::<u128>() * chunk_cells as u128 * 4;
+    let groups: Vec<_> = selected
+        .iter()
+        .zip(&chunks)
+        .map(|(indices, size)| zarr::group_indices(indices, *size))
+        .collect();
+    let cost = groups
+        .iter()
+        .try_fold(bytes as u128, |total, g| total.checked_mul(g.len() as u128))
+        .context("PARDIG decoded cost overflow")?;
     let mut attributes = BTreeMap::from([
         ("cadence_seconds".into(), "900".into()),
         ("step_type".into(), "instant".into()),
@@ -705,13 +692,39 @@ mod tests {
                 .build()?;
             let mut r = request();
             r.bbox = Some([0., 0., 0.1, 0.1]);
-            let p = plan(
-                Arc::new(AsyncObjectStore::new(store)),
+            let store = Arc::new(AsyncObjectStore::new(store));
+            let p = plan(store.clone(), &r, pardig_nrt::ROUTE).await?;
+            let definition = p.dataset.clone();
+            let n = read(p, dir.path(), &mut |_| Ok(())).await?;
+            assert_eq!(n, 1);
+            assert_eq!(
+                counts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(key, _)| key.starts_with("precipitation/c/"))
+                    .map(|(_, n)| n)
+                    .sum::<usize>(),
+                1
+            );
+            counts.lock().unwrap().clear();
+            // Exercise the generic reader used by ERA5 against the same HTTP store.
+            let mut frames = 0;
+            zarr::read_variable(
+                store,
+                "",
+                "precipitation",
                 &r,
-                pardig_nrt::ROUTE,
+                definition,
+                zarr::TimePolicy::Utc,
+                &mut |batch| {
+                    frames += batch.block.times.len();
+                    Ok(())
+                },
             )
             .await?;
-            read(p, dir.path(), &mut |_| Ok(())).await
+            assert_eq!(frames, 8);
+            Ok::<_, anyhow::Error>(n)
         });
         stopped.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(address);
