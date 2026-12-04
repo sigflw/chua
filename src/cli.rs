@@ -32,7 +32,46 @@ enum Command {
     },
     /// List indexed datasets and their source time ranges.
     #[command(alias = "status")]
-    List(Location),
+    List {
+        #[command(flatten)]
+        location: Location,
+        #[arg(long)]
+        files: bool,
+        #[arg(long, requires = "files")]
+        dataset: Option<String>,
+    },
+    /// Discover native station metadata without creating a collection.
+    Catalog {
+        #[arg(long)]
+        source: Source,
+        #[arg(long)]
+        start: NaiveDate,
+        #[arg(long)]
+        end: NaiveDate,
+        #[arg(long, value_delimiter = ',', default_value = "all")]
+        stations: Vec<String>,
+        #[command(flatten)]
+        filter: Regional,
+        #[arg(long, default_value = "runs/downloads")]
+        downloads: PathBuf,
+        #[arg(long)]
+        reuse_downloads: bool,
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Report native observation coverage without filling or resampling.
+    Coverage {
+        #[command(flatten)]
+        location: Location,
+        #[arg(long, default_value = "csv")]
+        format: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Read-only registry and NetCDF integrity checks.
+    Check(Location),
     /// Export a dataset selection (CSV is currently implemented).
     #[command(alias = "slice")]
     Export {
@@ -52,9 +91,56 @@ struct Location {
     collection: PathBuf,
 }
 #[derive(Args)]
+struct Regional {
+    #[arg(long, value_delimiter = ',')]
+    states: Vec<String>,
+    #[arg(long, value_delimiter = ',')]
+    networks: Vec<String>,
+    #[arg(long, value_delimiter = ',')]
+    catalog_ids: Vec<String>,
+    #[arg(long)]
+    max_cadence_seconds: Option<u32>,
+}
+impl Regional {
+    fn filter(&self) -> acquisition::StationFilter {
+        acquisition::StationFilter {
+            states: self.states.clone(),
+            networks: self.networks.clone(),
+            catalog_ids: self.catalog_ids.clone(),
+            max_cadence_seconds: self.max_cadence_seconds,
+        }
+    }
+}
+#[derive(Args)]
+struct Bulk {
+    #[command(flatten)]
+    regional: Regional,
+    #[arg(long)]
+    reuse_downloads: bool,
+    #[arg(long, default_value = "continue")]
+    on_error: acquisition::ErrorPolicy,
+    #[arg(long, default_value = "auto")]
+    pardig_layout: acquisition::PardigLayout,
+    /// Write/replace acquisition, coverage, station and NetCDF file reports.
+    #[arg(long)]
+    report_dir: Option<PathBuf>,
+}
+impl Bulk {
+    fn options(&self) -> acquisition::AcquisitionOptions {
+        acquisition::AcquisitionOptions {
+            filter: self.regional.filter(),
+            on_error: self.on_error,
+            reuse_downloads: self.reuse_downloads,
+            pardig_layout: self.pardig_layout,
+        }
+    }
+}
+#[derive(Args)]
 struct Intake {
     #[command(flatten)]
     location: Location,
+    #[command(flatten)]
+    bulk: Bulk,
     #[arg(long)]
     source: Source,
     #[arg(long, value_delimiter = ',', default_value = "all")]
@@ -243,6 +329,84 @@ fn collection_for_intake(path: &std::path::Path) -> Result<Collection> {
         Collection::create(path)
     }
 }
+#[derive(serde::Serialize)]
+struct CatalogRow<'a> {
+    provider: &'a str,
+    code: &'a str,
+    name: Option<&'a str>,
+    state: Option<&'a str>,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+    catalog_id: Option<&'a str>,
+    network: Option<&'a str>,
+    cadence_seconds: Option<u32>,
+    first: Option<&'a str>,
+    last: Option<&'a str>,
+}
+fn write_table<T: serde::Serialize>(
+    rows: &[T],
+    format: &str,
+    output: Option<&std::path::Path>,
+) -> Result<()> {
+    ensure!(matches!(format, "csv" | "json"), "use csv or json");
+    let mut writer: Box<dyn std::io::Write> = if let Some(path) = output {
+        Box::new(File::create(path)?)
+    } else {
+        Box::new(std::io::stdout().lock())
+    };
+    if format == "json" {
+        serde_json::to_writer_pretty(&mut writer, rows)?;
+        writer.write_all(b"\n")?;
+    } else {
+        let mut csv = csv::Writer::from_writer(writer);
+        for row in rows {
+            csv.serialize(row)?;
+        }
+        csv.flush()?;
+    }
+    Ok(())
+}
+fn report_acquisition(
+    collection: &Collection,
+    report: &acquisition::Report,
+    dir: Option<&std::path::Path>,
+) -> Result<()> {
+    if let Some(dir) = dir {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(
+            dir.join("acquisition.json"),
+            serde_json::to_vec_pretty(report)?,
+        )?;
+        write_table(&report.issues, "csv", Some(&dir.join("issues.csv")))?;
+        write_table(
+            &collection.files(None)?,
+            "csv",
+            Some(&dir.join("files.csv")),
+        )?;
+        write_table(
+            &chua::analysis::coverage(collection, &Default::default())?,
+            "csv",
+            Some(&dir.join("coverage.csv")),
+        )?;
+        let mut stations: BTreeMap<_, _> = BTreeMap::new();
+        for entry in collection.list()? {
+            if let Some(s) = entry.dataset.station {
+                stations.insert((s.provider.clone(), s.code.clone()), s);
+            }
+        }
+        write_table(
+            &stations.into_values().collect::<Vec<_>>(),
+            "csv",
+            Some(&dir.join("stations.csv")),
+        )?;
+    }
+    println!("{}", serde_json::to_string_pretty(report)?);
+    ensure!(
+        !report.has_failures(),
+        "some acquisition units failed; unaffected NetCDF results were retained (see report)"
+    );
+    Ok(())
+}
 pub fn run() -> Result<()> {
     match Cli::parse().command {
         Command::Init(location) => {
@@ -252,20 +416,102 @@ pub fn run() -> Result<()> {
         Command::Fetch(intake) => {
             let mut collection = collection_for_intake(&intake.location.collection)?;
             let request = intake.request(&collection)?;
-            let report = acquisition::fetch(&mut collection, &request, &intake.downloads)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            let report = acquisition::fetch_with_options(
+                &mut collection,
+                &request,
+                &intake.downloads,
+                &intake.bulk.options(),
+            )?;
+            report_acquisition(&collection, &report, intake.bulk.report_dir.as_deref())?;
         }
         Command::Import { intake, file } => {
             let mut collection = collection_for_intake(&intake.location.collection)?;
             let request = intake.request(&collection)?;
-            let report = acquisition::import_file(&mut collection, &request, &file)
-                .with_context(|| format!("importing {}", file.display()))?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            let report = acquisition::import_with_options(
+                &mut collection,
+                &request,
+                &file,
+                &intake.downloads,
+                &intake.bulk.options(),
+            )
+            .with_context(|| format!("importing {}", file.display()))?;
+            report_acquisition(&collection, &report, intake.bulk.report_dir.as_deref())?;
         }
-        Command::List(location) => println!(
-            "{}",
-            serde_json::to_string_pretty(&Collection::open(location.collection)?.list()?)?
-        ),
+        Command::List {
+            location,
+            files,
+            dataset,
+        } => {
+            let c = Collection::open(location.collection)?;
+            if files {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&c.files(dataset.as_deref())?)?
+                );
+            } else {
+                println!("{}", serde_json::to_string_pretty(&c.list()?)?);
+            }
+        }
+        Command::Catalog {
+            source,
+            start,
+            end,
+            stations,
+            filter,
+            downloads,
+            reuse_downloads,
+            format,
+            output,
+        } => {
+            let mut request = Request::new(source, DateRange::new(start, end)?);
+            request.stations = selection(&stations)?;
+            let options = acquisition::AcquisitionOptions {
+                filter: filter.filter(),
+                reuse_downloads,
+                ..Default::default()
+            };
+            let rows = acquisition::discover_stations(&request, &downloads, &options)?;
+            let flat: Vec<_> = rows
+                .iter()
+                .map(|r| CatalogRow {
+                    provider: &r.station.provider,
+                    code: &r.station.code,
+                    name: r.station.name.as_deref(),
+                    state: r.station.uf.as_deref(),
+                    latitude: r.station.latitude,
+                    longitude: r.station.longitude,
+                    catalog_id: r.catalog_id.as_deref(),
+                    network: r.network.as_deref(),
+                    cadence_seconds: r.cadence_seconds,
+                    first: r.first.as_deref(),
+                    last: r.last.as_deref(),
+                })
+                .collect();
+            if format == "json" {
+                write_table(&rows, &format, output.as_deref())?;
+            } else {
+                write_table(&flat, &format, output.as_deref())?;
+            }
+        }
+        Command::Coverage {
+            location,
+            format,
+            output,
+        } => {
+            let rows = chua::analysis::coverage(
+                &Collection::open(location.collection)?,
+                &Default::default(),
+            )?;
+            write_table(&rows, &format, output.as_deref())?;
+        }
+        Command::Check(location) => {
+            let report = Collection::open(location.collection)?.check()?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            ensure!(
+                report.errors.is_empty(),
+                "collection integrity check failed"
+            );
+        }
         Command::Export {
             window,
             format,

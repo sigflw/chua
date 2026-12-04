@@ -29,7 +29,7 @@ impl FromStr for Source {
     fn from_str(s: &str) -> Result<Self> {
         Ok(match s {
             "ana-conventional" => Self::AnaConventional,
-            "ana-telemetry" => Self::AnaTelemetry,
+            "ana-telemetry" | "ana-hidroweb" => Self::AnaTelemetry,
             "ana-xml" => Self::AnaXml,
             "inmet-automatic" => Self::InmetAutomatic,
             "bndmet" => Self::Bndmet,
@@ -121,6 +121,18 @@ pub struct Report {
     pub batches: usize,
     pub samples: usize,
     pub warnings: Vec<String>,
+    pub issues: Vec<super::AcquisitionIssue>,
+    pub values: usize,
+    pub files_written: usize,
+    pub netcdf_directory: Option<std::path::PathBuf>,
+}
+impl Report {
+    /// Empty responses and selection exclusions are not acquisition failures.
+    pub fn has_failures(&self) -> bool {
+        self.issues
+            .iter()
+            .any(|i| i.outcome == super::AcquisitionOutcome::Failed)
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct DateRange {

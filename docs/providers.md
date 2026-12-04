@@ -1,5 +1,11 @@
 # Provider acquisition
 
+The CLI uses the [regional bulk acquisition](regional-acquisition.md) options
+entry points: station/state/network/cadence selection, retained inputs, typed
+per-unit failures, and coverage/integrity reports. Existing `fetch` and
+`import_file` library functions remain strict/incremental. `ana-hidroweb` aliases
+`ana-telemetry`; source dataset identities are unchanged.
+
 `fetch --source SOURCE` downloads into a collection. `import --source SOURCE
 --file PATH` uses the same parsers on retained provider files. Both accept
 `--stations`, `--variables`, `--start`, `--end` and `--collection`. A comma-separated
@@ -91,8 +97,11 @@ warning, and archives containing no supported product fail.
 Serial request windows are bounded: ANA XML/BNDMET use 30-day windows,
 HidroWeb telemetry uses 365-day windows with one-day remote padding, ONS uses
 monthly CSVs, IMERG catalogs one UTC day at a time, and forecasts use explicit
-provider lead schedules. INMET annual downloads are streamed to temporary files;
-station CSVs are parsed one at a time. There is no persisted HTTP history,
+provider lead schedules. The CLI and options-based library workflow retain
+complete native station inputs for explicit reuse and validate station units
+before publication; see [regional acquisition](regional-acquisition.md).
+The older INMET `fetch` entry point streams annual downloads to temporary files
+and parses station CSVs one at a time. There is no persisted HTTP history,
 acquisition coverage or retry checkpoint. Earlier completed batches remain when
 a later transfer fails, and rerunning the request replaces matching samples.
 

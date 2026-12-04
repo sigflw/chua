@@ -25,8 +25,15 @@ measurements become missing values; zero remains zero. Verified legacy
 YYYY-MM-DD / HH:MM and modern YYYY/MM/DD / HHMM UTC forms are supported.
 Unknown nonempty source columns, duplicate mappings and malformed rows fail.
 The parser bounds CSV records and decompression and reads ZIP members without
-extracting them. Annual downloads are streamed into temporary files under the
-caller's download directory and removed on completion or error.
+extracting them. The CLI and `fetch_with_options` retain complete annual ZIPs
+under `DOWNLOADS/inmet/`; `--reuse-downloads` opts into reusing them. Station
+headers are inspected before decoding observations, so `--states` and explicit
+station selections skip unrelated CSVs. INMET automatic stations declare an
+hourly cadence. Each selected station CSV is validated before publication;
+the default error policy reports a rejected station and continues with others.
+The older `fetch` library entry point uses temporary annual downloads and strict,
+incremental publication. See [regional acquisition](regional-acquisition.md)
+for selection, error handling and reports.
 
 A station may be absent from some annual archives. Selection across a multi-year
 fetch is checked across the requested archives; a valid station CSV with no

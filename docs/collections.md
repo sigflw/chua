@@ -40,6 +40,22 @@ random suffix or checksum. Replacement installs a new named file before its
 registry transaction commits, then removes superseded files. Occupied unrelated
 files are preserved.
 
+## Inspection and batched publication
+
+`Collection::files(Some(dataset_id))` lists indexed NetCDF paths and native bounds;
+`None` selects all datasets. Paths are relative to the collection root.
+`Collection::check()` performs read-only registry and artifact validation and
+reports missing, inconsistent or unindexed files. `analysis::coverage` streams
+native sample/value, missing/zero and interval statistics.
+
+`append_many` durably publishes multiple dataset/block pairs in one transaction,
+with the same ordered replacement behavior as sequential `append` calls. It
+returns the number of installed files. NetCDF finalization avoids redundant
+syncs; each completed file is synced before installation and affected directories
+are synced before registry commit. Failed cohorts roll back and remove their
+new files, preserving previously committed artifacts. Acquisition coalesces
+bounded source blocks before invoking this writer. The schema is unchanged.
+
 ## Dataset and block APIs
 
 ```rust,no_run

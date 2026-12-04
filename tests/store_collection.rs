@@ -229,3 +229,53 @@ fn empty_slices_preserve_selected_coordinates_and_validate_axes() {
     };
     assert_eq!(c.read(&d.id, &empty_axis).unwrap().shape(), [1, 0]);
 }
+
+#[test]
+fn append_many_rolls_back_all_changes_and_reuses_full_precision_keys() {
+    let dir = directory();
+    let mut c = Collection::create(dir.path()).unwrap();
+    let d = dataset();
+    let original = block(&["2024-01-01T00:00:00.000Z"], vec![Some(7.)]);
+    c.append(&d, &original).unwrap();
+    let incoming = block(
+        &["2024-01-01T00:00:00.000Z", "2024-01-01T00:00:00.003Z"],
+        vec![None, Some(0.)],
+    );
+    let mut bad = d.clone();
+    bad.units = "incompatible".into();
+    assert!(c.append_many([(&d, &incoming), (&bad, &incoming)]).is_err());
+    assert_eq!(c.read(&d.id, &Default::default()).unwrap(), original);
+    assert!(c.check().unwrap().errors.is_empty());
+    c.append_many([(&d, &incoming)]).unwrap();
+    assert_eq!(c.read(&d.id, &Default::default()).unwrap(), incoming);
+    assert_eq!(c.files(Some(&d.id)).unwrap().len(), 1);
+    assert!(c.check().unwrap().errors.is_empty());
+    let unindexed = dir.path().join("data/leftover.tmp");
+    std::fs::write(&unindexed, b"incomplete").unwrap();
+    assert!(
+        c.check()
+            .unwrap()
+            .errors
+            .iter()
+            .any(|s| s.contains("unindexed"))
+    );
+    assert!(
+        unindexed.exists(),
+        "read-only inspection must not remove user files"
+    );
+}
+
+#[test]
+fn integrity_check_detects_corrupt_numeric_index_bounds_without_repairing_them() {
+    let dir = directory();
+    let mut c = Collection::create(dir.path()).unwrap();
+    let d = dataset();
+    c.append(&d, &block(&["2024-01-01T00:00:00.003Z"], vec![Some(0.)]))
+        .unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("registry.sqlite")).unwrap();
+    db.execute("UPDATE artifact SET first=first-1", []).unwrap();
+    let report = c.check().unwrap();
+    assert_eq!(report.checked_files, 1);
+    assert!(report.errors.iter().any(|e| e.contains("numeric bounds")));
+    assert_eq!(c.check().unwrap().errors, report.errors);
+}

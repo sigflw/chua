@@ -24,7 +24,7 @@ pub(super) struct Route {
     pub last_archive_year: i32,
     pub live_prefix: Option<&'static str>,
 }
-fn validate(route: Route, request: &Request) -> Result<()> {
+pub(super) fn validate(route: Route, request: &Request) -> Result<()> {
     request.reject_source_timezone()?;
     grib::validate_bbox(request.bbox.context("PARDIG requires bbox")?)?;
     ensure!(
@@ -54,7 +54,7 @@ fn validate(route: Route, request: &Request) -> Result<()> {
     }
     Ok(())
 }
-fn paths(route: Route, request: &Request) -> impl Iterator<Item = String> + '_ {
+pub(super) fn paths(route: Route, request: &Request) -> impl Iterator<Item = String> + '_ {
     let archive =
         (request.range.start.year() <= route.last_archive_year).then(|| route.archive.to_owned());
     let first = request
@@ -71,7 +71,7 @@ fn paths(route: Route, request: &Request) -> impl Iterator<Item = String> + '_ {
     });
     archive.into_iter().chain(live)
 }
-fn cloud_error(error: &object_store::Error) -> &'static str {
+pub(super) fn cloud_error(error: &object_store::Error) -> &'static str {
     match error {
         object_store::Error::NotFound { .. } => "not found (404)",
         object_store::Error::PermissionDenied { .. } => "permission denied (403)",

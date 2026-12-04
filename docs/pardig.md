@@ -1,5 +1,13 @@
 # Google PARDIG precipitation
 
+The CLI and `fetch_with_options` support `--pardig-layout auto|spatial|timeseries`
+for historical archives. Auto estimates intersecting decoded chunk volume. The
+new reader retrieves each selected data chunk once and uses bounded float32 disk
+staging before emitting temporal blocks. Local native Zarr imports use the same
+chunk-wise reader. Legacy direct route entry points retain the reader described
+below. See [regional acquisition](regional-acquisition.md) for controls and
+resource/error behavior.
+
 `pardig-nrt` (also `pardig`) and `pardig-lr` read Google's native Zarr v3
 precipitation arrays directly into canonical collections. Both routes require
 `--bbox west,south,east,north`, expressed in conventional -180..180 longitude.

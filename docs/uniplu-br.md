@@ -16,12 +16,22 @@ chua import --source uniplu-br --collection runs/uniplu-sample \
 
 Imports accept the outer ZIP, a state/year ZIP, or a directory containing the
 two extracted Parquet tables. Downloads stream the full approximately 1.63 GB
-publication to disk; date filters skip irrelevant outer ZIP years before
-extracting or decoding their Parquet tables. No Python runtime, CSV conversion,
+publication to disk; date and state filters skip irrelevant outer ZIP members
+before extracting or decoding their Parquet tables. No Python runtime, CSV conversion,
 or national in-memory table is used. Temporary ZIP members go to `runs/uniplu-br`;
 only one selected state/year is extracted at a time. Parquet decodes native row
 groups into record batches of at most 4,096 rows, and emits at most 4,096 samples
 per block. Individual extracted archive members are limited to 4 GiB.
+
+The CLI and `fetch_with_options` retain the complete release ZIP under the
+download directory, with reuse enabled explicitly by `--reuse-downloads`.
+`--states`, `--networks` and `--max-cadence-seconds` intersect with explicit
+station selections. Selected observations are spooled on disk to detect
+conflicting timestamps across row groups before publishing a station. The
+default policy reports a rejected station and continues with unaffected ones;
+identical duplicate observations are accepted. The older `fetch` and
+`import_file` library entry points retain strict, incremental behavior. See
+[regional acquisition](regional-acquisition.md) for commands and reports.
 
 `rain_mm` (millimetres, statistic `as_published`) is the sole variable. Empty
 station selection imports every published gauge; explicit `--stations` selects

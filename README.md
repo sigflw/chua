@@ -12,6 +12,11 @@ into an operation timezone, aggregate observations into hourly bins, round water
 levels, or apply local edits. It keeps current provider data, with no checksum,
 provenance, request-history or revision system.
 
+The data contract is standalone **NetCDF-4 files** under `<collection>/data/`;
+`registry.sqlite` is their auxiliary discovery index. Use `list --files` to list
+NetCDF paths. Regional acquisition, source-unit failure reports, coverage and
+integrity checks are described in [regional bulk acquisition](docs/regional-acquisition.md).
+
 ## Use a collection
 
 An offline example using a retained provider fixture:
@@ -63,7 +68,7 @@ requiring an explicit observation-day definition for dates. See
 | Source argument | Provider data |
 | --- | --- |
 | `ana-conventional` | HidroWeb conventional ZIP/CSV: daily rain, level, flow |
-| `ana-telemetry` | HidroWeb telemetry catalog and JSON measurements |
+| `ana-hidroweb`, `ana-telemetry` | HidroWeb catalog and bulk telemetry JSON exports |
 | `ana-xml` | ANA telemetry web-service XML measurements |
 | `inmet-automatic` | INMET automatic annual ZIP/CSV, 17 variables |
 | `bndmet` | BNDMET rain, wind speed and wind direction |

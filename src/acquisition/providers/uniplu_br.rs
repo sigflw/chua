@@ -486,6 +486,256 @@ pub fn fetch(
     fetch_url(r, path, URL, emit)
 }
 
+fn catalog_tables(info: &Path) -> Result<Vec<crate::acquisition::CatalogEntry>> {
+    let mut entries = Vec::new();
+    for batch in batches(info)? {
+        let b = batch?;
+        for i in 0..b.num_rows() {
+            let mut station = crate::store::Station::new("uniplu-br", text(&b, "gauge_code", i)?);
+            station.municipality = optional_text(&b, "city", i)?;
+            station.uf = optional_text(&b, "state", i)?;
+            station.latitude = number(&b, "lat", i)?;
+            station.longitude = number(&b, "long", i)?;
+            station.elevation_m = number(&b, "elevation", i)?;
+            entries.push(crate::acquisition::CatalogEntry {
+                station,
+                catalog_id: None,
+                network: Some(text(&b, "network", i)?),
+                cadence_seconds: text(&b, "time_step", i)?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .and_then(|n| n.checked_mul(60)),
+                first: None,
+                last: None,
+            });
+        }
+    }
+    Ok(entries)
+}
+fn visit_tables(
+    request: &Request,
+    options: &crate::acquisition::AcquisitionOptions,
+    path: &Path,
+    scratch: &Path,
+    visit: &mut dyn FnMut(&Path, &Path) -> Result<()>,
+) -> Result<()> {
+    if path.is_dir() {
+        return visit(
+            &path.join("table_info.parquet"),
+            &path.join("table_data.parquet"),
+        );
+    }
+    let mut zip = zip::ZipArchive::new(File::open(path)?)?;
+    let info = zip
+        .file_names()
+        .position(|n| n.ends_with("table_info.parquet"));
+    let data = zip
+        .file_names()
+        .position(|n| n.ends_with("table_data.parquet"));
+    if let (Some(info), Some(data)) = (info, data) {
+        let temp = tempfile::tempdir_in(scratch)?;
+        let i = temp.path().join("table_info.parquet");
+        let d = temp.path().join("table_data.parquet");
+        unpack_member(&mut zip, info, &i)?;
+        unpack_member(&mut zip, data, &d)?;
+        return visit(&i, &d);
+    }
+    ensure!(
+        info.is_none() && data.is_none(),
+        "incomplete Parquet table pair"
+    );
+    ensure!(
+        zip.file_names().any(|n| n.ends_with(".zip")),
+        "not a UNIPLU-BR archive"
+    );
+    for i in 0..zip.len() {
+        let name = zip.by_index(i)?.name().to_string();
+        if !name.ends_with(".zip") || !year_selected(request, &name) {
+            continue;
+        }
+        let state = Path::new(&name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.rsplit_once('_'))
+            .map(|(s, _)| s);
+        if !options.filter.states.is_empty()
+            && !state.is_some_and(|state| {
+                options.filter.states.iter().any(|s| {
+                    crate::acquisition::state_code(s) == crate::acquisition::state_code(state)
+                })
+            })
+        {
+            continue;
+        }
+        let temp = tempfile::tempdir_in(scratch)?;
+        let nested = temp.path().join("state-year.zip");
+        unpack_member(&mut zip, i, &nested)?;
+        let child = zip::ZipArchive::new(File::open(&nested)?)?;
+        ensure!(
+            child
+                .file_names()
+                .any(|n| n.ends_with("table_data.parquet")),
+            "nested UNIPLU-BR archive has no data table"
+        );
+        visit_tables(request, options, &nested, scratch, visit)?;
+    }
+    Ok(())
+}
+fn retained(path: &Path, reuse: bool) -> Result<std::path::PathBuf> {
+    let file = path.join("uniplu-br-v1.zip");
+    crate::acquisition::bulk::download(URL, &file, reuse, 4 * 1024 * 1024 * 1024)?;
+    Ok(file)
+}
+pub(crate) fn discover(
+    request: &Request,
+    path: &Path,
+    options: &crate::acquisition::AcquisitionOptions,
+) -> Result<Vec<crate::acquisition::CatalogEntry>> {
+    let input = retained(path, options.reuse_downloads)?;
+    let mut entries = Vec::new();
+    visit_tables(request, options, &input, path, &mut |info, _| {
+        entries.extend(catalog_tables(info)?);
+        Ok(())
+    })?;
+    // Different published cadence/metadata entries remain visible to callers.
+    Ok(entries)
+}
+pub(crate) fn bulk(
+    intake: &mut crate::acquisition::bulk::Intake<'_>,
+    file: Option<&Path>,
+) -> Result<()> {
+    let request = intake.request;
+    validate(request)?;
+    let input = if let Some(file) = file {
+        file.to_path_buf()
+    } else {
+        retained(intake.downloads, intake.options.reuse_downloads)?
+    };
+    let options = intake.options;
+    let scratch = intake.downloads;
+    let mut found = std::collections::BTreeSet::new();
+    visit_tables(request, options, &input, scratch, &mut |info, data| {
+        let catalog = catalog_tables(info)?;
+        found.extend(catalog.iter().map(|e| e.station.code.clone()));
+        let selected: std::collections::BTreeSet<_> = catalog
+            .iter()
+            .filter(|e| {
+                (request.stations.is_empty() || request.stations.contains(&e.station.code))
+                    && options.filter.matches_catalog(e)
+            })
+            .map(|e| e.station.code.clone())
+            .collect();
+        if selected.is_empty() {
+            intake.issue(
+                None,
+                None,
+                request.range,
+                "empty",
+                "no UNIPLU station metadata matches selection",
+            )?;
+            return Ok(());
+        }
+        let reader = batches(data)?;
+        let schema = reader.schema();
+        let dtype = schema.field_with_name("datetime")?.data_type();
+        let mut gauges = BTreeMap::new();
+        let mut failed = BTreeMap::new();
+        for code in &selected {
+            let mut one = request.clone();
+            one.stations = vec![code.clone()];
+            match metadata(&one, info, dtype) {
+                Ok(g) => gauges.extend(g),
+                Err(e) => {
+                    failed.insert(code.clone(), format!("{e:#}"));
+                }
+            }
+        }
+        let mut stage = crate::acquisition::bulk::Stage::new(scratch)?;
+        for batch in reader {
+            let b = batch?;
+            let mut builders = BTreeMap::<String, SeriesBuilder>::new();
+            for i in 0..b.num_rows() {
+                let code = text(&b, "gauge_code", i)?;
+                let Some(gauge) = gauges.get(&code) else {
+                    continue;
+                };
+                if failed.contains_key(&code) {
+                    continue;
+                }
+                let parsed = (|| -> Result<()> {
+                    let (label, basis, date) = time(&b, i, gauge.utc)?;
+                    if !request.range.contains(date) {
+                        return Ok(());
+                    }
+                    let builder = builders.entry(code.clone()).or_insert_with(|| {
+                        let mut builder = SeriesBuilder::new(
+                            "unused",
+                            "uniplu-br",
+                            "unused",
+                            &code,
+                            "rain_mm",
+                            "mm",
+                            "as_published",
+                            basis.clone(),
+                        );
+                        builder.dataset = gauge.dataset.clone();
+                        builder.dataset.time_basis = basis.clone();
+                        builder
+                            .dataset
+                            .product
+                            .push_str(&format!(";time={}", basis.kind()));
+                        builder.dataset.id = format!(
+                            "uniplu-br/{}/{}/rain_mm",
+                            builder.dataset.product,
+                            component(&code)
+                        );
+                        builder
+                    });
+                    builder.push(&label, number(&b, "rain_mm", i)?)?;
+                    Ok(())
+                })();
+                if let Err(e) = parsed {
+                    failed.insert(code.clone(), format!("{e:#}"));
+                }
+            }
+            for (code, builder) in builders {
+                if failed.contains_key(&code) {
+                    continue;
+                }
+                if let Err(e) = stage.push(request, options, builder.finish()?) {
+                    if e.chain()
+                        .any(|e| e.is::<rusqlite::Error>() || e.is::<std::io::Error>())
+                    {
+                        return Err(e);
+                    }
+                    failed.insert(code, format!("{e:#}"));
+                }
+            }
+        }
+        for code in selected {
+            if let Some(error) = failed.remove(&code) {
+                intake.issue(Some(&code), Some("rain_mm"), request.range, "failed", error)?;
+            } else {
+                stage.publish(intake, Some(&code), request.range)?;
+            }
+        }
+        Ok(())
+    })?;
+    for code in &request.stations {
+        if !found.contains(code) {
+            intake.issue(
+                Some(code),
+                None,
+                request.range,
+                "failed",
+                "station absent from selected UNIPLU inputs",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

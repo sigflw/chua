@@ -1,8 +1,10 @@
 //! Provider data organized as a small SQLite index and sliceable NetCDF files.
 mod export;
+mod inspection;
 mod naming;
 mod netcdf;
 mod registry;
+pub use inspection::{ArtifactInfo, IntegrityReport};
 pub mod time;
 pub use time::{DayLabel, ObservationDay, TimeBasis, Timezone};
 
@@ -189,10 +191,51 @@ struct Chunk {
     file: String,
 }
 
+#[derive(Default)]
+struct PendingWrites {
+    installed: Vec<PathBuf>,
+    superseded: Vec<PathBuf>,
+    directories: std::collections::BTreeSet<PathBuf>,
+}
+
+fn create_directories(
+    path: &Path,
+    directories: &mut std::collections::BTreeSet<PathBuf>,
+) -> Result<()> {
+    let mut parent = path.to_path_buf();
+    while !parent.exists() {
+        directories.insert(parent.clone());
+        if !parent.pop() {
+            break;
+        }
+        if parent.as_os_str().is_empty() {
+            parent = PathBuf::from(".");
+        }
+        directories.insert(parent.clone());
+    }
+    fs::create_dir_all(path)?;
+    directories.insert(path.to_path_buf());
+    Ok(())
+}
+fn sync_directories(directories: &std::collections::BTreeSet<PathBuf>) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut dirs: Vec<_> = directories.iter().collect();
+        dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+        for dir in dirs {
+            fs::File::open(dir)?.sync_all()?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = directories;
+    Ok(())
+}
+
 impl Collection {
     pub fn create(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref();
-        fs::create_dir_all(root.join("data"))?;
+        let mut directories = std::collections::BTreeSet::new();
+        create_directories(&root.join("data"), &mut directories)?;
         ensure!(
             !root.join("registry.sqlite").exists(),
             "collection already exists"
@@ -200,6 +243,7 @@ impl Collection {
         let db = Connection::open(root.join("registry.sqlite"))?;
         fs::File::create(root.join(".write.lock"))?;
         db.execute_batch(include_str!("schema.sql"))?;
+        sync_directories(&directories)?;
         Ok(Self {
             root: root.to_path_buf(),
             db,
@@ -283,6 +327,59 @@ impl Collection {
     /// Append new samples. Repeated source labels replace current values, including missing values.
     /// Only overlapping files are rewritten; this collection retains no historical revisions.
     pub fn append(&mut self, dataset: &Dataset, block: &Block) -> Result<()> {
+        self.append_many(std::iter::once((dataset, block)))
+            .map(|_| ())
+    }
+
+    /// Durably publish a batch in one registry transaction. Incoming samples
+    /// have the same ordered replacement semantics as consecutive appends.
+    /// Returns the number of installed NetCDF files. On error, previously
+    /// committed files and registry entries are preserved.
+    pub fn append_many<'a>(
+        &mut self,
+        blocks: impl IntoIterator<Item = (&'a Dataset, &'a Block)>,
+    ) -> Result<usize> {
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.root.join(".write.lock"))?;
+        lock.lock()?;
+        let tx = self.db.unchecked_transaction()?;
+        let mut pending = PendingWrites::default();
+        let result = (|| -> Result<()> {
+            for (dataset, block) in blocks {
+                self.append_inner(dataset, block, &mut pending)?;
+            }
+            sync_directories(&pending.directories)?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            drop(tx);
+            for path in pending.installed {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
+        if let Err(error) = tx.commit() {
+            for path in pending.installed {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error.into());
+        }
+        let written = pending.installed.len();
+        for path in pending.superseded {
+            let _ = fs::remove_file(path);
+        }
+        Ok(written)
+    }
+    fn append_inner(
+        &self,
+        dataset: &Dataset,
+        block: &Block,
+        pending: &mut PendingWrites,
+    ) -> Result<()> {
         block.validate(&dataset.time_basis)?;
         ensure!(
             !block.times.is_empty() && block.axes.iter().all(|a| !a.values.is_empty()),
@@ -297,13 +394,6 @@ impl Collection {
         ] {
             ensure!(!value.trim().is_empty(), "empty dataset definition field");
         }
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.root.join(".write.lock"))?;
-        lock.lock()?;
         if let Some(station) = &dataset.station {
             ensure!(
                 station.provider == dataset.provider && !station.code.is_empty(),
@@ -397,50 +487,33 @@ impl Collection {
         let batch = (1_048_576 / frame).clamp(1, 65_536);
         let rows: Vec<_> = rows.into_values().collect();
         let root = self.root.clone();
-        let tx = self.db.transaction()?;
-        registry::write_dataset(&tx, &definition, &directory)?;
-        let mut installed = Vec::new();
-        let result = (|| -> Result<()> {
-            for c in &chunks {
-                tx.execute("DELETE FROM artifact WHERE id=?1", [c.id])?;
-            }
-            for part in rows.chunks(batch) {
-                let new = Block {
-                    times: part.iter().map(|r| r.0.clone()).collect(),
-                    axes: block.axes.clone(),
-                    values: part.iter().flat_map(|r| r.1.iter().copied()).collect(),
-                };
-                let directory_path = root.join(&directory);
-                fs::create_dir_all(&directory_path)?;
-                let tmp = tempfile::NamedTempFile::new_in(&directory_path)?;
-                netcdf::write(tmp.path(), &definition, &new)?;
-                tmp.as_file().sync_all()?;
-                let file =
-                    naming::artifact(&root, &directory, &new.times[0], new.times.last().unwrap())?;
-                let path = root.join(&file);
-                tmp.persist_noclobber(&path)?;
-                installed.push(path);
-                tx.execute("INSERT INTO artifact(dataset,file,first,last,first_label,last_label,samples) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![dataset.id,file,dataset.time_basis.key(&new.times[0])?,dataset.time_basis.key(new.times.last().unwrap())?,new.times[0],new.times.last().unwrap(),new.times.len()])?;
-            }
-            #[cfg(unix)]
-            fs::File::open(root.join(&directory))?.sync_all()?;
-            Ok(())
-        })();
-        if let Err(e) = result {
-            for p in installed {
-                let _ = fs::remove_file(p);
-            }
-            return Err(e);
+        let tx = &self.db;
+        registry::write_dataset(tx, &definition, &directory)?;
+
+        for c in &chunks {
+            tx.execute("DELETE FROM artifact WHERE id=?1", [c.id])?;
         }
-        if let Err(e) = tx.commit() {
-            for p in installed {
-                let _ = fs::remove_file(p);
-            }
-            return Err(e.into());
+        for part in rows.chunks(batch) {
+            let new = Block {
+                times: part.iter().map(|r| r.0.clone()).collect(),
+                axes: block.axes.clone(),
+                values: part.iter().flat_map(|r| r.1.iter().copied()).collect(),
+            };
+            let directory_path = root.join(&directory);
+            create_directories(&directory_path, &mut pending.directories)?;
+            let tmp = tempfile::NamedTempFile::new_in(&directory_path)?;
+            netcdf::write(tmp.path(), &definition, &new)?;
+            tmp.as_file().sync_all()?;
+            let file =
+                naming::artifact(&root, &directory, &new.times[0], new.times.last().unwrap())?;
+            let path = root.join(&file);
+            tmp.persist_noclobber(&path)?;
+            pending.installed.push(path);
+            tx.execute("INSERT INTO artifact(dataset,file,first,last,first_label,last_label,samples) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![dataset.id,file,dataset.time_basis.key(&new.times[0])?,dataset.time_basis.key(new.times.last().unwrap())?,new.times[0],new.times.last().unwrap(),new.times.len()])?;
         }
-        for c in chunks {
-            let _ = fs::remove_file(root.join(c.file));
-        }
+        pending
+            .superseded
+            .extend(chunks.into_iter().map(|c| root.join(c.file)));
         Ok(())
     }
     /// Read selected files and array windows in time order. Values use native HDF5 slices.

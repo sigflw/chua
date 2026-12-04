@@ -178,11 +178,16 @@ pub(super) fn write(path: &Path, definition: &Dataset, block: &Block) -> Result<
     )?;
     scales.push(width_scale);
     attach(&labels, &scales, &[0, scales.len() - 1])?;
-    file.close()?;
+    // The collection syncs this completed file once before publishing its index.
+    file.close_no_sync()?;
     Ok(())
 }
 fn axis_declarations(file: &H5File) -> Result<Vec<(String, String)>> {
     Ok(serde_json::from_str(&file.attr("axes")?.read_string()?)?)
+}
+pub(super) fn definition(path: &Path) -> Result<Dataset> {
+    let file = H5File::open(path)?;
+    Ok(serde_json::from_str(&file.attr("dataset")?.read_string()?)?)
 }
 pub(super) fn axes(path: &Path) -> Result<Vec<Axis>> {
     let file = H5File::open(path)?;
@@ -203,6 +208,10 @@ pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
     let basis = &definition.time_basis;
     basis.validate()?;
     let labels = file.dataset("time_label")?;
+    ensure!(
+        labels.shape().len() == 2 && labels.shape()[1] > 0,
+        "time_label must have a nonempty string-width dimension"
+    );
     let width = labels.shape()[1];
     let label_bytes = labels.read_slice::<u8>(&[0, 0], &labels.shape())?;
     let all_times: Vec<String> = label_bytes
@@ -217,9 +226,15 @@ pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
         ticks.windows(2).all(|w| w[0] < w[1]),
         "unordered native source labels"
     );
-    if matches!(basis, TimeBasis::OffsetTimestamps) {
+    let instant = matches!(basis, TimeBasis::OffsetTimestamps);
+    let coordinate = file.dataset(if instant { "time" } else { "sample" })?;
+    ensure!(
+        coordinate.shape() == [all_times.len()],
+        "time/sample coordinate shape disagrees with source labels"
+    );
+    if instant {
         ensure!(
-            file.dataset("time")?.read_numeric_as::<i64>()? == ticks,
+            coordinate.read_numeric_as::<i64>()? == ticks,
             "instant time coordinate disagrees with source labels"
         );
     }
@@ -241,10 +256,16 @@ pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
     let mut starts = vec![a];
     let mut counts = vec![b - a];
     let mut axes = Vec::new();
+    let mut full_shape = vec![all_times.len()];
     let mut used = BTreeMap::new();
     for (name, units) in axis_declarations(&file)? {
         let ds = file.dataset(&name)?;
+        ensure!(
+            ds.shape().len() == 1,
+            "numeric axis must be one dimensional"
+        );
         let len = ds.shape()[0];
+        full_shape.push(len);
         let range = selection.axes.get(&name).cloned().unwrap_or(0..len);
         ensure!(
             range.start <= range.end && range.end <= len,
@@ -267,6 +288,12 @@ pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
         selection.axes.keys().all(|k| used.contains_key(k)),
         "unknown selection axis"
     );
+    let values = file.dataset("value")?;
+    let valid = file.dataset("valid")?;
+    ensure!(
+        values.shape() == full_shape && valid.shape() == full_shape,
+        "value/mask dimensions disagree with coordinates"
+    );
     let times = all_times[a..b].to_vec();
     if counts.contains(&0) {
         return Ok(Block {
@@ -275,8 +302,8 @@ pub(super) fn read(path: &Path, selection: &Selection) -> Result<Block> {
             values: Vec::new(),
         });
     }
-    let values = file.dataset("value")?.read_slice::<f64>(&starts, &counts)?;
-    let valid = file.dataset("valid")?.read_slice::<u8>(&starts, &counts)?;
+    let values = values.read_slice::<f64>(&starts, &counts)?;
+    let valid = valid.read_slice::<u8>(&starts, &counts)?;
     ensure!(valid.iter().all(|v| *v <= 1), "invalid missing-value mask");
     ensure!(
         values.len() == counts.iter().product::<usize>() && valid.len() == values.len(),

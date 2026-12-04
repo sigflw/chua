@@ -112,13 +112,19 @@ pub(crate) mod test_support {
         bytes
     }
     pub fn server(responses: Vec<Vec<u8>>) -> (String, thread::JoinHandle<Vec<Vec<String>>>) {
+        server_with_timeout(responses, Duration::from_secs(5))
+    }
+    pub fn server_with_timeout(
+        responses: Vec<Vec<u8>>,
+        timeout: Duration,
+    ) -> (String, thread::JoinHandle<Vec<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let worker = thread::spawn(move || {
             let mut requests = Vec::new();
             for response in responses {
-                let deadline = Instant::now() + Duration::from_secs(5);
+                let deadline = Instant::now() + timeout;
                 let mut socket = loop {
                     match listener.accept() {
                         Ok((socket, _)) => break socket,

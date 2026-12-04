@@ -467,23 +467,7 @@ pub fn parse_csv(
             .unwrap_or_default()
             .trim()
             .to_owned();
-        if normalized.contains("CODIGO") || normalized.contains("WMO") {
-            station.code = value;
-        } else if normalized.starts_with("ESTAC") {
-            station.name = nonempty(value);
-        } else if normalized.starts_with("REGIAO") {
-            station.region = nonempty(value);
-        } else if normalized == "UF" {
-            station.uf = nonempty(value);
-        } else if normalized.starts_with("LATITUDE") {
-            station.latitude = parse_metadata_number(&value);
-        } else if normalized.starts_with("LONGITUDE") {
-            station.longitude = parse_metadata_number(&value);
-        } else if normalized.starts_with("ALTITUDE") {
-            station.elevation_m = parse_metadata_number(&value);
-        } else if normalized.starts_with("DATADEFUNDACAO") {
-            station.founded_on = nonempty(value);
-        }
+        apply_metadata(&mut station, &normalized, value);
     }
     ensure!(
         !station.code.is_empty(),
@@ -763,4 +747,184 @@ pub(crate) fn fetch(
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     request.reject_source_timezone()?;
     request.variables(&VARIABLES.iter().map(|v| v.code).collect::<Vec<_>>())
+}
+
+fn apply_metadata(station: &mut Station, key: &str, value: String) {
+    if key.contains("CODIGO") || key.contains("WMO") {
+        station.code = value;
+    } else if key.starts_with("ESTAC") {
+        station.name = nonempty(value);
+    } else if key.starts_with("REGIAO") {
+        station.region = nonempty(value);
+    } else if key == "UF" {
+        station.uf = nonempty(value);
+    } else if key.starts_with("LATITUDE") {
+        station.latitude = parse_metadata_number(&value);
+    } else if key.starts_with("LONGITUDE") {
+        station.longitude = parse_metadata_number(&value);
+    } else if key.starts_with("ALTITUDE") {
+        station.elevation_m = parse_metadata_number(&value);
+    } else if key.starts_with("DATADEFUNDACAO") {
+        station.founded_on = nonempty(value);
+    }
+}
+fn catalog_header(reader: impl Read) -> Result<Station> {
+    let mut csv = csv::ReaderBuilder::new()
+        .delimiter(b';')
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(reader.take(MAX_CSV_RECORD_BYTES as u64));
+    let mut station = Station::new("inmet", "");
+    for record in csv.byte_records() {
+        let record = record?;
+        let key = record.get(0).map(normalize_header).unwrap_or_default();
+        if key.starts_with("DATA") && !key.starts_with("DATADEFUNDACAO") {
+            break;
+        }
+        let value = record
+            .get(1)
+            .map(decode_text)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        apply_metadata(&mut station, &key, value);
+    }
+    ensure!(!station.code.is_empty(), "INMET header has no station code");
+    Ok(station)
+}
+fn retained_year(year: i32, path: &std::path::Path, reuse: bool) -> Result<std::path::PathBuf> {
+    ensure!(year >= 2000, "INMET automatic archives start in 2000");
+    let file = path.join("inmet").join(format!("{year}.zip"));
+    crate::acquisition::bulk::download(
+        &format!("https://portal.inmet.gov.br/uploads/dadoshistoricos/{year}.zip"),
+        &file,
+        reuse,
+        4 * 1024 * 1024 * 1024,
+    )?;
+    Ok(file)
+}
+fn entry(station: Station) -> crate::acquisition::CatalogEntry {
+    crate::acquisition::CatalogEntry {
+        station,
+        catalog_id: None,
+        network: Some("automatic".into()),
+        cadence_seconds: Some(3600),
+        first: None,
+        last: None,
+    }
+}
+pub(crate) fn discover(
+    request: &crate::acquisition::Request,
+    path: &std::path::Path,
+    options: &crate::acquisition::AcquisitionOptions,
+) -> Result<Vec<crate::acquisition::CatalogEntry>> {
+    let mut stations = std::collections::BTreeMap::new();
+    for year in request.range.start.year()..=request.range.end.year() {
+        let file = retained_year(year, path, options.reuse_downloads)?;
+        let mut zip = zip::ZipArchive::new(File::open(file)?)?;
+        ensure!(zip.len() <= 50_000, "too many INMET ZIP entries");
+        for i in 0..zip.len() {
+            let member = zip.by_index(i)?;
+            if member.is_dir() || !is_station_csv(member.name()) {
+                continue;
+            }
+            let station = catalog_header(member)?;
+            stations.insert(station.code.clone(), entry(station));
+        }
+    }
+    Ok(stations.into_values().collect())
+}
+pub(crate) fn bulk(
+    intake: &mut crate::acquisition::bulk::Intake<'_>,
+    file: Option<&std::path::Path>,
+) -> Result<()> {
+    let request = intake.request;
+    validate(request)?;
+    let files = if let Some(file) = file {
+        vec![file.to_path_buf()]
+    } else {
+        (request.range.start.year()..=request.range.end.year())
+            .map(|year| retained_year(year, intake.downloads, intake.options.reuse_downloads))
+            .collect::<Result<Vec<_>>>()?
+    };
+    let mut found = HashSet::new();
+    for file in files {
+        if file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            let mut zip = zip::ZipArchive::new(File::open(&file)?)?;
+            ensure!(zip.len() <= 50_000, "too many INMET ZIP entries");
+            let mut bytes = 0;
+            for i in 0..zip.len() {
+                let member = zip.by_index(i)?;
+                if member.is_dir() || !is_station_csv(member.name()) {
+                    continue;
+                }
+                bytes += member.size();
+                ensure!(
+                    member.size() <= MAX_ENTRY_BYTES && bytes <= MAX_ARCHIVE_DECOMPRESSED_BYTES,
+                    "INMET ZIP exceeds decompression limits"
+                );
+                let name = member.name().to_owned();
+                if !request.stations.is_empty()
+                    && !station_filename_matches(&name, &request.stations.iter().cloned().collect())
+                {
+                    continue;
+                }
+                let station = catalog_header(member)?;
+                found.insert(station.code.clone());
+                if !intake.options.filter.matches_station(&station) {
+                    intake.issue(
+                        Some(&station.code),
+                        None,
+                        request.range,
+                        "excluded",
+                        "station state does not match selection",
+                    )?;
+                    continue;
+                }
+                intake.unit(Some(&station.code), request.range, |emit| {
+                    for batch in parse_csv(
+                        zip.by_index(i)?,
+                        &name,
+                        Some(&HashSet::from([station.code.clone()])),
+                        request.range,
+                    )? {
+                        emit(batch)?;
+                    }
+                    Ok(())
+                })?;
+            }
+        } else {
+            let station = catalog_header(File::open(&file)?)?;
+            found.insert(station.code.clone());
+            if !request.stations.is_empty() && !request.stations.contains(&station.code) {
+                continue;
+            }
+            intake.unit(Some(&station.code), request.range, |emit| {
+                for b in parse_csv(
+                    File::open(&file)?,
+                    &file.to_string_lossy(),
+                    None,
+                    request.range,
+                )? {
+                    emit(b)?;
+                }
+                Ok(())
+            })?;
+        }
+    }
+    for code in &request.stations {
+        if !found.contains(code) {
+            intake.issue(
+                Some(code),
+                None,
+                request.range,
+                "failed",
+                "station absent from selected INMET inputs",
+            )?;
+        }
+    }
+    Ok(())
 }

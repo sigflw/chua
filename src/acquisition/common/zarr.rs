@@ -104,7 +104,7 @@ fn epoch(value: &str) -> Result<DateTime<Utc>> {
         .unwrap()
         .and_utc())
 }
-fn cf_times(
+pub(crate) fn cf_times(
     values: &[f64],
     units: &str,
     calendar: &str,
@@ -143,7 +143,7 @@ fn cf_times(
         })
         .collect()
 }
-fn cf_integer_times(values: &[i64], units: &str, calendar: &str) -> Result<Vec<String>> {
+pub(crate) fn cf_integer_times(values: &[i64], units: &str, calendar: &str) -> Result<Vec<String>> {
     ensure!(
         ["standard", "gregorian", "proleptic_gregorian"].contains(&calendar),
         "unsupported CF calendar {calendar}"

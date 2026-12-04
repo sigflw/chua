@@ -32,6 +32,7 @@ fn store(
     batch.store(collection)?;
     report.batches += 1;
     report.samples += batch.block.times.len();
+    report.values += batch.block.values.len();
     Ok(())
 }
 pub fn fetch(collection: &mut Collection, request: &Request, path: &Path) -> Result<Report> {

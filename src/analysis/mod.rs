@@ -1,7 +1,10 @@
 //! Calculations over explicit windows; timezone alignment is explicit.
+mod coverage;
 mod time;
 use crate::store::{Collection, Selection};
 use anyhow::Result;
+pub(crate) use coverage::{Cadence, declared_cadence};
+pub use coverage::{DatasetCoverage, coverage};
 pub use time::{
     AlignedBlock, AlignedTime, AlignmentOptions, TimeInterval, TimeSelection, align_time,
 };
