@@ -1,4 +1,10 @@
 //! Public HidroWeb telemetry catalog and native JSON measurements.
+use crate::acquisition::options::StationOption;
+pub(crate) const STATION_OPTIONS: &[StationOption] = &[
+    StationOption::State,
+    StationOption::Cadence,
+    StationOption::CatalogId,
+];
 use super::hidroweb;
 use crate::acquisition::{
     Batch, DateRange, SeriesBuilder,

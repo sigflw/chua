@@ -1,7 +1,9 @@
+use crate::acquisition::options::StationOption;
+pub(crate) const STATION_OPTIONS: &[StationOption] = &[StationOption::Cadence];
 use crate::acquisition::common::windows::in_range;
 use crate::acquisition::common::{
     http::{ProviderError, read_response, send},
-    windows::windows,
+    windows::station_products,
 };
 use crate::acquisition::{Batch, DateRange, SeriesBuilder};
 use anyhow::{Context, Result, bail, ensure};
@@ -96,13 +98,47 @@ pub(crate) fn fetch(
     _path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
+    visit_windows(request, |_, _, _, result| {
+        for batch in result? {
+            emit(batch)?;
+        }
+        Ok(())
+    })?;
+    Ok(Vec::new())
+}
+
+pub(crate) fn bulk(
+    intake: &mut crate::acquisition::bulk::Intake<'_>,
+    file: Option<&std::path::Path>,
+) -> Result<()> {
+    let request = intake.request;
+    validate(request)?;
+    if let Some(file) = file {
+        let station = request.station()?;
+        let variable = None;
+        return intake.variable_unit(Some(station), variable, request.range, |emit| {
+            import_file(request, file, emit).map(|_| ())
+        });
+    }
+    visit_windows(request, |station, variable, range, result| {
+        intake.window(station, variable, range, result)
+    })
+}
+
+fn visit_windows(
+    request: &crate::acquisition::Request,
+    visit: impl FnMut(&str, Option<&str>, DateRange, Result<Vec<Batch>>) -> Result<()>,
+) -> Result<()> {
     ensure!(
         !request.stations.is_empty(),
         "ANA XML requires explicit stations"
     );
     let client = crate::acquisition::common::http::client(10, 120, true)?;
-    for code in &request.stations {
-        for range in windows(request.range, 30) {
+    station_products(
+        request,
+        30,
+        &[(None, ())],
+        |code, range, ()| {
             let bytes = download_at(
                 &client,
                 ANA,
@@ -111,13 +147,10 @@ pub(crate) fn fetch(
                 range.end,
                 Duration::from_secs(120),
             )?;
-            for batch in parse(&bytes, code, range, request.source_timezone.as_ref())? {
-                emit(batch)?;
-            }
-        }
-    }
-
-    Ok(Vec::new())
+            parse(&bytes, code, range, request.source_timezone.as_ref())
+        },
+        visit,
+    )
 }
 
 const ANA: &str = "https://telemetriaws1.ana.gov.br/serviceana.asmx/DadosHidrometeorologicos";

@@ -8,7 +8,6 @@ use rusqlite::{Connection, params};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
     path::Path,
 };
 
@@ -48,9 +47,32 @@ impl Intake<'_> {
         });
         Ok(())
     }
+    pub fn window(
+        &mut self,
+        station: &str,
+        variable: Option<&str>,
+        range: DateRange,
+        batches: Result<Vec<Batch>>,
+    ) -> Result<()> {
+        self.variable_unit(Some(station), variable, range, |emit| {
+            for batch in batches? {
+                emit(batch)?;
+            }
+            Ok(())
+        })
+    }
     pub fn unit(
         &mut self,
         station: Option<&str>,
+        range: DateRange,
+        operation: impl FnOnce(&mut dyn FnMut(Batch) -> Result<()>) -> Result<()>,
+    ) -> Result<()> {
+        self.variable_unit(station, None, range, operation)
+    }
+    pub fn variable_unit(
+        &mut self,
+        station: Option<&str>,
+        variable: Option<&str>,
         range: DateRange,
         operation: impl FnOnce(&mut dyn FnMut(Batch) -> Result<()>) -> Result<()>,
     ) -> Result<()> {
@@ -58,28 +80,38 @@ impl Intake<'_> {
         let result = operation(&mut |b| stage.push(self.request, self.options, b));
         if let Err(error) = result {
             // A broken staging disk is not a provider/station exclusion.
-            if error
+            if matches!(
+                error.downcast_ref::<super::common::http::ProviderError>(),
+                Some(super::common::http::ProviderError::Authentication(_))
+            ) || error
                 .chain()
                 .any(|e| e.is::<rusqlite::Error>() || e.is::<std::io::Error>())
             {
                 return Err(error);
             }
-            return self.issue(station, None, range, "failed", format!("{error:#}"));
+            return self.issue(station, variable, range, "failed", format!("{error:#}"));
         }
-        stage.publish(self, station, range)
+        stage.publish(self, station, variable, range)
     }
     pub fn grid(
         &mut self,
         operation: impl FnOnce(&mut dyn FnMut(Batch) -> Result<()>) -> Result<Vec<String>>,
     ) -> Result<()> {
         let mut buffered: Option<Batch> = None;
-        let mut warnings = operation(&mut |batch| {
-            if !self.request.selected(&batch) {
+        let mut committed = Vec::new();
+        let mut write_failed = false;
+        let result = operation(&mut |batch| {
+            let Some(batch) = super::fetch::selected(self.request, batch)? else {
                 return Ok(());
-            }
+            };
             if let Some(old) = &mut buffered {
                 if old.dataset == batch.dataset
                     && old.block.axes == batch.block.axes
+                    && old
+                        .dataset
+                        .time_basis
+                        .key(old.block.times.last().unwrap())?
+                        < batch.dataset.time_basis.key(&batch.block.times[0])?
                     && old.block.values.len() + batch.block.values.len() <= 1_048_576
                     && old.block.times.len() + batch.block.times.len() <= 65_536
                 {
@@ -87,11 +119,36 @@ impl Intake<'_> {
                     old.block.values.extend(batch.block.values);
                     return Ok(());
                 }
-                self.write(std::slice::from_ref(old))?;
+                if let Err(error) = self.write(std::slice::from_ref(old)) {
+                    write_failed = true;
+                    return Err(error);
+                }
+                committed.push(format!(
+                    "{} [{} through {}]",
+                    old.dataset.id,
+                    old.block.times[0],
+                    old.block.times.last().unwrap()
+                ));
             }
             buffered = Some(batch);
             Ok(())
-        })?;
+        });
+        let mut warnings = match result {
+            Ok(warnings) => warnings,
+            Err(err) if !committed.is_empty() && !write_failed => {
+                return self.issue(
+                    None,
+                    None,
+                    self.request.range,
+                    "failed",
+                    format!(
+                        "Grid read failed after publishing {}: {err:#}",
+                        committed.join(", ")
+                    ),
+                );
+            }
+            Err(err) => return Err(err),
+        };
         if let Some(batch) = buffered {
             self.write(&[batch])?;
         }
@@ -197,6 +254,7 @@ impl Stage {
         &self,
         intake: &mut Intake<'_>,
         station: Option<&str>,
+        variable: Option<&str>,
         range: DateRange,
     ) -> Result<()> {
         let mut batches = Vec::new();
@@ -241,7 +299,7 @@ impl Stage {
             if total_size > 64 * 1024 * 1024 {
                 return intake.issue(
                     station,
-                    None,
+                    variable,
                     range,
                     "failed",
                     "source unit exceeds publication memory bound; narrow the date window",
@@ -285,7 +343,7 @@ impl Stage {
         if batches.is_empty() {
             intake.issue(
                 station,
-                None,
+                variable,
                 range,
                 "empty",
                 "no selected usable observations",
@@ -342,26 +400,27 @@ fn decode(bytes: &[u8]) -> Result<Vec<Option<f64>>> {
 pub(crate) fn validate_options(request: &Request, options: &AcquisitionOptions) -> Result<()> {
     request.validate()?;
     options.filter.validate()?;
-    let station_source = matches!(
-        request.source,
-        Source::AnaTelemetry | Source::InmetAutomatic | Source::UnipluBr
-    );
-    ensure!(
-        station_source
-            || (options.filter.states.is_empty()
-                && options.filter.networks.is_empty()
-                && options.filter.catalog_ids.is_empty()
-                && options.filter.max_cadence_seconds.is_none()),
-        "regional station filters are supported by HidroWeb telemetry, INMET automatic and UNIPLU-BR"
-    );
-    ensure!(
-        request.source == Source::UnipluBr || options.filter.networks.is_empty(),
-        "network selection is supported by UNIPLU-BR"
-    );
-    ensure!(
-        request.source == Source::AnaTelemetry || options.filter.catalog_ids.is_empty(),
-        "catalog ID selection is supported by HidroWeb telemetry"
-    );
+    use super::options::StationOption::*;
+    let supported = match request.source {
+        Source::AnaXml => providers::ana::telemetry_xml::STATION_OPTIONS,
+        Source::Bndmet => providers::inmet::bndmet::STATION_OPTIONS,
+        Source::InmetAutomatic => providers::inmet::automatic::STATION_OPTIONS,
+        Source::AnaTelemetry => providers::ana::telemetry_json::STATION_OPTIONS,
+        Source::UnipluBr => providers::uniplu_br::STATION_OPTIONS,
+        _ => &[],
+    };
+    for (option, requested) in [
+        (State, !options.filter.states.is_empty()),
+        (Network, !options.filter.networks.is_empty()),
+        (CatalogId, !options.filter.catalog_ids.is_empty()),
+        (Cadence, options.filter.max_cadence_seconds.is_some()),
+    ] {
+        ensure!(
+            !requested || supported.contains(&option),
+            "{:?} does not support {option:?} filtering",
+            request.source
+        );
+    }
     ensure!(
         matches!(request.source, Source::PardigNrt | Source::PardigLr)
             || options.pardig_layout == PardigLayout::Auto,
@@ -409,9 +468,20 @@ fn execute(
         report: Report::default(),
     };
     match request.source {
+        Source::AnaXml => providers::ana::telemetry_xml::bulk(&mut intake, file)?,
+        Source::Bndmet => providers::inmet::bndmet::bulk(&mut intake, file)?,
         Source::AnaTelemetry => providers::ana::telemetry_json::bulk(&mut intake, file)?,
         Source::InmetAutomatic => providers::inmet::automatic::bulk(&mut intake, file)?,
         Source::UnipluBr => providers::uniplu_br::bulk(&mut intake, file)?,
+        Source::Imerg
+        | Source::Ecmwf
+        | Source::Noaa
+        | Source::Era5t
+        | Source::IfsAnalysis
+        | Source::Era5Icechunk => intake.grid(|emit| match file {
+            Some(file) => super::fetch::import_file_batches(request, file, emit),
+            None => super::fetch::fetch_batches(request, path, emit),
+        })?,
         Source::PardigNrt | Source::PardigLr => {
             intake.grid(|emit| {
                 providers::google::fetch_bulk(request, path, file, options.pardig_layout, emit)
@@ -470,14 +540,8 @@ pub(crate) fn download(url: &str, path: &Path, reuse: bool, limit: u64) -> Resul
     for _ in 0..3 {
         let result = (|| -> Result<()> {
             let client = super::common::http::client(20, 7200, true)?;
-            let mut response = super::common::http::send(client.get(url))?;
-            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-            let bytes =
-                std::io::copy(&mut std::io::Read::take(&mut response, limit + 1), &mut tmp)?;
-            ensure!(bytes <= limit, "provider archive exceeds download limit");
-            tmp.flush()?;
-            tmp.persist(path)?;
-            Ok(())
+            let response = super::common::http::send(client.get(url))?;
+            super::common::http::install_archive(response, path, limit)
         })();
         match result {
             Ok(()) => return Ok(()),
@@ -485,4 +549,57 @@ pub(crate) fn download(url: &str, path: &Path, reuse: bool, limit: u64) -> Resul
         }
     }
     Err(last.unwrap())
+}
+
+#[cfg(test)]
+mod grid_failure_tests {
+    use super::*;
+    #[test]
+    fn reports_published_dataset_if_next_grid_read_fails() -> Result<()> {
+        std::fs::create_dir_all("runs")?;
+        let dir = tempfile::tempdir_in("runs")?;
+        let mut collection = Collection::create(dir.path().join("collection"))?;
+        let date = "2024-01-01".parse()?;
+        let request = Request::new(Source::Era5Icechunk, DateRange::new(date, date)?);
+        let options = AcquisitionOptions::default();
+        let mut intake = Intake {
+            request: &request,
+            options: &options,
+            collection: &mut collection,
+            downloads: dir.path(),
+            report: Report::default(),
+        };
+        intake.grid(|emit| {
+            for field in ["first", "second"] {
+                emit(Batch {
+                    dataset: Dataset {
+                        id: field.into(),
+                        provider: "fixture".into(),
+                        product: "test".into(),
+                        station: None,
+                        variable: field.into(),
+                        units: "K".into(),
+                        statistic: "instantaneous".into(),
+                        time_basis: crate::store::TimeBasis::OffsetTimestamps,
+                        attributes: Default::default(),
+                    },
+                    block: Block {
+                        times: vec!["2024-01-01T00:00:00Z".into()],
+                        axes: vec![],
+                        values: vec![Some(0.)],
+                    },
+                })?;
+            }
+            bail!("interrupted source")
+        })?;
+        assert_eq!(intake.report.files_written, 1);
+        assert!(intake.report.has_failures());
+        assert!(
+            intake.report.issues[0]
+                .message
+                .contains("first [2024-01-01T00:00:00Z")
+        );
+        assert_eq!(collection.files(None)?[0].dataset, "first");
+        Ok(())
+    }
 }

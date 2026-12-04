@@ -3,7 +3,7 @@ use crate::acquisition::{Batch, Request};
 use crate::store::{Axis, Block, Dataset, TimeBasis};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
-use std::{ops::Range, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 use zarrs::{
     array::{Array, ArraySubset, data_type},
     storage::AsyncReadableStorageTraits,
@@ -21,6 +21,48 @@ pub(crate) fn attribute<T: ?Sized>(array: &Array<T>, name: &str) -> Option<Strin
         .get(name)
         .and_then(|v| v.as_str())
         .map(str::to_owned)
+}
+
+pub(crate) type ChunkGroup = BTreeMap<usize, Vec<(usize, usize)>>;
+
+pub(crate) fn regular_chunks<T: ?Sized>(array: &Array<T>) -> Result<Option<Vec<usize>>> {
+    let metadata = serde_json::to_value(array.metadata())?;
+    let grid = &metadata["chunk_grid"];
+    if grid["name"] != "regular" {
+        return Ok(None);
+    }
+    let shape = grid["configuration"]["chunk_shape"]
+        .as_array()
+        .context("missing regular chunk shape")?;
+    ensure!(shape.len() == array.shape().len(), "invalid chunk rank");
+    Ok(Some(
+        shape
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|&n| n > 0)
+                    .context("invalid chunk dimension")
+            })
+            .collect::<Result<_>>()?,
+    ))
+}
+
+pub(crate) fn group_indices(indices: &[usize], chunk: usize) -> ChunkGroup {
+    let mut groups = ChunkGroup::new();
+    for (output, &source) in indices.iter().enumerate() {
+        groups
+            .entry(source / chunk)
+            .or_default()
+            .push((source, output));
+    }
+    groups
+}
+
+pub(crate) fn decoded_bytes(chunks: &[usize], width: usize) -> Option<usize> {
+    chunks
+        .iter()
+        .try_fold(width, |bytes, n| bytes.checked_mul(*n))
 }
 
 /// Decode native numeric types without applying unit or scale conversions.
@@ -376,19 +418,47 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
     };
     let scale = packing("scale_factor", 1.)?;
     let offset = packing("add_offset", 0.)?;
-    for (ti, label) in times.iter().enumerate() {
-        if !request
+    let mut selected_times = Vec::new();
+    for (i, label) in times.iter().enumerate() {
+        if request
             .range
             .contains(NaiveDate::parse_from_str(&label[..10], "%Y-%m-%d")?)
         {
-            continue;
+            selected_times.push(i);
         }
+    }
+    const MAX_CELLS: usize = 16 * 1024 * 1024;
+    let spatial_cells = selection
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != time_dim)
+        .try_fold(1usize, |n, (_, indices)| {
+            n.checked_mul((bounds(indices).end - bounds(indices).start) as usize)
+        })
+        .context("Zarr spatial frame overflow")?;
+    ensure!(
+        spatial_cells <= MAX_CELLS,
+        "Zarr spatial/level frame exceeds 16M cells; use a smaller bbox or fewer levels"
+    );
+    // One subset per intersecting time chunk when its native decode and its
+    // selected f64 slab both fit. Singleton subsets preserve the scalar path.
+    let chunk = regular_chunks(&array)?
+        .and_then(|shape| {
+            let dim = time_dim?;
+            let bytes = decoded_bytes(&shape, array.data_type().fixed_size()?)?;
+            (bytes <= MAX_CELLS * 8 && spatial_cells.checked_mul(shape[dim])? <= MAX_CELLS)
+                .then_some(shape[dim])
+        })
+        .unwrap_or(1);
+    for group in group_indices(&selected_times, chunk).into_values() {
+        let first = group[0].0;
+        let end = group.last().unwrap().0 + 1;
         let ranges = selection
             .iter()
             .enumerate()
             .map(|(i, s)| {
                 if Some(i) == time_dim {
-                    ti as u64..ti as u64 + 1
+                    first as u64..end as u64
                 } else {
                     bounds(s)
                 }
@@ -412,41 +482,44 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
             strides[i] = strides[i + 1] * shape[i + 1];
         }
         let frame = axes.iter().map(|a| a.values.len()).product::<usize>();
-        let mut values = Vec::with_capacity(frame);
-        for out in 0..frame {
-            let mut rest = out;
-            let mut source = 0;
-            for i in (0..dims.len()).rev() {
-                if Some(i) == time_dim {
-                    continue;
+        for (ti, _) in group {
+            let label = &times[ti];
+            let mut values = Vec::with_capacity(frame);
+            for out in 0..frame {
+                let mut rest = out;
+                let mut source = time_dim.map_or(0, |dim| (ti - first) * strides[dim]);
+                for i in (0..dims.len()).rev() {
+                    if Some(i) == time_dim {
+                        continue;
+                    }
+                    let index = rest % selection[i].len();
+                    rest /= selection[i].len();
+                    source += (selection[i][index] - ranges[i].start as usize) * strides[i];
                 }
-                let index = rest % selection[i].len();
-                rest /= selection[i].len();
-                source += (selection[i][index] - ranges[i].start as usize) * strides[i];
+                let v = raw[source];
+                ensure!(!v.is_infinite(), "infinite Zarr measurement");
+                let physical = if v.is_finite() && !missing.contains(&v) {
+                    Some(v * scale + offset)
+                } else {
+                    None
+                };
+                ensure!(
+                    physical.is_none_or(f64::is_finite),
+                    "nonfinite unpacked Zarr measurement"
+                );
+                values.push(physical);
             }
-            let v = raw[source];
-            ensure!(!v.is_infinite(), "infinite Zarr measurement");
-            let physical = if v.is_finite() && !missing.contains(&v) {
-                Some(v * scale + offset)
-            } else {
-                None
+            let block = Block {
+                times: vec![label.clone()],
+                axes: axes.clone(),
+                values,
             };
-            ensure!(
-                physical.is_none_or(f64::is_finite),
-                "nonfinite unpacked Zarr measurement"
-            );
-            values.push(physical);
+            block.validate(&dataset.time_basis)?;
+            emit(Batch {
+                dataset: dataset.clone(),
+                block,
+            })?;
         }
-        let block = Block {
-            times: vec![label.clone()],
-            axes: axes.clone(),
-            values,
-        };
-        block.validate(&dataset.time_basis)?;
-        emit(Batch {
-            dataset: dataset.clone(),
-            block,
-        })?;
     }
     Ok(())
 }
@@ -637,6 +710,39 @@ mod tests {
                     Some(1283.65)
                 ]
             );
+            let mut both = request();
+            both.range.end = both.range.start.succ_opt().unwrap();
+            let mut grouped = vec![];
+            read_variable(
+                store.clone(),
+                "",
+                "field",
+                &both,
+                definition(),
+                TimePolicy::Utc,
+                &mut |batch| {
+                    grouped.push(batch.block);
+                    Ok(())
+                },
+            )
+            .await?;
+            assert_eq!(grouped.len(), 2);
+            assert_eq!(grouped[0], b.block);
+            let mut second = both;
+            second.range.start = second.range.end;
+            read_variable(
+                store.clone(),
+                "",
+                "field",
+                &second,
+                definition(),
+                TimePolicy::Utc,
+                &mut |batch| {
+                    assert_eq!(grouped[1], batch.block);
+                    Ok(())
+                },
+            )
+            .await?;
             // Scalar numpy datetime64, no time dimension in the field.
             let mut scalar = ArrayBuilder::new(
                 vec![],

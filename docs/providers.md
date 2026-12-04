@@ -139,3 +139,18 @@ The old mixed `station`, `grid` and provider-client modules are removed.
 telemetry JSON, telemetry XML, BNDMET and ONS expose `parse`; gridded routes
 expose `parse_file`. Station facts use `chua::store::Station`, and CSV export
 is `Collection::export_csv` in store.
+
+The CLI and options-based library APIs publish gridded batches through one
+bounded NetCDF writer. IMERG supplies half-hour HDF5 granules. ECMWF IFS
+forecasts, ERA5T, IFS analyses and NOAA GFS supply decoded GRIB fields.
+ERA5 Icechunk and PARDIG supply Zarr frames. The writer applies the requested
+source dates and combines consecutive frames only when dataset definitions and
+axes match and times increase. Different forecast cycles or accumulation
+origins keep their own dataset IDs. An out-of-order or replacement frame
+starts another append so collection replacement rules still apply.
+
+PARDIG's historical spatial and time-series archives have different chunk
+layouts. Its layout reader compares their decoded cost and stages cropped
+float32 tiles on disk to emit time-ordered blocks. Both PARDIG acquisition
+interfaces use the same cloud traversal, credential fallback and treatment of
+unpublished live frames.
