@@ -10,8 +10,9 @@ pub use bulk::{discover_stations, fetch_with_options, import_with_options};
 pub(crate) use common::series::SeriesBuilder;
 pub use fetch::{fetch, import_file};
 pub use native::{
-    NativeClient, NativeOptions, NativeSource, ProviderEndpoints, SourceInterval, SourceKind,
-    SourceReceipt, StreamError, StreamFailure, StreamReport, import_native,
+    InvalidMeasurement, NativeClient, NativeOptions, NativeSource, ProviderEndpoints,
+    SourceArtifact, SourceInterval, SourceKind, SourceReceipt, StreamError, StreamFailure,
+    StreamReport, import_native, import_native_with_options,
 };
 pub use options::{
     AcquisitionIssue, AcquisitionOptions, AcquisitionOutcome, CatalogEntry, ErrorPolicy,

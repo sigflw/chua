@@ -47,15 +47,29 @@ pub(crate) fn fetch(
     path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> Result<Vec<String>> {
-    crate::acquisition::native::collect_fetch(request, path, emit)
+    crate::acquisition::native::collect_fetch(
+        request,
+        path,
+        emit,
+        std::time::Duration::from_secs(120),
+    )
 }
 pub(crate) const ENDPOINT: &str = "https://data.ecmwf.int/forecasts";
-pub(crate) fn download_at(
+#[cfg(test)]
+fn download_at(
     client: &reqwest::blocking::Client,
     endpoint: &str,
     cycle: DateTime<Utc>,
     lead: i64,
 ) -> Result<Vec<u8>, ProviderError> {
+    download_with_index(client, endpoint, cycle, lead).map(|(_, bytes)| bytes)
+}
+fn download_with_index(
+    client: &reqwest::blocking::Client,
+    endpoint: &str,
+    cycle: DateTime<Utc>,
+    lead: i64,
+) -> Result<(Vec<u8>, Vec<u8>), ProviderError> {
     let base = format!(
         "{}/{}/{}z/ifs/0p25/oper/{}-{lead}h-oper-fc",
         endpoint,
@@ -93,7 +107,7 @@ pub(crate) fn download_at(
             "ECMWF returned an incomplete byte range".into(),
         ));
     }
-    Ok(bytes)
+    Ok((index, bytes))
 }
 #[derive(Deserialize)]
 struct IndexField<'a> {
@@ -134,10 +148,32 @@ pub(crate) fn visit_native(
         crate::acquisition::native::failure(crate::acquisition::StreamFailure::Invalid, e)
     })?;
     let endpoint = route.endpoints.ecmwf.clone();
+    let request = route.request;
+    let scratch = route.scratch;
+    let options = route.options;
     crate::acquisition::native::forecast_native(
         route,
         forecast_leads(),
-        |client, cycle, lead, _| download_at(client, &endpoint, cycle, lead),
+        |client, cycle, lead, _| {
+            let (index, bytes) = download_with_index(client, &endpoint, cycle, lead)?;
+            let receipt = crate::acquisition::native::native_source(
+                request,
+                request.range,
+                format!("ecmwf/{}/+{lead}h.index", cycle.to_rfc3339()),
+                crate::acquisition::SourceKind::Catalog,
+                &index,
+                Some(lead),
+                vec![],
+            )?
+            .receipt;
+            let artifact =
+                crate::acquisition::SourceArtifact::from_bytes(&index, scratch, options)?;
+            Ok(crate::acquisition::native::DownloadedSource {
+                bytes,
+                supporting_receipts: vec![receipt],
+                source_artifacts: vec![artifact],
+            })
+        },
         parse_file,
         std::time::Duration::from_secs(0),
     )

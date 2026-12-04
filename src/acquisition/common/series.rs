@@ -42,6 +42,9 @@ impl SeriesBuilder {
         self.rows.insert(key, (time.into(), value));
         Ok(())
     }
+    pub(crate) fn contains_time(&self, time: &str) -> Result<bool> {
+        Ok(self.rows.contains_key(&self.dataset.time_basis.key(time)?))
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -57,5 +60,26 @@ impl SeriesBuilder {
             dataset: self.dataset,
             block,
         })
+    }
+}
+
+/// The opt-in fallback zone also defines the provider request's calendar for
+/// absolute labels. Native labels and offsets remain unchanged.
+pub(crate) fn in_default_zone_range(
+    label: &str,
+    range: crate::acquisition::DateRange,
+    zone: Option<&crate::store::Timezone>,
+) -> Result<bool> {
+    if let (Ok(at), Some(zone)) = (crate::store::time::parse_offset(label), zone) {
+        zone.validate()?;
+        let date = match zone {
+            crate::store::Timezone::FixedOffset(seconds) => at
+                .with_timezone(&chrono::FixedOffset::east_opt(*seconds).unwrap())
+                .date_naive(),
+            crate::store::Timezone::Iana(zone) => at.with_timezone(zone).date_naive(),
+        };
+        Ok(range.contains(date))
+    } else {
+        crate::acquisition::common::windows::in_range(label, range)
     }
 }

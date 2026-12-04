@@ -542,3 +542,127 @@ fn uniplu_br_original_archive_keeps_native_networks_clocks_and_values() {
     acquisition::import_file(&mut selected, &request, &file).unwrap();
     assert_eq!(selected.list().unwrap().len(), 1);
 }
+
+#[test]
+fn captured_gfs_fields_preserve_decoder_coordinates_and_valid_zero() {
+    let bbox = [-55., -30., -54.5, -29.5];
+    for lead in ["006", "009"] {
+        let path = fixture(&format!("forecast/noaa-20261204-00-f{lead}.grib2"));
+        let batches = acquisition::providers::noaa::gfs::parse_file(&path, bbox).unwrap();
+        assert_eq!(batches.len(), 2);
+        for batch in &batches {
+            assert_eq!(batch.block.axes[1].values, [-55., -54.75, -54.5]);
+            assert_eq!(batch.dataset.units, "kg m^-2");
+            assert_eq!(batch.block.values, vec![Some(0.); 9]);
+        }
+        let origins = batches
+            .iter()
+            .map(|b| b.dataset.attributes["interval_start"].clone())
+            .collect::<Vec<_>>();
+        if lead == "006" {
+            assert!(origins.iter().all(|at| at == "2026-12-04T00:00:00+00:00"));
+        } else {
+            assert!(origins.contains(&"2026-12-04T06:00:00+00:00".into()));
+            assert!(origins.contains(&"2026-12-04T00:00:00+00:00".into()));
+        }
+    }
+}
+
+#[test]
+fn forecast_reader_uses_native_metres_under_explicit_normalization_scope() {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            terrio::config::pop_scope();
+        }
+    }
+    terrio::config::push_scope(std::collections::HashMap::from([(
+        "GRIB_NORMALIZE_UNITS".into(),
+        Some("YES".into()),
+    )]));
+    let _restore = Restore;
+    let batches = acquisition::providers::ecmwf::ifs::parse_file(
+        &fixture("forecast/ecmwf.grib2"),
+        [-0.1, -0.1, 0.35, 0.35],
+    )
+    .unwrap();
+    let batch = &batches[0];
+    assert_eq!(batch.dataset.units, "m");
+    let y = batch.block.axes[0]
+        .values
+        .iter()
+        .position(|v| *v == 0.)
+        .unwrap();
+    let x = batch.block.axes[1]
+        .values
+        .iter()
+        .position(|v| *v == 0.)
+        .unwrap();
+    assert!(
+        (batch.block.values[y * batch.block.axes[1].values.len() + x].unwrap() - 0.001).abs()
+            < 1e-9
+    );
+}
+
+#[test]
+fn forecast_single_cell_crop_retains_half_degree_footprint() {
+    let batches = acquisition::providers::noaa::gfs::parse_file(
+        &fixture("forecast/noaa-half-degree.grib2"),
+        [0.3, 0.3, 0.4, 0.4],
+    )
+    .unwrap();
+    for batch in batches {
+        let spacing = batch.dataset.geographic_spacing().unwrap().unwrap();
+        assert_eq!(spacing.longitude_degrees, 0.5);
+        assert_eq!(spacing.latitude_degrees, 0.5);
+        assert_eq!(batch.block.axes[0].values, [0.5]);
+        assert_eq!(batch.block.axes[1].values, [0.5]);
+        assert_eq!(batch.block.values.len(), 1);
+        assert!(batch.block.values[0].unwrap() > 0.0);
+    }
+}
+
+#[test]
+fn ons_review_retains_native_conflicts_and_reports_invalid_measurements() {
+    use acquisition::providers::ons::hourly::{OnsRecordPolicy, parse_with_policy};
+    let bytes = b"id_reservatorio;din_instante;val_vazaoafluente;val_vazaodefluente\nR;2026-11-22 01:00:00;-3.5;0\nR;2026-11-22 02:00:00;bad;NaN\nR;2026-11-22 03:00:00;2;1\nR;2026-11-22 03:00:00;3;1\nR;2026-11-22 23:59:00;4;0\nR;2026-11-23 00:00:00;5;0\n";
+    let range =
+        acquisition::DateRange::new("2026-11-22".parse().unwrap(), "2026-11-23".parse().unwrap())
+            .unwrap();
+    assert!(
+        parse_with_policy(
+            bytes.as_slice(),
+            &Default::default(),
+            range,
+            OnsRecordPolicy::Strict
+        )
+        .is_err()
+    );
+    let result = parse_with_policy(
+        bytes.as_slice(),
+        &Default::default(),
+        range,
+        OnsRecordPolicy::Review,
+    )
+    .unwrap();
+    assert_eq!(result.invalid_measurements.len(), 2);
+    let values = |variable: &str, time: &str| {
+        result
+            .batches
+            .iter()
+            .filter(|b| b.dataset.variable == variable)
+            .flat_map(|b| b.block.times.iter().zip(&b.block.values))
+            .filter(|(at, _)| at.starts_with(time))
+            .map(|(_, v)| *v)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("inflow", "2026-11-22 01:00:00"), [Some(-3.5)]);
+    assert_eq!(values("outflow", "2026-11-22 01:00:00"), [Some(0.0)]);
+    assert_eq!(values("inflow", "2026-11-22 02:00:00"), [None]);
+    assert_eq!(
+        values("inflow", "2026-11-22 03:00:00"),
+        [Some(2.0), Some(3.0)]
+    );
+    assert_eq!(values("inflow", "2026-11-22 23:59:00"), [Some(4.0)]);
+    assert_eq!(values("inflow", "2026-11-23 00:00:00"), [Some(5.0)]);
+}

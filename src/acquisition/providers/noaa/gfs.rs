@@ -43,7 +43,12 @@ pub(crate) fn fetch(
     path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> Result<Vec<String>> {
-    crate::acquisition::native::collect_fetch(request, path, emit)
+    crate::acquisition::native::collect_fetch(
+        request,
+        path,
+        emit,
+        std::time::Duration::from_secs(120),
+    )
 }
 pub(crate) const ENDPOINT: &str = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl";
 pub(crate) fn download_at(
@@ -81,7 +86,22 @@ pub(crate) fn visit_native(
     crate::acquisition::native::forecast_native(
         route,
         forecast_leads(),
-        |client, cycle, lead, bbox| download_at(client, &endpoint, cycle, lead, bbox),
+        |client, cycle, lead, bbox| {
+            // This endpoint serves the declared 0.25-degree product. Include
+            // neighboring centers needed by the local footprint-touch crop.
+            let [west, south, east, north] = bbox;
+            let source_bbox = [
+                (west - 0.125).max(-180.),
+                (south - 0.125).max(-90.),
+                (east + 0.125).min(180.),
+                (north + 0.125).min(90.),
+            ];
+            Ok(crate::acquisition::native::DownloadedSource {
+                bytes: download_at(client, &endpoint, cycle, lead, source_bbox)?,
+                supporting_receipts: vec![],
+                source_artifacts: vec![],
+            })
+        },
         parse_file,
         std::time::Duration::from_secs(10),
     )

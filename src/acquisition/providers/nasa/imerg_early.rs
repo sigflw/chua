@@ -303,7 +303,12 @@ pub(crate) fn fetch(
     path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
-    crate::acquisition::native::collect_fetch(request, path, emit)
+    crate::acquisition::native::collect_fetch(
+        request,
+        path,
+        emit,
+        std::time::Duration::from_secs(60),
+    )
 }
 pub(crate) fn import_file(
     request: &crate::acquisition::Request,
@@ -447,7 +452,7 @@ pub(crate) fn visit_native(
         last = Some(std::time::Instant::now());
         let granules =
             parse_catalog(&bytes, start, end).map_err(|e| failure(StreamFailure::Invalid, e))?;
-        sink(native_source(
+        let mut catalog_source = native_source(
             request,
             range,
             format!("CMR/{start}/{end}"),
@@ -455,15 +460,21 @@ pub(crate) fn visit_native(
             &bytes,
             None,
             vec![],
-        )?)?;
+        )?;
+        catalog_source
+            .source_artifacts
+            .push(crate::acquisition::SourceArtifact::from_bytes(
+                &bytes, scratch, options,
+            )?);
+        sink(catalog_source)?;
         for (at, granule) in granules {
             options.pace(last)?;
             let bytes = download_granule(client, &granule.url, &token)?;
             last = Some(std::time::Instant::now());
-            let batches = with_file(&bytes, scratch, |path| {
+            let (batches, artifact) = with_file(&bytes, scratch, options, |path| {
                 Ok(vec![parse_file(path, at, bbox)?])
             })?;
-            sink(native_source(
+            let mut source = native_source(
                 request,
                 range,
                 granule.id,
@@ -471,7 +482,9 @@ pub(crate) fn visit_native(
                 &bytes,
                 None,
                 batches,
-            )?)?;
+            )?;
+            source.source_artifacts.push(artifact);
+            sink(source)?;
         }
     }
     Ok(())

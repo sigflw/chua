@@ -16,7 +16,7 @@ pub fn parse(
     range: DateRange,
     source_timezone: Option<&crate::store::Timezone>,
 ) -> Result<Vec<Batch>> {
-    parse_impl(bytes, station, range, source_timezone, false)
+    parse_with_options(bytes, station, range, source_timezone, false, false)
 }
 /// Interpret the supplied zone only for unzoned labels, retaining explicit
 /// offsets and splitting time kinds into distinct native fragments.
@@ -26,14 +26,15 @@ pub fn parse_with_timezone_default(
     range: DateRange,
     source_timezone: Option<&crate::store::Timezone>,
 ) -> Result<Vec<Batch>> {
-    parse_impl(bytes, station, range, source_timezone, true)
+    parse_with_options(bytes, station, range, source_timezone, true, false)
 }
-fn parse_impl(
+pub fn parse_with_options(
     bytes: &[u8],
     station: &str,
     range: DateRange,
     source_timezone: Option<&crate::store::Timezone>,
     timezone_is_default: bool,
+    invalid_measurements_as_missing: bool,
 ) -> Result<Vec<Batch>> {
     let document = roxmltree::Document::parse(std::str::from_utf8(bytes)?)?;
     let mut builders = BTreeMap::new();
@@ -53,12 +54,18 @@ fn parse_impl(
                 .and_then(|n| n.text())
         };
         if field("CodEstacao")
-            .is_none_or(|s| s.trim_start_matches('0') != station.trim_start_matches('0'))
+            .is_none_or(|s| s.trim().trim_start_matches('0') != station.trim_start_matches('0'))
         {
             continue;
         }
-        let time = field("DataHora").context("ANA XML record has no timestamp")?;
-        if !in_range(time, range)? {
+        let time = field("DataHora")
+            .context("ANA XML record has no timestamp")?
+            .trim();
+        if !(if timezone_is_default {
+            crate::acquisition::common::series::in_default_zone_range(time, range, source_timezone)?
+        } else {
+            in_range(time, range)?
+        }) {
             continue;
         }
         let aware = crate::store::time::parse_offset(time).is_ok();
@@ -77,11 +84,11 @@ fn parse_impl(
             let value = if raw.is_empty() || raw == "-" {
                 None
             } else {
-                Some(
-                    raw.replace(',', ".")
-                        .parse::<f64>()
-                        .with_context(|| format!("invalid ANA {field_name}"))?,
-                )
+                match raw.replace(',', ".").parse::<f64>() {
+                    Ok(value) if value.is_finite() => Some(value),
+                    _ if invalid_measurements_as_missing => None,
+                    _ => bail!("invalid ANA {field_name}"),
+                }
             };
             let builder = builders.entry((variable, aware)).or_insert_with(|| {
                 SeriesBuilder::new(
@@ -140,7 +147,12 @@ pub(crate) fn fetch(
     path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
-    crate::acquisition::native::collect_fetch(request, path, emit)
+    crate::acquisition::native::collect_fetch(
+        request,
+        path,
+        emit,
+        std::time::Duration::from_secs(120),
+    )
 }
 
 pub(crate) fn bulk(
@@ -223,6 +235,7 @@ pub(crate) fn visit_native(
     let crate::acquisition::native::NativeRoute {
         request,
         options,
+        scratch,
         public,
         endpoints,
         sink,
@@ -248,14 +261,16 @@ pub(crate) fn visit_native(
                 options.timeout,
             )?;
             last = Some(std::time::Instant::now());
-            let parse = if options.source_timezone_is_default {
-                parse_with_timezone_default
-            } else {
-                parse
-            };
-            let batches = parse(&bytes, station, range, request.source_timezone.as_ref())
-                .map_err(|e| failure(StreamFailure::Invalid, e))?;
-            sink(native_source(
+            let batches = parse_with_options(
+                &bytes,
+                station,
+                range,
+                request.source_timezone.as_ref(),
+                options.source_timezone_is_default,
+                options.ana_invalid_measurements_as_missing,
+            )
+            .map_err(|e| failure(StreamFailure::Invalid, e))?;
+            let mut source = native_source(
                 request,
                 range,
                 format!("{station}/xml/{}-{}", range.start, range.end),
@@ -263,10 +278,36 @@ pub(crate) fn visit_native(
                 &bytes,
                 None,
                 batches,
-            )?)?;
+            )?;
+            source
+                .source_artifacts
+                .push(crate::acquisition::SourceArtifact::from_bytes(
+                    &bytes, scratch, options,
+                )?);
+            sink(source)?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn import_native_file(
+    request: &crate::acquisition::Request,
+    path: &std::path::Path,
+    options: &crate::acquisition::NativeOptions<'_>,
+    emit: &mut dyn FnMut(Batch) -> Result<()>,
+) -> Result<Vec<String>> {
+    validate(request)?;
+    for batch in parse_with_options(
+        &std::fs::read(path)?,
+        request.station()?,
+        request.range,
+        request.source_timezone.as_ref(),
+        options.source_timezone_is_default,
+        options.ana_invalid_measurements_as_missing,
+    )? {
+        emit(batch)?;
+    }
+    Ok(vec![])
 }
 
 #[cfg(test)]

@@ -115,7 +115,15 @@ fn parse_impl(
                 .context("BNDMET timestamp out of range")?
                 .to_rfc3339()
         };
-        if !in_range(&time, range)? {
+        if !(if timezone_is_default {
+            crate::acquisition::common::series::in_default_zone_range(
+                &time,
+                range,
+                source_timezone,
+            )?
+        } else {
+            in_range(&time, range)?
+        }) {
             continue;
         }
         let value = if raw.is_null() || raw.as_str().is_some_and(|s| matches!(s.trim(), "" | "-")) {
@@ -123,7 +131,7 @@ fn parse_impl(
         } else {
             Some(
                 raw.as_f64()
-                    .or_else(|| raw.as_str()?.parse().ok())
+                    .or_else(|| raw.as_str()?.trim().parse().ok())
                     .context("invalid BNDMET value")?,
             )
         };
@@ -205,7 +213,12 @@ pub(crate) fn fetch(
     path: &std::path::Path,
     emit: &mut dyn FnMut(crate::acquisition::Batch) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<String>> {
-    crate::acquisition::native::collect_fetch(request, path, emit)
+    crate::acquisition::native::collect_fetch(
+        request,
+        path,
+        emit,
+        std::time::Duration::from_secs(60),
+    )
 }
 
 pub(crate) fn bulk(
@@ -310,6 +323,7 @@ pub(crate) fn visit_native(
     let crate::acquisition::native::NativeRoute {
         request,
         options,
+        scratch,
         client,
         endpoints,
         sink,
@@ -360,7 +374,7 @@ pub(crate) fn visit_native(
                     request.source_timezone.as_ref(),
                 )
                 .map_err(|e| failure(StreamFailure::Invalid, e))?;
-                sink(native_source(
+                let mut source = native_source(
                     request,
                     range,
                     format!("{station}/{}/{}-{}", product.code(), range.start, range.end),
@@ -368,11 +382,51 @@ pub(crate) fn visit_native(
                     &bytes,
                     None,
                     batches,
-                )?)?;
+                )?;
+                source
+                    .source_artifacts
+                    .push(crate::acquisition::SourceArtifact::from_bytes(
+                        &bytes, scratch, options,
+                    )?);
+                sink(source)?;
             }
         }
     }
     Ok(())
+}
+
+pub(crate) fn import_native_file(
+    request: &crate::acquisition::Request,
+    path: &std::path::Path,
+    options: &crate::acquisition::NativeOptions<'_>,
+    emit: &mut dyn FnMut(Batch) -> Result<()>,
+) -> Result<Vec<String>> {
+    validate(request)?;
+    ensure!(
+        request.variables.len() == 1,
+        "BNDMET file import requires one variable"
+    );
+    let product = match request.variables[0].as_str() {
+        "rain" => BndmetProduct::Rain,
+        "wind_speed" => BndmetProduct::Speed,
+        "wind_direction" => BndmetProduct::Direction,
+        _ => unreachable!(),
+    };
+    let parse = if options.source_timezone_is_default {
+        parse_with_timezone_default
+    } else {
+        parse
+    };
+    for batch in parse(
+        &std::fs::read(path)?,
+        request.station()?,
+        product,
+        request.range,
+        request.source_timezone.as_ref(),
+    )? {
+        emit(batch)?;
+    }
+    Ok(vec![])
 }
 
 #[cfg(test)]

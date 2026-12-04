@@ -189,3 +189,36 @@ points expose the same interpretation for retained data. Different time kinds
 become distinct native fragments, preserving original labels. Ordinary parser
 calls retain the strict single-declaration behavior above. Equal instants with
 different offset spellings deduplicate equal measurements and reject conflicts.
+
+Native file import takes an explicit scratch directory. It copies and hashes in
+bounded chunks into a private snapshot retaining the original basename, then
+parses those same bytes. The caller's file remains untouched even if it changes
+while decoding. `import_native_with_options` checks cooperative cancellation
+through copying, around decoding and before the sink; unaccepted snapshots are
+removed on cancellation or failure. Scratch storage remains caller-owned for
+process-interruption recovery.
+
+`ana_invalid_measurements_as_missing` explicitly maps malformed or nonfinite ANA
+field numbers to missing native measurements. The default rejects them. With the
+fallback-zone interpretation, the supplied zone also defines source-calendar date
+selection for offset-bearing ANA/BNDMET labels, without replacing their offsets.
+
+Each accepted source also carries opaque `source_artifacts` guards. Keep these
+through canonical publication or an explicit abort; dropping the last guard
+removes only its owned staging. Receipts contain no temporary paths. ECMWF index
+responses have separate supporting receipts and guards. `NativeClient` reuses
+HTTP connections for the selected timeout and preserves pacing between serial
+fetch calls, including an unavailable NOAA cycle followed by an older cycle.
+
+`ons_record_policy = OnsRecordPolicy::Review` preserves duplicate native records
+in independent fragments for downstream review. Malformed and nonfinite numbers
+become missing with typed station/variable/time diagnostics. Strict parsing remains
+the default. Chua retains the published clocks, including 23:59; the caller owns
+its operational hour convention and can omit conflicting hours while keeping
+valid neighboring records.
+
+Forecast batches retain physical geographic cell spacing in dataset attributes,
+exposed by `Dataset::geographic_spacing`, including a one-cell crop. Forecast
+selection includes cells whose physical footprints touch the requested bounding
+box. Decoder coordinates and native precipitation units remain intact; a signed
+bounding box can select native longitudes in 0–360 degrees without rewriting them.

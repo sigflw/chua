@@ -32,6 +32,7 @@ pub(crate) fn read(
 ) -> Result<Vec<Batch>> {
     validate_bbox(bbox)?;
     validate_grids(path)?;
+    let _scope = NativeUnits::new();
     let mut raster = open_raster_lazy(path.to_str().context("non-UTF8 GRIB path")?)
         .map_err(anyhow::Error::msg)?;
     let gt = raster.geo_transform();
@@ -47,13 +48,14 @@ pub(crate) fn read(
     let xs: Vec<_> = (0..raster.width())
         .filter(|i| {
             let x = gt[0] + (*i as f64 + 0.5) * gt[1];
-            x >= bbox[0] && x <= bbox[2]
+            let selected = if x > 180.0 { x - 360.0 } else { x };
+            selected + gt[1] / 2.0 >= bbox[0] && selected - gt[1] / 2.0 <= bbox[2]
         })
         .collect();
     let ys: Vec<_> = (0..raster.height())
         .filter(|i| {
             let y = gt[3] + (*i as f64 + 0.5) * gt[5];
-            y >= bbox[1] && y <= bbox[3]
+            y - gt[5] / 2.0 >= bbox[1] && y + gt[5] / 2.0 <= bbox[3]
         })
         .collect();
     ensure!(
@@ -127,15 +129,31 @@ pub(crate) fn read(
             cycle.format("%Y%m%dT%H%M%SZ"),
             bbox_key(bbox)
         );
-        let values = raster
-            .read_window_f64(
-                Window::new(xs[0], ys[0], width, height),
-                &FloatReadOptions {
-                    bands: vec![index + 1],
-                    ..Default::default()
-                },
-            )
-            .map_err(anyhow::Error::msg)?;
+        // A signed crop can select two native longitude runs around Greenwich.
+        // Read only those runs, retaining the decoder's native coordinate order.
+        let mut values = vec![0.0; width * height];
+        let mut start = 0;
+        while start < width {
+            let mut end = start + 1;
+            while end < width && xs[end] == xs[end - 1] + 1 {
+                end += 1;
+            }
+            let run_width = end - start;
+            let run = raster
+                .read_window_f64(
+                    Window::new(xs[start], ys[0], run_width, height),
+                    &FloatReadOptions {
+                        bands: vec![index + 1],
+                        ..Default::default()
+                    },
+                )
+                .map_err(anyhow::Error::msg)?;
+            for row in 0..height {
+                values[row * width + start..row * width + end]
+                    .copy_from_slice(&run[row * run_width..(row + 1) * run_width]);
+            }
+            start = end;
+        }
         ensure!(
             !values.iter().any(|v| v.is_infinite()),
             "infinite GRIB value"
@@ -143,6 +161,8 @@ pub(crate) fn read(
         let mut attributes = BTreeMap::new();
         attributes.insert("cycle".into(), cycle.to_rfc3339());
         attributes.insert("interval_start".into(), interval_start.to_rfc3339());
+        attributes.insert("longitude_spacing_degrees".into(), gt[1].to_string());
+        attributes.insert("latitude_spacing_degrees".into(), (-gt[5]).to_string());
         batches.push(Batch {
             dataset: Dataset {
                 id,

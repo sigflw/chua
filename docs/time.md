@@ -259,3 +259,9 @@ of all requested source identities: the caller must still qualify complete
 acquisition coverage. `truncate_points_to_minute` applies an explicit minute-label
 convention only when assigning point samples to bins; source labels and values
 remain unchanged. The defaults retain partial-bin and original-time behavior.
+
+`allow_repeated_points` permits equal instants across independently validated
+point blocks when the caller intentionally supplies multiple observations with
+the same timestamp precision. Each contributes its own Sum/Mean weight. It does
+not relax native block uniqueness or provider conflict checks. The default still
+rejects repeated points; no timestamps are invented to separate readings.

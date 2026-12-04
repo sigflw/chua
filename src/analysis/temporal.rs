@@ -60,6 +60,9 @@ pub struct TemporalOptions {
     /// Apply the caller's minute-label convention only when assigning point bins.
     /// Original timestamps still determine ordering and remain in native data.
     pub truncate_points_to_minute: bool,
+    /// Permit independently validated point blocks to contribute at equal instants.
+    /// Each block must still have unique native labels.
+    pub allow_repeated_points: bool,
 }
 impl TemporalOptions {
     pub fn new(window: TimeInterval, method: TemporalMethod) -> Self {
@@ -74,6 +77,7 @@ impl TemporalOptions {
             observation_day: None,
             require_complete_intervals: false,
             truncate_points_to_minute: false,
+            allow_repeated_points: false,
         }
     }
 }
@@ -347,7 +351,8 @@ impl<'a> Engine<'a> {
         emit: &mut impl FnMut(NormalizedBlock) -> Result<()>,
     ) -> Result<()> {
         ensure!(
-            self.previous_point.is_none_or(|p| at > p),
+            self.previous_point
+                .is_none_or(|p| at > p || self.options.allow_repeated_points && at == p),
             "duplicate or unordered source point"
         );
         self.previous_point = Some(at);
