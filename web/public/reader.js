@@ -5,7 +5,7 @@ const ready = Promise.all([
   h5wasm.ready,
   import("./analysis.mjs"),
 ]);
-let fs, analysis, sql, datasets, files;
+let fs, analysis, sql, datasets, files, collectionBase;
 
 function rows(db, query) {
   const stmt = db.prepare(query);
@@ -18,11 +18,21 @@ function rows(db, query) {
   }
 }
 async function withArtifact(path, run) {
-  const file = files.get(path);
-  if (!file) throw Error("Missing indexed artifact: " + path);
-  fs.mount(fs.filesystems.WORKERFS, { files: [file] }, "/artifact");
+  let name;
+  if (collectionBase) {
+    // The desktop host serves only local collection artifacts and supports byte ranges.
+    name = "selection.nc";
+    const url =
+      collectionBase + path.split("/").map(encodeURIComponent).join("/");
+    fs.createLazyFile("/artifact", name, url, true, false);
+  } else {
+    const file = files.get(path);
+    if (!file) throw Error("Missing indexed artifact: " + path);
+    name = file.name;
+    fs.mount(fs.filesystems.WORKERFS, { files: [file] }, "/artifact");
+  }
   try {
-    const h5 = new h5wasm.File("/artifact/" + file.name, "r");
+    const h5 = new h5wasm.File("/artifact/" + name, "r");
     try {
       return await run(h5);
     } finally {
@@ -31,7 +41,8 @@ async function withArtifact(path, run) {
   } catch (e) {
     throw Error(path + ": " + (e.message ?? e));
   } finally {
-    fs.unmount("/artifact");
+    if (collectionBase) fs.unlink("/artifact/" + name);
+    else fs.unmount("/artifact");
   }
 }
 function layout(h5, id) {
@@ -52,8 +63,7 @@ function axisIndex(axes, coord) {
       a.name === (coord === "x" ? "longitude" : "latitude"),
   );
 }
-async function open(input) {
-  [sql, { FS: fs }, analysis] = await ready;
+async function registryBytes(input) {
   files = new Map(
     input.map((file) => [
       file.webkitRelativePath.split("/").slice(1).join("/"),
@@ -73,9 +83,21 @@ async function open(input) {
       "The registry has an active transaction file. Finish writing the collection and open the folder again.",
     );
   }
-  const db = new sql.Database(
-    new Uint8Array(await files.get("registry.sqlite").arrayBuffer()),
-  );
+  return files.get("registry.sqlite").arrayBuffer();
+}
+async function open({ files: input, base }) {
+  [sql, { FS: fs }, analysis] = await ready;
+  collectionBase = base;
+  let bytes;
+  if (base) {
+    const response = await fetch(base + "registry.sqlite");
+    if (!response.ok)
+      throw Error("Could not open the selected collection registry.");
+    bytes = await response.arrayBuffer();
+  } else {
+    bytes = await registryBytes(input);
+  }
+  const db = new sql.Database(new Uint8Array(bytes));
   fs.mkdir("/artifact");
   try {
     if (rows(db, "PRAGMA user_version")[0].user_version !== 3)
@@ -126,7 +148,7 @@ async function open(input) {
         d.first_year = d.paths[0].firstYear;
         d.last_year = d.paths.at(-1).lastYear;
         for (const p of d.paths)
-          if (!files.has(p.file))
+          if (!base && !files.has(p.file))
             throw Error("Missing indexed artifact: " + p.file);
         if (!d.code) {
           d.axes = await withArtifact(d.paths[0].file, (h) => layout(h, d.id));
@@ -362,7 +384,7 @@ async function query(request) {
 onmessage = async ({ data }) => {
   try {
     if (data.type === "open") {
-      postMessage({ type: "inventory", datasets: await open(data.files) });
+      postMessage({ type: "inventory", datasets: await open(data) });
       return;
     }
     latest = data.seq;

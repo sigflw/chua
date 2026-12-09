@@ -7,7 +7,7 @@ the folder again after changing it with the CLI.
 
 The static bundle includes the readers, map geometry, and plotting code. The
 page sends no collection files, credentials, or coordinates over the network.
-Use the existing [CLI acquisition commands](regional-acquisition.md) to fetch or
+Use [Chua Desktop](desktop.md) or the [CLI acquisition commands](regional-acquisition.md) to fetch or
 import provider data. Any provider already stored in the collection is available
 for browsing.
 

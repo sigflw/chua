@@ -353,8 +353,8 @@ pub(crate) fn import_file(
     emit: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<Vec<String>> {
     validate(request)?;
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("runs/era5t-import");
-    std::fs::create_dir_all(&base)?;
+    let base = Path::new("runs/era5t-import");
+    std::fs::create_dir_all(base)?;
     let scratch = tempfile::tempdir_in(base)?;
     import_at(request, path, scratch.path(), emit)?;
     Ok(vec![])

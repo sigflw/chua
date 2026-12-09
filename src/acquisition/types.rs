@@ -1,12 +1,15 @@
 use crate::store::{Block, Collection, Dataset, Timezone};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, clap::ValueEnum,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
     AnaConventional,
+    #[value(alias = "ana-hidroweb")]
     AnaTelemetry,
     AnaXml,
     InmetAutomatic,
@@ -21,32 +24,15 @@ pub enum Source {
     IfsAnalysis,
     Cabra,
     Era5t,
+    #[value(alias = "pardig")]
     PardigNrt,
     PardigLr,
 }
 impl FromStr for Source {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self> {
-        Ok(match s {
-            "ana-conventional" => Self::AnaConventional,
-            "ana-telemetry" | "ana-hidroweb" => Self::AnaTelemetry,
-            "ana-xml" => Self::AnaXml,
-            "inmet-automatic" => Self::InmetAutomatic,
-            "bndmet" => Self::Bndmet,
-            "ons" => Self::Ons,
-            "imerg" => Self::Imerg,
-            "ecmwf" => Self::Ecmwf,
-            "noaa" => Self::Noaa,
-            "camels-br" => Self::CamelsBr,
-            "uniplu-br" => Self::UnipluBr,
-            "era5-icechunk" => Self::Era5Icechunk,
-            "ifs-analysis" => Self::IfsAnalysis,
-            "cabra" => Self::Cabra,
-            "era5t" => Self::Era5t,
-            "pardig" | "pardig-nrt" => Self::PardigNrt,
-            "pardig-lr" => Self::PardigLr,
-            _ => bail!("unknown source {s:?}"),
-        })
+        <Self as clap::ValueEnum>::from_str(s, false)
+            .map_err(|_| anyhow::anyhow!("unknown source {s:?}"))
     }
 }
 

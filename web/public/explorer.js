@@ -325,76 +325,88 @@ function connect(listener) {
     const files = Array.from(e.target.files);
     if (!files.length) return;
     e.target.value = "";
-    worker?.terminate();
-    resetDrawing();
-    clearChart();
-    registry.clear();
-    visible = [];
-    active = null;
-    selection = {};
-    latestView = "";
-    redrawMark();
-    drawLayers();
-    note("");
-    emit({ type: "opening" });
-    worker = new Worker("./reader.js");
-    worker.onerror = (e) => {
-      if (e.currentTarget !== worker) return;
-      clearChart();
-      status(e.message || "Collection reader failed.", true);
-    };
-    worker.onmessage = ({ data, currentTarget }) => {
-      if (currentTarget !== worker) return;
-      if (data.seq != null && data.seq !== sequence) return;
-      if (data.type === "inventory") {
-        registry = new Map(data.datasets.map((d) => [d.id, d]));
-        latestView = "";
-        emit(data);
-      } else if (data.type === "result") {
-        redrawMark(data.point);
-        if (data.point && mode === "cell") {
-          const [lon, lat] = data.point;
-          note(
-            "Cell center: " +
-              lat.toFixed(4) +
-              "° latitude, " +
-              lon.toFixed(4) +
-              "° longitude.",
-          );
-        } else if (selection.area && mode === "cell") {
-          const [w, s, e, n] = selection.area.map((v) => v.toFixed(4));
-          note(
-            "Rectangle: " +
-              s +
-              "° to " +
-              n +
-              "° latitude, " +
-              w +
-              "° to " +
-              e +
-              "° longitude.",
-          );
-        }
-        plot(data.points, data.description);
-        emit({
-          type: "result",
-          analysis: {
-            years: data.years,
-            samples: data.points.length,
-            description: data.description,
-          },
-        });
-      } else if (data.type === "error") {
-        clearChart();
-        status(data.message, true);
-      }
-    };
-    worker.postMessage({ type: "open", files });
+    openCollection({ files });
   });
+  if (
+    window.webkit?.messageHandlers?.collection &&
+    location.hash === "#collection"
+  )
+    openCollection({ base: new URL("./collection/", location.href).href });
+}
+function openCollection(input) {
+  worker?.terminate();
+  resetDrawing();
+  clearChart();
+  registry.clear();
+  visible = [];
+  active = null;
+  selection = {};
+  latestView = "";
+  redrawMark();
+  drawLayers();
+  note("");
+  emit({ type: "opening" });
+  worker = new Worker("./reader.js");
+  worker.onerror = (e) => {
+    if (e.currentTarget !== worker) return;
+    clearChart();
+    status(e.message || "Collection reader failed.", true);
+  };
+  worker.onmessage = ({ data, currentTarget }) => {
+    if (currentTarget !== worker) return;
+    if (data.seq != null && data.seq !== sequence) return;
+    if (data.type === "inventory") {
+      registry = new Map(data.datasets.map((d) => [d.id, d]));
+      latestView = "";
+      emit(data);
+    } else if (data.type === "result") {
+      redrawMark(data.point);
+      if (data.point && mode === "cell") {
+        const [lon, lat] = data.point;
+        note(
+          "Cell center: " +
+            lat.toFixed(4) +
+            "° latitude, " +
+            lon.toFixed(4) +
+            "° longitude.",
+        );
+      } else if (selection.area && mode === "cell") {
+        const [w, s, e, n] = selection.area.map((v) => v.toFixed(4));
+        note(
+          "Rectangle: " +
+            s +
+            "° to " +
+            n +
+            "° latitude, " +
+            w +
+            "° to " +
+            e +
+            "° longitude.",
+        );
+      }
+      plot(data.points, data.description);
+      emit({
+        type: "result",
+        analysis: {
+          years: data.years,
+          samples: data.points.length,
+          description: data.description,
+        },
+      });
+    } else if (data.type === "error") {
+      clearChart();
+      status(data.message, true);
+    }
+  };
+  worker.postMessage({ type: "open", ...input });
 }
 window.chua = {
   connect,
-  choose: () => $("folder").click(),
+  choose: () => {
+    const desktop = window.webkit?.messageHandlers?.collection;
+    if (desktop) desktop.postMessage("choose");
+    else $("folder").click();
+  },
   fit,
   rectangle: () => {
     resetDrawing();

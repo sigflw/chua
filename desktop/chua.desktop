@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Chua
+Comment=Download and explore climate and hydrology data
+Exec=/usr/lib/chua-desktop/chua_desktop.py
+Icon=applications-science
+Type=Application
+Categories=Science;Geoscience;DataVisualization;
+Terminal=false

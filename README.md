@@ -18,6 +18,8 @@ The data contract is standalone **NetCDF-4 files** under `<collection>/data/`;
 NetCDF paths. Regional acquisition, source-unit failure reports, coverage and
 integrity checks are described in [regional bulk acquisition](docs/regional-acquisition.md).
 
+[Chua Desktop](docs/desktop.md) packages the native downloader and explorer in a Linux desktop window. Select a provider and a local collection, download or import data, then open the map, time series and coverage views.
+
 The [Dioxus browser explorer](docs/browser-explorer.md) opens a local collection
 folder to map stations and grid footprints, plot station, cell and rectangle
 series, and inspect monthly and annual coverage. It runs from static files and
