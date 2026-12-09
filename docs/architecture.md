@@ -1,6 +1,6 @@
 # Architecture
 
-The single `chua` package separates provider acquisition, canonical storage,
+The native `chua` package separates provider acquisition, canonical storage,
 analysis and export into library modules. The executable keeps command parsing
 and dispatch in a private `cli` module with a thin `main` entrypoint.
 
@@ -105,3 +105,7 @@ Joining unrelated series remains a consumer task. See [time behavior](time.md).
 
 See [collection layout and APIs](collections.md). Additional exporters and
 analytical functions are future work, not current commands.
+
+The [browser explorer](browser-explorer.md) is a separate Dioxus Web package.
+Its browser worker reads the same schema-3 registry and NetCDF artifacts and
+the UI shares declared-cadence rules with native analysis.

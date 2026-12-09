@@ -18,6 +18,11 @@ The data contract is standalone **NetCDF-4 files** under `<collection>/data/`;
 NetCDF paths. Regional acquisition, source-unit failure reports, coverage and
 integrity checks are described in [regional bulk acquisition](docs/regional-acquisition.md).
 
+The [Dioxus browser explorer](docs/browser-explorer.md) opens a local collection
+folder to map stations and grid footprints, plot station, cell and rectangle
+series, and inspect monthly and annual coverage. It runs from static files and
+uses the browser for all data access.
+
 ## Use a collection
 
 An offline example using a retained provider fixture:
@@ -116,7 +121,7 @@ See [provider behavior](docs/providers.md),
 
 ## Rust library
 
-The single `chua` package provides a library with public `store`, `acquisition`
+The native `chua` package provides a library with public `store`, `acquisition`
 and `analysis` modules, plus an executable with a private `cli` module.
 Consumers depend on `chua` and use paths such as `chua::store::Collection` and
 `chua::acquisition::providers`. Store owns CSV export through
