@@ -20,7 +20,7 @@ function rows(db, query) {
 async function withArtifact(path, run) {
   let name;
   if (collectionBase) {
-    // The desktop host serves only local collection artifacts and supports byte ranges.
+    // The local dashboard serves indexed collection artifacts with byte ranges.
     name = "selection.nc";
     const url =
       collectionBase + path.split("/").map(encodeURIComponent).join("/");

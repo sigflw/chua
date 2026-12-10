@@ -1,3 +1,4 @@
+mod dashboard;
 mod normalize;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -20,6 +21,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Open a local collection dashboard in the default browser.
+    Dashboard(dashboard::Options),
     /// List the acquisition source identifiers and aliases as JSON.
     Sources,
     /// Create an empty collection directory.
@@ -414,6 +417,7 @@ fn report_acquisition(
 }
 pub fn run() -> Result<()> {
     match Cli::parse().command {
+        Command::Dashboard(options) => options.run()?,
         Command::Sources => {
             use clap::ValueEnum;
             let sources: Vec<_> = Source::value_variants()

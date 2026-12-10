@@ -1,39 +1,67 @@
-# Browser collection explorer
+# Local collection dashboard
 
-Open the explorer, choose **Open collection**, and select the folder containing
-`registry.sqlite` and `data/`. The page reads a completed schema-3 Chua collection
-in the browser. The browser's folder permission lasts for the session. Choose
-the folder again after changing it with the CLI.
+Run the dashboard against an existing schema-3 Chua collection:
 
-The static bundle includes the readers, map geometry, and plotting code. The
-page sends no collection files, credentials, or coordinates over the network.
-Use [Chua Desktop](desktop.md) or the [CLI acquisition commands](regional-acquisition.md) to fetch or
-import provider data. Any provider already stored in the collection is available
-for browsing.
+```sh
+chua dashboard --collection collection
+```
 
-## Build and open locally
+Chua opens the dashboard in your default browser. Keep the terminal running and
+press Ctrl+C to stop the server. Use `--no-open` to print the URL for manual use,
+or `--port 8080` to choose a fixed port. The default selects a free loopback port.
+The dashboard opens the specified collection automatically. Reload the page
+after updating that collection with the API or CLI.
+
+The server exposes the bundled page, a consistent read-only registry snapshot,
+and indexed NetCDF artifacts under a private session URL on `127.0.0.1`.
+The browser reads grid files in bounded slices through byte-range requests.
+The map and readers are bundled, and collection data stays on your computer.
+Any provider stored in the collection is available for browsing.
+Use the [API and CLI acquisition commands](regional-acquisition.md) to retrieve
+data, and [temporal normalization](time.md#temporal-normalization) for normalization and export.
+
+## Build and package
 
 From the checkout, in the parent Pixi environment, install the Rust WebAssembly
-target and the CLI version matching `web/Cargo.lock` once:
+target and matching bindings generator once:
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install --locked wasm-bindgen-cli --version 0.2.130
 ```
 
-Build and serve the static directory:
+Build the CLI and the dashboard assets:
 
 ```sh
+cargo build --locked --release
 cd web
 npm ci --ignore-scripts --no-bin-links
 npm run build
-python -m http.server 8080 --bind 127.0.0.1 --directory dist
+cd ..
+target/release/chua dashboard --collection runs/example-v3
 ```
 
-Open [the explorer on localhost](http://127.0.0.1:8080). Any ordinary HTTP static
-file server can serve the contents of `web/dist/`. The server supplies assets
-only. Folder selection, SQLite queries, NetCDF decoding and analysis run in the
-browser. The native CLI package and the Dioxus web package build separately.
+For development, the CLI finds `web/dist/` in its checkout. For distribution,
+place the built assets in a directory named `dashboard/` beside the executable.
+An explicit `--assets PATH` overrides that location. End users need the CLI, its
+assets, and an ordinary browser.
+
+`python scripts/build-dashboard.py` builds an archive under `runs/dashboard/`.
+Extract it and run the included `chua` executable, or `chua.exe` on Windows.
+The script builds for its host platform and requires Rust, Node/npm and
+wasm-bindgen as build tools.
+
+## Standalone page
+
+The static bundle also works on an ordinary HTTP server:
+
+```sh
+python -m http.server 8080 --bind 127.0.0.1 --directory web/dist
+```
+
+Open [the explorer on localhost](http://127.0.0.1:8080), choose **Open collection**,
+and select the folder containing `registry.sqlite` and `data/`. Browser folder
+permission lasts for the session. Choose the folder again after changing it.
 
 ## Explore a collection
 

@@ -327,10 +327,7 @@ function connect(listener) {
     e.target.value = "";
     openCollection({ files });
   });
-  if (
-    window.webkit?.messageHandlers?.collection &&
-    location.hash === "#collection"
-  )
+  if (location.hash === "#collection")
     openCollection({ base: new URL("./collection/", location.href).href });
 }
 function openCollection(input) {
@@ -402,11 +399,7 @@ function openCollection(input) {
 }
 window.chua = {
   connect,
-  choose: () => {
-    const desktop = window.webkit?.messageHandlers?.collection;
-    if (desktop) desktop.postMessage("choose");
-    else $("folder").click();
-  },
+  choose: () => $("folder").click(),
   fit,
   rectangle: () => {
     resetDrawing();
