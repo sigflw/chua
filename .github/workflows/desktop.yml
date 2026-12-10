@@ -1,0 +1,32 @@
+name: Desktop installers
+on:
+  push:
+    branches: [feature/dioxus-browser-gui]
+    paths: ['.github/workflows/desktop.yml', 'desktop/**', 'web/**', 'src/**', 'Cargo.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build native provider backend
+        run: cargo build --locked --release --bin chua
+      - name: Exercise backend
+        shell: bash
+        run: |
+          target/release/chua sources
+          target/release/chua import --source inmet-automatic --start 2025-01-01 --end 2025-01-01 --file tests/fixtures/inmet-2025-a001.csv --collection runs/desktop-test --downloads runs/downloads
+          target/release/chua check --collection runs/desktop-test
