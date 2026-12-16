@@ -27,9 +27,9 @@ async function withDashboard(page, paired, inspect) {
   const surveys = join(dir, "surveys.csv");
   const points = join(dir, "points.csv");
   await writeFile(surveys, (await readFile(join(fixtures, "ana-inspection/surveys.csv"), "utf8"))
-    + "2086,74100000,1,2018-02-23,,57,1,3,25,Comparison survey fixture\n");
+    + "2086,74100000,1,2018-02-23,,57,1,4,30,Comparison survey fixture\n");
   await writeFile(points, (await readFile(join(fixtures, "ana-inspection/points.csv"), "utf8"))
-    + "2086,0,0,1181\n2086,0,10,1131\n2086,0,25,1131\n");
+    + "2086,0,0,1181\n2086,0,10,1131\n2086,0,25,1131\n2086,0,30,1181\n");
   cli(
     "import-ana-inspection",
     "--format",
@@ -143,7 +143,7 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
       await panel.getByRole("button", { name: "Spot gaugings (3)", exact: true }).click();
       await expect(panel.getByText("10:53:00", { exact: true })).toHaveCount(2);
       await expect(panel.getByText("1630", { exact: true })).toBeVisible();
-      await panel.getByRole("button", { name: "Curves", exact: true }).click();
+      await panel.getByRole("button", { name: "Rating Curves", exact: true }).click();
       const graph = panel.getByRole("group", { name: "Stage–discharge and residuals" });
       await expect(graph.locator(".scatterlayer .trace").first()).toBeVisible();
       await expect(panel.getByText("628.2628", { exact: true })).toBeVisible();
@@ -151,7 +151,11 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
       await expect(graph.locator('[data-title="Zoom"]')).toHaveCount(1);
       await panel.getByText("Measurements and residuals", { exact: true }).click();
       await expect(panel.getByRole("columnheader", { name: "Residual (%)" })).toBeVisible();
-      await panel.getByRole("combobox", { name: "Published validity" }).selectOption({ label: "All published periods" });
+      const validity = panel.getByRole("combobox", { name: "Published validity" });
+      await expect(validity.locator("option")).toHaveText([
+        "2012-10-30 through 2025-12-31", "2018-02-23 onward", "All published periods",
+      ]);
+      await validity.selectOption({ label: "All published periods" });
       await expect(panel.getByText("Measurements and residuals", { exact: true })).toHaveCount(2);
       await panel
         .getByRole("combobox", { name: "Published validity" })
@@ -171,15 +175,28 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
       const profileData = () => profiles.evaluate((graph) => graph.data?.map(({ name, x, y }) => [name, x, y]));
       await expect.poll(profileData).toEqual([
         ["2010-04-21 · Survey 55", [-25, -15, -15, 0], [1186, 1143, 1145, 1134]],
-        ["2018-02-23 · Survey 57", [-10, 0, 15], [1181, 1131, 1131]],
+        ["2018-02-23 · Survey 57", [-15.25, -5.25, 9.75, 14.75], [1181, 1131, 1131, 1181]],
       ]);
+      await expect(panel.getByText(/Bank reference elevation 1[,.\s]?176 cm/)).toBeVisible();
+      await expect(panel.getByText(/One profile uses its lowest point/)).toBeVisible();
       const offset = panel.getByRole("spinbutton", { name: /Horizontal offset .*Survey 57/ });
       await offset.fill("-2.5");
       await offset.press("Tab");
       await expect.poll(profileData).toEqual([
         ["2010-04-21 · Survey 55", [-25, -15, -15, 0], [1186, 1143, 1145, 1134]],
-        ["2018-02-23 · Survey 57", [-12.5, -2.5, 12.5], [1181, 1131, 1131]],
+        ["2018-02-23 · Survey 57", [-17.75, -7.75, 7.25, 12.25], [1181, 1131, 1131, 1181]],
       ]);
+      const elevation = panel.getByRole("spinbutton", { name: "Bank reference elevation (cm)" });
+      await elevation.fill("1156");
+      await elevation.press("Tab");
+      await expect.poll(profileData).toEqual([
+        ["2010-04-21 · Survey 55", [-25, -15, -15, 0], [1186, 1143, 1145, 1134]],
+        ["2018-02-23 · Survey 57", [-18.75, -8.75, 6.25, 11.25], [1181, 1131, 1131, 1181]],
+      ]);
+      const alignment = panel.getByRole("combobox", { name: "Align profiles" });
+      await alignment.selectOption({ label: "Lowest point" });
+      await expect(elevation).toBeHidden();
+      await alignment.selectOption({ label: "Banks" });
       await panel.getByText(/Survey 55.*4 points/).click();
       await expect(panel.getByText("1145", { exact: true })).toBeVisible();
       await expect(panel.getByRole("columnheader", { name: "Source distance (m)" })).toBeVisible();
@@ -188,7 +205,7 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
         panel.getByText("No vertical points are stored for this survey."),
       ).toBeVisible();
       const period = panel.getByRole("combobox", { name: "Rating curve period" });
-      await period.selectOption("1");
+      await period.selectOption({ label: "2012-10-30 through 2025-12-31" });
       await expect(panel.getByRole("checkbox", { name: /Survey 57/ })).toBeChecked();
       await expect(offset).toHaveValue("-2.5");
       await expect(panel.getByRole("checkbox", { name: /Survey 55/ })).toHaveCount(0);
@@ -218,7 +235,7 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
       await expect(panel.getByText("10:53:00", { exact: true })).toHaveCount(2);
       await start.fill("1900-01-01");
       await end.fill("1900-01-01");
-      await panel.getByRole("button", { name: "Curves", exact: true }).click();
+      await panel.getByRole("button", { name: "Rating Curves", exact: true }).click();
       await expect(graph.locator(".scatterlayer .trace").first()).toBeVisible();
       await panel.getByRole("combobox", { name: "Curve dates" }).selectOption("1");
       await expect(panel.getByText("No published curves in this date window.")).toBeVisible();

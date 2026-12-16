@@ -197,7 +197,7 @@ dd {
   flex-wrap: wrap;
   gap: 0 10px;
 }
-.survey-offset input {
+.survey-offset input, .survey-controls input[type="number"] {
   display: inline-block;
   width: 6em;
   margin-left: 5px;
@@ -208,6 +208,9 @@ dd {
 #ana-inspection .survey-options label,
 #ana-inspection .survey-controls label {
   margin: 4px 0;
+}
+#ana-inspection .survey-controls label[hidden] {
+  display: none;
 }
 #ana-inspection input[type="checkbox"] {
   width: auto;

@@ -65,11 +65,12 @@ boundaries are inclusive. A blank curve end means open validity.
   series chart marks spot values on matching ANA level or discharge series
   with source dates or source-clock labels. The labelled timestamps in the
   table retain their original precision.
-- **Curves** groups segments by source, validity, consistency and
+- **Rating Curves** groups segments by source, validity, consistency and
   available publication or revision timestamps. **All available dates** keeps
   historical curves and measurements accessible while the inspection dates
   are narrowed. Choose **Inspection date window** to use those dates.
-  Select a validity period or compare all published periods. As in
+  The selector lists each validity period once. If several published versions
+  share a period, they appear separately in the plot and details. As in
   `rating_curve_explorer`, Plotly puts discharge on the horizontal axis and
   stage on the vertical axis, colors periods, and distinguishes segments
   with marker shapes and line styles. Its toolbar controls pan and zoom.
@@ -83,12 +84,15 @@ boundaries are inclusive. A blank curve end means open validity.
   elevation plot. Filter by a published rating-curve period or use all survey
   dates within the inspection window. With a period selected, the chart can
   show segment upper stages and measured gauging stages at the plot midpoint.
-  Survey distances are measured from local origins, so geographic positions
-  along the profiles are unknown. Each profile is shifted horizontally to
-  place its lowest measured point at zero. If several points
-  share the minimum elevation, the one with the smallest source distance is
-  used. Apply a per-survey offset in metres to refine the visual alignment.
-  Survey elevations stay in the source reference. Hover over a point to see
+  Survey distances are measured from local origins. Profiles can extend onto
+  the floodplain. [ANA survey guidelines](https://www.gov.br/ana/pt-br/assuntos/monitoramento-e-eventos-criticos/monitoramento-hidrologico/monitoramento-hidrologico-do-setor-eletrico/resolucao-conjunta-ana-aneel-127-2022/DiretrizesparaElaboracaodoRelatoriodeInstalcaodeEstacoesHidrologicas.pdf#page=64)
+  Bank alignment finds the first crossing of a shared elevation on each side
+  of the lowest point and places their midpoint at zero. The automatic
+  reference is 90% of the way up the shared two-sided elevation range. Enter a
+  reference elevation to adjust the estimate. Profiles that lack two crossings
+  use their lowest points. Choose **Lowest point** to use that alignment for all
+  profiles. Apply per-survey offsets after alignment. Profile widths and
+  elevations stay in the source reference. Hover over a point to see
   both distances, or expand a survey below the plot for its source format,
   header, point count and original distances in source order.
 

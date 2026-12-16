@@ -93,6 +93,7 @@ export function groupCurves(segments) {
       const publication = revised || inserted;
       const version = publication ? " · " + publication : "";
       groups.set(key, {
+        validity: dates,
         label: dates + " · " + sourceLabel(row.source) + consistency + version,
         segments: [],
       });
@@ -105,6 +106,15 @@ export function groupCurves(segments) {
     );
     return group;
   });
+}
+
+export function curvePeriods(groups) {
+  const periods = new Map();
+  for (const group of groups) {
+    if (!periods.has(group.validity)) periods.set(group.validity, []);
+    periods.get(group.validity).push(group);
+  }
+  return [...periods].map(([validity, versions]) => ({ validity, versions }));
 }
 
 export function segmentTrace(row) {
@@ -457,7 +467,7 @@ export function createAnaInspection(host, refreshSeries) {
   function render(body) {
     const labels = [
       ["Spot gaugings", `Spot gaugings (${data.gaugings.length})`],
-      ["Rating curves", "Curves"],
+      ["Rating curves", "Rating Curves"],
       ["Cross sections", `Cross sections (${data.surveys.length})`],
     ];
     const nav = element("div");
@@ -518,8 +528,9 @@ export function createAnaInspection(host, refreshSeries) {
         segments.some((row) => segmentTrace(row).length) &&
         curveGaugings(records.gaugings, segments[0]).length,
       );
-      let index = Math.max(0, preferred);
-      const choices = [...groups.map(({ label }) => label), "All published periods"];
+      const validityPeriods = curvePeriods(groups);
+      let index = Math.max(0, validityPeriods.findIndex(({ versions }) => versions.includes(groups[preferred])));
+      const choices = [...validityPeriods.map(({ validity }) => validity), "All published periods"];
       const picker = dropdown("Published validity", choices, (value) => {
         index = value;
         draw();
@@ -529,18 +540,16 @@ export function createAnaInspection(host, refreshSeries) {
 
       function draw() {
         activePlot?.destroy();
-        const selected = index === groups.length
-          ? groups.map((_, i) => i)
-          : [index];
-        const periods = selected.map((index) => {
-          const { label, segments } = groups[index];
+        const selected = validityPeriods[index]?.versions ?? groups;
+        const periods = selected.map((group) => {
+          const { label, segments } = group;
           const observations = curveGaugings(records.gaugings, segments[0]).map((row) => {
             const prediction = curvePrediction(segments, row.stage_cm);
             const residual = ratingResidual(row.discharge_m3_s, prediction?.value);
             return { row, prediction, residual };
           });
           return {
-            index, label, observations,
+            index: groups.indexOf(group), label, observations,
             segments: segments.map((row) => ({ row, points: segmentTrace(row) })),
           };
         });
@@ -580,22 +589,35 @@ export function createAnaInspection(host, refreshSeries) {
       content.append(message("No surveys in the selected window."));
       return;
     }
-    const groups = groupCurves(data.rating_segments);
+    const periods = curvePeriods(groupCurves(data.rating_segments));
     const pointsBySurvey = new Map();
     const controls = element("div");
     controls.className = "survey-controls";
     const checklist = element("fieldset");
     checklist.className = "survey-list";
     const details = element("div");
-    let group, available, selected;
-    const picker = dropdown("Rating curve period", ["All survey dates", ...groups.map(({ label }) => label)], (index) => {
-      group = groups[index - 1];
+    let period, available, selected;
+    const picker = dropdown("Rating curve period", ["All survey dates", ...periods.map(({ validity }) => validity)], (index) => {
+      period = periods[index - 1];
       filterSurveys();
     });
-    if (groups.length) content.append(picker.label);
+    if (periods.length) content.append(picker.label);
+    let alignBanks = true;
+    const elevationLabel = element("label", "Bank reference elevation (cm)");
+    const elevation = element("input");
+    elevation.type = "number";
+    elevation.step = "any";
+    elevation.placeholder = "Auto";
+    elevation.onchange = () => { if (!elevation.validity.badInput) draw(); };
+    elevationLabel.append(elevation);
+    const alignment = dropdown("Align profiles", ["Banks", "Lowest point"], (index) => {
+      alignBanks = index === 0;
+      elevationLabel.hidden = !alignBanks;
+      draw();
+    });
     content.append(
       controls,
-      message("Horizontal distances use each survey’s own local origin, so the geographic positions of the points are unknown. Each profile’s lowest point defaults to x = 0. Offsets shift profiles left (−) or right (+) for visual comparison."),
+      message("Horizontal distances use each survey’s own local origin, so geographic positions are unknown. Bank alignment centres the two crossings at a shared elevation. Clear the elevation field to use the automatic value. Apply offsets after alignment for visual comparison."),
       checklist,
       details,
     );
@@ -620,10 +642,10 @@ export function createAnaInspection(host, refreshSeries) {
     });
 
     function filterSurveys() {
-      available = data.surveys.filter((survey) => withinValidity(survey.date, group?.segments[0]));
+      available = data.surveys.filter((survey) => withinValidity(survey.date, period?.versions[0].segments[0]));
       selected = new Set(available.slice(-2));
-      controls.replaceChildren();
-      if (group) controls.append(bounds, stages);
+      controls.replaceChildren(alignment.label, elevationLabel);
+      if (period) controls.append(bounds, stages);
       renderChoices();
     }
 
@@ -716,13 +738,27 @@ export function createAnaInspection(host, refreshSeries) {
           issues.push(message(label + " · " + error.message));
         }
       }
-      const gaugings = group && showStages
-        ? data.gaugings.filter((row) => withinValidity(row.date, group.segments[0]) && Number.isFinite(row.stage_cm))
+      const gaugings = period && showStages
+        ? data.gaugings.filter((row) => withinValidity(row.date, period.versions[0].segments[0]) && Number.isFinite(row.stage_cm))
         : [];
-      activePlot = surveyFigure(plots, { bounds: showBounds ? group?.segments ?? [] : [], gaugings });
+      activePlot = surveyFigure(plots, {
+        bounds: showBounds ? period?.versions.flatMap(({ segments }) => segments) ?? [] : [],
+        gaugings,
+        banks: alignBanks,
+        elevation: elevation.valueAsNumber,
+      });
       details.replaceChildren();
       if (activePlot) details.append(activePlot.element);
       else details.append(message("No plottable vertical points for the selected surveys."));
+      if (activePlot && alignBanks) {
+        if (activePlot.bankMatches)
+          details.append(message(`Teal dotted line · Bank reference elevation ${number.format(activePlot.bankStage)} cm`));
+        const unmatched = activePlot.profiles - activePlot.bankMatches;
+        if (unmatched)
+          details.append(message(unmatched === 1
+            ? "One profile uses its lowest point because two bank crossings could not be estimated."
+            : `${unmatched} profiles use their lowest points because two bank crossings could not be estimated.`));
+      }
       if (activePlot && gaugings.length)
         details.append(message(`${gaugings.length} gauging stages shown at the plot midpoint for reference.`));
       details.append(...issues);
