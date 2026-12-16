@@ -291,7 +291,7 @@ fn App() -> Element {
         main { class: "workspace",
             nav { id: "dashboard-views", class: "actions", aria_label: "Dashboard views", hidden: true,
                 button { id: "collection-view", r#type: "button", aria_pressed: "true", "Data explorer" }
-                button { id: "ana-curve-shortcut", r#type: "button", aria_pressed: "false", "ANA inspection" }
+                button { id: "ana-curve-shortcut", r#type: "button", aria_pressed: "false", "ANA detailed discharge inspection" }
             }
             aside { id: "explorer-sidebar",
                 h2 { "Collection" }

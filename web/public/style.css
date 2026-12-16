@@ -191,6 +191,20 @@ dd {
   max-height: 155px;
   overflow: auto;
 }
+.survey-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
+.survey-offset input {
+  display: inline-block;
+  width: 6em;
+  margin-left: 5px;
+  padding: 4px;
+  border: 1px solid #bfcbc1;
+  border-radius: 4px;
+}
 #ana-inspection .survey-options label,
 #ana-inspection .survey-controls label {
   margin: 4px 0;

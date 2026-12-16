@@ -131,20 +131,27 @@ export function ratingFigure(periods) {
 export function surveyFigure(profiles, { bounds, gaugings }) {
   const traces = [];
   let left = Infinity, right = -Infinity;
-  for (const [i, { label, points }] of profiles.entries()) {
+  for (const [i, { label, points, offset }] of profiles.entries()) {
     const profile = points.filter((point) => Number.isFinite(point.distance_m))
       .toSorted((a, b) => a.distance_m - b.distance_m);
-    if (!profile.some((point) => Number.isFinite(point.elevation_cm))) continue;
-    left = Math.min(left, profile[0].distance_m);
-    right = Math.max(right, profile.at(-1).distance_m);
+    let lowest;
+    for (const point of profile) {
+      if (Number.isFinite(point.elevation_cm) && (!lowest || point.elevation_cm < lowest.elevation_cm))
+        lowest = point;
+    }
+    if (!lowest) continue;
+    const x = profile.map((point) => point.distance_m - lowest.distance_m + offset);
+    left = Math.min(left, x[0]);
+    right = Math.max(right, x.at(-1));
     traces.push({
       type: "scatter", mode: "lines+markers",
       name: label,
-      x: profile.map((point) => point.distance_m),
+      x,
       y: profile.map((point) => point.elevation_cm),
+      customdata: profile.map((point) => point.distance_m),
       line: { color: colors[i % colors.length], width: 2 },
       marker: { size: 4 },
-      hovertemplate: "%{fullData.name}<br>Distance %{x:.2f} m<br>Elevation %{y:.1f} cm<extra></extra>",
+      hovertemplate: "%{fullData.name}<br>Aligned distance %{x:.2f} m<br>Source distance %{customdata:.2f} m<br>Elevation %{y:.1f} cm<extra></extra>",
     });
   }
   if (!traces.length) return null;
@@ -171,11 +178,11 @@ export function surveyFigure(profiles, { bounds, gaugings }) {
       hovertemplate: "Gauging on %{customdata[0]}<br>Stage %{y:.1f} cm<br>Discharge %{customdata[1]} m³/s<extra></extra>",
     });
   }
-  return figure("Survey cross sections · Distance (m) · Elevation (cm)", traces, {
+  return figure("Survey cross sections · Aligned distance (m) · Elevation (cm)", traces, {
     height: 420,
     margin: { l: 78, r: 24, b: 50, t: 24 },
     legend: { orientation: "h", y: 1.03, yanchor: "bottom", maxheight: 0.24 },
-    xaxis: { ...axes, title: { text: "Distance (m)" } },
+    xaxis: { ...axes, title: { text: "Aligned distance (m)" } },
     yaxis: { ...axes, title: { text: "Elevation (cm)" } },
   });
 }

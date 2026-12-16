@@ -229,7 +229,7 @@ function ratingTable(segments) {
 
 function surveyLabel(row) {
   const ref = row.number || row.fields.RegistroID || row.id;
-  return row.date + " · Survey " + ref + " · " + sourceLabel(row.source);
+  return row.date + " · Survey " + ref;
 }
 
 function chartMarkers(rows, dataset, origin) {
@@ -296,6 +296,7 @@ export function createAnaInspection(host, refreshSeries) {
     data;
   let explorerWindow = {}, inspectionWindow = {}, inspectionStation;
   let stationNames = new Map();
+  const surveyOffsets = new Map();
   let request, surveyRequest, curveRequest, inventoryRequest, activePlot, body;
   let tab = "Rating curves",
     current = "",
@@ -347,6 +348,7 @@ export function createAnaInspection(host, refreshSeries) {
     inspectionWindow = {};
     tab = "Rating curves";
     stationNames = new Map();
+    surveyOffsets.clear();
     allCurveDates = true;
     showView(false);
     viewNav.hidden = true;
@@ -591,7 +593,12 @@ export function createAnaInspection(host, refreshSeries) {
       filterSurveys();
     });
     if (groups.length) content.append(picker.label);
-    content.append(controls, checklist, details);
+    content.append(
+      controls,
+      message("Horizontal distances use each survey’s own local origin, so the geographic positions of the points are unknown. Each profile’s lowest point defaults to x = 0. Offsets shift profiles left (−) or right (+) for visual comparison."),
+      checklist,
+      details,
+    );
 
     function checkbox(text, checked, onChange) {
       const label = element("label", text);
@@ -642,11 +649,36 @@ export function createAnaInspection(host, refreshSeries) {
       actions.className = "actions";
       actions.append(all, clear);
       for (const survey of available) {
-        box.append(checkbox(surveyLabel(survey), selected.has(survey), (checked) => {
+        const label = surveyLabel(survey);
+        const key = JSON.stringify([station, survey.source, survey.id]);
+        const row = element("div");
+        row.className = "survey-choice";
+        const offsetLabel = element("label", "Offset (m)");
+        offsetLabel.className = "survey-offset";
+        const offset = element("input");
+        offset.type = "number";
+        offset.step = "any";
+        offset.value = String(surveyOffsets.get(key) ?? 0);
+        offset.disabled = !selected.has(survey);
+        offset.setAttribute("aria-label", "Horizontal offset (m) for " + label);
+        offset.onchange = () => {
+          if (offset.validity.badInput) return;
+          const metres = offset.valueAsNumber;
+          if (Number.isFinite(metres)) surveyOffsets.set(key, metres);
+          else {
+            surveyOffsets.delete(key);
+            offset.value = "0";
+          }
+          draw();
+        };
+        offsetLabel.append(offset);
+        row.append(checkbox(label, selected.has(survey), (checked) => {
           if (checked) selected.add(survey);
           else selected.delete(survey);
+          offset.disabled = !checked;
           draw();
-        }));
+        }), offsetLabel);
+        box.append(row);
       }
       checklist.replaceChildren(title, actions, box);
       draw();
@@ -677,7 +709,8 @@ export function createAnaInspection(host, refreshSeries) {
             if (signal.aborted) return;
             pointsBySurvey.set(survey, points);
           }
-          plots.push({ survey, label, points });
+          const offset = surveyOffsets.get(JSON.stringify([station, survey.source, survey.id])) ?? 0;
+          plots.push({ survey, label, points, offset });
         } catch (error) {
           if (signal.aborted) return;
           issues.push(message(label + " · " + error.message));
@@ -698,12 +731,12 @@ export function createAnaInspection(host, refreshSeries) {
         record.append(element("summary", label + " · " + points.length + " points"));
         record.addEventListener("toggle", () => {
           if (!record.open || record.childElementCount > 1) return;
-          record.append(sourceFields(survey.fields));
+          record.append(message("Source format · " + sourceLabel(survey.source)), sourceFields(survey.fields));
           if (!points.length) {
             record.append(message("No vertical points are stored for this survey."));
           } else {
             record.append(table(
-              ["Source order", "Distance (m)", "Elevation (cm)", ""],
+              ["Source order", "Source distance (m)", "Elevation (cm)", ""],
               points.map((point) => [
                 point.order, point.distance_m, point.elevation_cm, sourceFields(point.fields),
               ]),

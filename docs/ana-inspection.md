@@ -53,8 +53,9 @@ Each audit covers points in the whole collection for the imported format.
 
 ## Dashboard
 
-Run `chua dashboard --collection runs/ana-example` and open **ANA inspection**
-alongside **Data explorer**. The ANA station picker starts with the selected
+Run `chua dashboard --collection runs/ana-example` and open
+**ANA detailed discharge inspection** alongside **Data explorer**.
+The ANA station picker starts with the selected
 explorer station when it has inspection records. Use the picker and optional
 inspection dates to filter gaugings and surveys within this tab. Both date
 boundaries are inclusive. A blank curve end means open validity.
@@ -82,9 +83,14 @@ boundaries are inclusive. A blank curve end means open validity.
   elevation plot. Filter by a published rating-curve period or use all survey
   dates within the inspection window. With a period selected, the chart can
   show segment upper stages and measured gauging stages at the plot midpoint.
-  Survey labels show the source format, and the plot uses the distances and
-  elevations retained from that source. Expand a survey below the plot for
-  its header, point count and points in source order.
+  Survey distances are measured from local origins, so geographic positions
+  along the profiles are unknown. Each profile is shifted horizontally to
+  place its lowest measured point at zero. If several points
+  share the minimum elevation, the one with the smallest source distance is
+  used. Apply a per-survey offset in metres to refine the visual alignment.
+  Survey elevations stay in the source reference. Hover over a point to see
+  both distances, or expand a survey below the plot for its source format,
+  header, point count and original distances in source order.
 
 The power overlay uses `Q = A × (H_cm / 100 − H0)^N`. Coefficients remain as
 exported. Comparison against spot gaugings supports this convention for the live
