@@ -1,5 +1,6 @@
 //! Calculations over explicit windows; timezone alignment is explicit.
 mod coverage;
+mod declared;
 mod temporal;
 mod time;
 use crate::store::{Collection, Selection};

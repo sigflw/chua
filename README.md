@@ -18,6 +18,12 @@ The data contract is standalone **NetCDF-4 files** under `<collection>/data/`;
 NetCDF paths. Regional acquisition, source-unit failure reports, coverage and
 integrity checks are described in [regional bulk acquisition](docs/regional-acquisition.md).
 
+Run `chua dashboard --collection PATH` to open a local collection in your browser.
+The [Dioxus dashboard](docs/browser-explorer.md) maps stations and grid footprints,
+displays grid frames and station, cell and area-weighted rectangle series over
+a shared date window, and shows monthly and annual coverage.
+Acquisition and normalization use the Rust API and CLI.
+
 ## Use a collection
 
 An offline example using a retained provider fixture:
@@ -116,7 +122,7 @@ See [provider behavior](docs/providers.md),
 
 ## Rust library
 
-The single `chua` package provides a library with public `store`, `acquisition`
+The native `chua` package provides a library with public `store`, `acquisition`
 and `analysis` modules, plus an executable with a private `cli` module.
 Consumers depend on `chua` and use paths such as `chua::store::Collection` and
 `chua::acquisition::providers`. Store owns CSV export through

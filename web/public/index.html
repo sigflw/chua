@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Chua · Collection explorer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./vendor/leaflet.css">
+  <link rel="stylesheet" href="./vendor/uPlot.min.css">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <input id="folder" type="file" webkitdirectory multiple hidden>
+  <div id="main"></div>
+  <script src="./vendor/leaflet.js"></script>
+  <script src="./vendor/uPlot.iife.min.js"></script>
+  <script type="module">
+    import "./explorer.js";
+    import init from "./chua.js";
+    init().catch(error => {document.getElementById("main").textContent = "The explorer could not start: " + error.message;});
+  </script>
+</body>
+</html>

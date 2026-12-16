@@ -1,3 +1,4 @@
+mod dashboard;
 mod normalize;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -20,6 +21,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Open a local collection dashboard in the default browser.
+    Dashboard(dashboard::Options),
     /// Create an empty collection directory.
     Init(Location),
     /// Fetch provider data and append it to a collection.
@@ -412,6 +415,7 @@ fn report_acquisition(
 }
 pub fn run() -> Result<()> {
     match Cli::parse().command {
+        Command::Dashboard(options) => options.run()?,
         Command::Normalize(options) => options.run()?,
         Command::Init(location) => {
             Collection::create(&location.collection)?;

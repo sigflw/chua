@@ -25,29 +25,12 @@ pub struct DatasetCoverage {
 }
 
 pub(crate) fn declared_cadence(dataset: &Dataset) -> Option<u32> {
-    if let Some(c) = dataset
-        .attributes
-        .get("cadence_seconds")
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|n| *n > 0)
-    {
-        return Some(c);
-    }
-    if let Some(c) = dataset
-        .attributes
-        .get("time_step")
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|n| *n > 0)
-    {
-        return c.checked_mul(60);
-    }
-    if dataset.provider == "inmet" && dataset.product == "automatic" {
-        return Some(3600);
-    }
-    if matches!(dataset.time_basis, TimeBasis::CalendarDate { .. }) {
-        return Some(86400);
-    }
-    None
+    super::declared::seconds(
+        &dataset.provider,
+        &dataset.product,
+        matches!(dataset.time_basis, TimeBasis::CalendarDate { .. }),
+        &dataset.attributes,
+    )
 }
 
 /// Uses full-precision native keys. Intra-second observations are retained but
