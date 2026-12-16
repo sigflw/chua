@@ -73,7 +73,9 @@ boundaries are inclusive. A blank curve end means open validity.
   share a period, they appear separately in the plot and details. As in
   `rating_curve_explorer`, Plotly puts discharge on the horizontal axis and
   stage on the vertical axis, colors periods, and distinguishes segments
-  with marker shapes and line styles. Its toolbar controls pan and zoom.
+  with marker shapes and line styles. Click a legend entry to toggle a curve
+  segment or a set of gaugings and its residuals. The toolbar controls pan
+  and zoom.
   Residual panels show `100 × (rated − observed) / observed` against stage and
   date for positive observed discharge. **Measurements and residuals** lists
   the observations, matched segment and calculated values. Type 1 power

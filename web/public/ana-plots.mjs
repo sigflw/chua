@@ -51,11 +51,7 @@ export function ratingFigure(periods) {
     observations.some(({ residual }) => residual != null));
   for (const { label, segments, observations, index } of periods) {
     const color = colors[index % colors.length];
-    const legendgroup = String(index);
-    const { start, end } = segments[0].row;
-    const legendTitle = periods.length > 1
-      ? { text: start + (end ? " – " + end : " onward") }
-      : undefined;
+    const firstTrace = traces.length;
     const buckets = new Map();
     for (const reading of observations) {
       const segment = reading.prediction?.segment;
@@ -70,8 +66,7 @@ export function ratingFigure(periods) {
         x: points.map(([, flow]) => flow),
         y: points.map(([stage]) => stage),
         name: "Curve · " + row.number,
-        legendgroup,
-        legendgrouptitle: legendTitle,
+        legendgroup: `${index}/curve/${i}`,
         line: { color, dash: dashes[i % dashes.length], width: 2.5 },
         meta: [label, row.number, row.a, row.h0, row.n],
         hovertemplate: "%{meta[0]}<br>Segment %{meta[1]}<br>Discharge %{x:.2f} m³/s<br>Stage %{y:.1f} cm<br>Q = %{meta[2]} × (H − %{meta[3]})^%{meta[4]}<extra></extra>",
@@ -81,8 +76,8 @@ export function ratingFigure(periods) {
       const i = segments.findIndex(({ row }) => row.number === segment);
       const marker = { color, size: 8, opacity: 0.75, symbol: symbols[Math.max(0, i) % symbols.length] };
       const markerTrace = {
-        type: "scatter", mode: "markers", marker, legendgroup,
-        legendgrouptitle: legendTitle,
+        type: "scatter", mode: "markers", marker,
+        legendgroup: `${index}/gaugings/${segment ?? "unmatched"}`,
         meta: [label, segment ?? "Unmatched"],
         customdata: readings.map(({ row }) => [row.date, row.time ?? ""]),
       };
@@ -106,6 +101,10 @@ export function ratingFigure(periods) {
         });
       }
     }
+    if (periods.length > 1 && traces.length > firstTrace) {
+      const { start, end } = segments[0].row;
+      traces[firstTrace].legendgrouptitle = { text: start + (end ? " – " + end : " onward") };
+    }
   }
   if (!traces.length) return null;
   const xaxis = { ...axes, title: { text: "Discharge (m³/s)" }, anchor: "y" };
@@ -114,7 +113,7 @@ export function ratingFigure(periods) {
     height: hasResiduals ? 810 : 450,
     margin: { l: 75, r: 24, b: 55, t: 46 },
     title: { text: "Discharge vs stage", font: { size: 16 } },
-    legend: { groupclick: "togglegroup" },
+    legend: { groupclick: "togglegroup", groupdoubleclick: "togglegroup", tracegroupgap: 0 },
     xaxis, yaxis,
   };
   if (hasResiduals) {

@@ -149,6 +149,32 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
       await expect(panel.getByText("628.2628", { exact: true })).toBeVisible();
       await expect(graph.getByText("Source date", { exact: true })).toBeVisible();
       await expect(graph.locator('[data-title="Zoom"]')).toHaveCount(1);
+      const visibility = () => graph.evaluate((plot) =>
+        plot.data.map(({ visible }) => visible ?? true));
+      const initial = await visibility();
+      const curve = graph.locator(".legend .traces").filter({ hasText: "Curve · 01/03" });
+      await curve.locator(".legendtoggle").click();
+      await expect.poll(visibility).toEqual(initial.map((visible, index) =>
+        index === 0 ? "legendonly" : visible));
+      await expect(graph.locator(".subplot.xy .scatterlayer .trace").first()).toBeVisible();
+      await curve.locator(".legendtoggle").click();
+      await expect.poll(visibility).toEqual(initial);
+
+      const { name, indices } = await graph.evaluate((plot) => {
+        const gauging = plot.data.find(({ name, legendgroup }) => name?.startsWith("Gaugings ·") &&
+          plot.data.some((trace) => trace.showlegend === false && trace.legendgroup === legendgroup));
+        return {
+          name: gauging.name,
+          indices: plot.data.flatMap((trace, index) => trace.legendgroup === gauging.legendgroup ? [index] : []),
+        };
+      });
+      expect(indices).toHaveLength(3);
+      const gaugingToggle = graph.locator(".legend .traces").filter({ hasText: name }).locator(".legendtoggle");
+      await gaugingToggle.click();
+      await expect.poll(visibility).toEqual(initial.map((visible, index) =>
+        indices.includes(index) ? "legendonly" : visible));
+      await gaugingToggle.click();
+      await expect.poll(visibility).toEqual(initial);
       await panel.getByText("Measurements and residuals", { exact: true }).click();
       await expect(panel.getByRole("columnheader", { name: "Residual (%)" })).toBeVisible();
       const validity = panel.getByRole("combobox", { name: "Published validity" });
