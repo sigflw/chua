@@ -20,6 +20,10 @@ Any provider stored in the collection is available for browsing.
 Use the [API and CLI acquisition commands](regional-acquisition.md) to retrieve
 data, and [temporal normalization](time.md#temporal-normalization) for normalization and export.
 
+Use the CLI dashboard for [ANA station inspection](ana-inspection.md). It
+links imported gaugings, rating curves and surveys to the selected ANA
+station and date window.
+
 ## Build and package
 
 From the checkout, in the parent Pixi environment, install the Rust WebAssembly

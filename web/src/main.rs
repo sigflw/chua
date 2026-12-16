@@ -187,10 +187,8 @@ fn App() -> Element {
                     }
                     Ok(Event::Inventory { datasets }) => {
                         let empty = datasets.is_empty();
-                        explorer.set(Explorer {
-                            datasets,
-                            ..Default::default()
-                        });
+                        // ANA inspection can use the shared dates before the registry loads.
+                        explorer.write().datasets = datasets;
                         status.set((
                             if empty {
                                 "This collection contains no datasets."
@@ -452,6 +450,7 @@ fn App() -> Element {
                         }
                     }
                 }
+                button { id: "ana-curve-shortcut", r#type: "button", hidden: true, "Inspect rating curves" }
                 p {
                     class: if is_error { "message error" } else { "message" },
                     role: "status",
@@ -520,6 +519,7 @@ fn App() -> Element {
                     }
                     div { id: "chart" }
                     p { id: "readout", class: "map-note", aria_live: "off" }
+                    p { id: "gauging-key", class: "map-note", hidden: true, "Orange points mark ANA spot gaugings." }
                 }
                 section { class: "card",
                     div { class: "section-head",
@@ -543,6 +543,7 @@ fn App() -> Element {
                         p { class: "empty", "Select a dataset to see monthly and annual coverage." }
                     }
                 }
+                section { id: "ana-inspection", class: "card", hidden: true }
             }
         }
     }

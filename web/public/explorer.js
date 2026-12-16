@@ -11,6 +11,7 @@ let emit,
   gridLayer,
   worker,
   sequence = 0;
+let anaInspection, anaModule, collectionBase;
 let registry = new Map(),
   visible = [],
   active,
@@ -38,6 +39,7 @@ function clearChart() {
   chart?.destroy();
   chart = null;
   $("readout").textContent = "";
+  $("gauging-key").hidden = true;
   $("chart").replaceChildren();
 }
 function pointText(p) {
@@ -96,6 +98,12 @@ function plot(points, description, window) {
     xs.length === 1
       ? { time: false, range: () => [-pad, pad] }
       : { time: false };
+  const dataset = active;
+  const markers = () => anaInspection?.markers(dataset, origin) ?? [];
+  const visibleMarkers = (min, max) =>
+    markers().filter(({ x }) => x >= min && x <= max);
+  const [plotStart, plotEnd] =
+    xs.length === 1 ? [-pad, pad] : [xs[0], xs.at(-1)];
   const width = Math.max(220, $("chart").clientWidth);
   chart = new uPlot(
     {
@@ -104,7 +112,25 @@ function plot(points, description, window) {
       pxAlign: 1,
       legend: { show: false },
       padding: [14, 18, 0, 0],
-      scales: { x: scale },
+      scales: {
+        x: scale,
+        y:
+          dataset.provider === "ana" &&
+          ["level", "flow"].includes(dataset.variable)
+            ? {
+                range: (_, min, max) => {
+                  const gaugeValues = visibleMarkers(plotStart, plotEnd).map(
+                    ({ y }) => y,
+                  );
+                  const lo = Math.min(min ?? Infinity, ...gaugeValues);
+                  const hi = Math.max(max ?? -Infinity, ...gaugeValues);
+                  return lo <= hi
+                    ? uPlot.rangeNum(lo, hi, 0.1, true)
+                    : [null, null];
+                },
+              }
+            : {},
+      },
       series: [
         {},
         {
@@ -160,6 +186,11 @@ function plot(points, description, window) {
             u.ctx.lineTo(x, top + height);
             u.ctx.stroke();
             u.ctx.restore();
+          },
+          (u) => {
+            const visible = visibleMarkers(u.scales.x.min, u.scales.x.max);
+            $("gauging-key").hidden = !visible.length;
+            if (visible.length) anaModule.drawGaugings(u, visible);
           },
         ],
         setCursor: [
@@ -334,6 +365,18 @@ function fit() {
 }
 function connect(listener) {
   emit = listener;
+  import("./ana-inspection.mjs").then((module) => {
+    anaModule = module;
+    anaInspection = module.createAnaInspection($("ana-inspection"), () => {
+      if (
+        active?.provider === "ana" &&
+        ["level", "flow"].includes(active.variable)
+      )
+        chart?.setData(chart.data);
+    });
+    anaInspection.open(collectionBase);
+    anaInspection.update(active, timeWindow);
+  });
   map = L.map("map", { preferCanvas: true, attributionControl: true }).setView(
     [-15, -55],
     3,
@@ -397,6 +440,8 @@ function connect(listener) {
     openCollection({ base: new URL("./collection/", location.href).href });
 }
 function openCollection(input) {
+  collectionBase = input.base;
+  anaInspection?.open(collectionBase);
   worker?.terminate();
   resetDrawing();
   clearChart();
@@ -510,6 +555,7 @@ window.chua = {
     cadence = c;
     timeWindow = window;
     levels = selectedLevels;
+    anaInspection?.update(active, timeWindow);
     drawLayers();
     if (
       active === previous &&

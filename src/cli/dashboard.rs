@@ -1,3 +1,4 @@
+mod ana;
 use anyhow::{Context, Result, bail, ensure};
 use chua::store::Collection;
 use clap::Args;
@@ -218,6 +219,9 @@ impl Site {
                     .all(|p| !p.is_empty() && p != "." && p != ".."),
             "invalid path"
         );
+        if let Some(route) = relative.strip_prefix("api/ana-inspection/") {
+            return ana::response(&self.root, route, request.uri().query());
+        }
         if let Some(name) = relative.strip_prefix("collection/") {
             self.collection_response(request, name)
         } else {

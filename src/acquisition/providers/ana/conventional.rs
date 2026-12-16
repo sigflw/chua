@@ -251,7 +251,7 @@ fn parse_csv_file(
     Ok(())
 }
 
-fn decode_csv(bytes: &[u8]) -> Result<String> {
+pub(super) fn decode_csv(bytes: &[u8]) -> Result<String> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     if let Ok(text) = std::str::from_utf8(bytes) {
         return Ok(text.to_owned());
