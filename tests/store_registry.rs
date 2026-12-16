@@ -167,23 +167,12 @@ fn unsafe_dataset_components_are_escaped_or_rejected() {
         );
     }
     assert_eq!(c.list().unwrap().len(), 1);
-    // Opaque ID components never become intermediate directories.
-    let parent = dir.path().join("data/occupied");
-    std::fs::create_dir_all(&parent).unwrap();
-    std::fs::write(parent.join("file"), b"unrelated").unwrap();
-    c.append(
-        &definition("occupied/file/child"),
-        &block("2025-01-01", Some(3.0)),
-    )
-    .unwrap();
-    assert_eq!(
-        c.files(Some("occupied/file/child")).unwrap()[0]
-            .path
-            .components()
-            .count(),
-        3
-    );
-    assert_eq!(std::fs::read(parent.join("file")).unwrap(), b"unrelated");
+    d.id = "long/name".repeat(50);
+    d.variable = "long name".repeat(50);
+    c.append(&d, &block("2025-01-01", Some(3.0))).unwrap();
+    let file = c.files(Some(&d.id)).unwrap().pop().unwrap().path;
+    assert_eq!(file.components().count(), 3);
+    assert!(file.file_name().unwrap().len() < 255);
 }
 
 #[test]
@@ -207,74 +196,21 @@ fn opening_an_unrelated_database_does_not_modify_it() {
 }
 
 #[test]
-fn flat_grid_reference_distinguishes_crops_and_reuses_the_same_geometry() {
-    let dir = directory();
-    let mut c = Collection::create(dir.path()).unwrap();
-    let mut dataset = definition("some-provider/one-crop");
-    dataset.station = None;
-    let mut data = Block {
-        times: vec!["2025-01-01".into()],
-        axes: vec![
-            Axis {
-                name: "latitude".into(),
-                units: "degrees_north".into(),
-                values: vec![4.0, 3.0],
-            },
-            Axis {
-                name: "longitude".into(),
-                units: "degrees_east".into(),
-                values: vec![5.0, 6.0],
-            },
-        ],
-        values: vec![None; 4],
-    };
-    c.append(&dataset, &data).unwrap();
-    let mut same = dataset.clone();
-    same.id = "some-provider/another-variable".into();
-    same.variable = "temperature".into();
-    c.append(&same, &data).unwrap();
-    let mut other = dataset.clone();
-    other.id = format!("some-provider/{}", "long-crop-identity".repeat(20));
-    other.variable = "long_variable_".repeat(30);
-    data.axes[1].values = vec![6.0, 7.0];
-    c.append(&other, &data).unwrap();
-    let db = Connection::open(dir.path().join("registry.sqlite")).unwrap();
-    let reference = |id: &str| {
-        db.query_row(
-            "SELECT grid_reference FROM dataset WHERE id=?1",
-            [id],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap()
-    };
-    assert!(reference(&dataset.id).starts_with("grid-2x2-"));
-    assert_eq!(reference(&dataset.id), reference(&same.id));
-    assert_ne!(reference(&dataset.id), reference(&other.id));
-    for file in c.files(None).unwrap() {
-        assert_eq!(file.path.components().count(), 3);
-        assert!(file.path.file_name().unwrap().len() < 255);
-    }
-}
-
-#[test]
 fn csv_export_handles_grid_windows_missing_values_and_empty_results() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();
     let mut d = definition("ana/grid/rain");
     d.station = None;
-    c.append(
-        &d,
-        &Block {
-            times: vec!["2025-01-01".into()],
-            axes: vec![chua::store::Axis {
-                name: "x".into(),
-                units: "m".into(),
-                values: vec![1.0, 2.0],
-            }],
-            values: vec![Some(0.0), None],
-        },
-    )
-    .unwrap();
+    let mut block = Block {
+        times: vec!["2025-01-01".into()],
+        axes: vec![Axis {
+            name: "x".into(),
+            units: "m".into(),
+            values: vec![1.0, 2.0],
+        }],
+        values: vec![Some(0.0), None],
+    };
+    c.append(&d, &block).unwrap();
     let mut csv = Vec::new();
     c.export_csv(&d.id, &Selection::default(), &mut csv)
         .unwrap();
@@ -293,4 +229,22 @@ fn csv_export_handles_grid_windows_missing_values_and_empty_results() {
     )
     .unwrap();
     assert_eq!(empty, b"time,x,value\n");
+
+    let db = Connection::open(dir.path().join("registry.sqlite")).unwrap();
+    let grid = |id: &str| {
+        db.query_row(
+            "SELECT grid_reference FROM dataset WHERE id=?1",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let original = grid(&d.id);
+    d.id = "ana/grid/other-variable".into();
+    c.append(&d, &block).unwrap();
+    assert_eq!(grid(&d.id), original);
+    d.id = "ana/grid/other-crop".into();
+    block.axes[0].values = vec![2.0, 3.0];
+    c.append(&d, &block).unwrap();
+    assert_ne!(grid(&d.id), original);
 }

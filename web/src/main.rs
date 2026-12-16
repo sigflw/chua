@@ -52,7 +52,7 @@ struct Dataset {
 }
 impl Dataset {
     fn display_label(&self) -> String {
-        let (provider, route) = dataset_labels::source(&self.provider, &self.product);
+        let route = dataset_labels::route(&self.product);
         let variable = self
             .attributes
             .get("source_long_name")
@@ -70,31 +70,20 @@ impl Dataset {
             (Some(code), None) => code.clone(),
             _ => self.grid_reference.clone().unwrap_or_else(|| "Grid".into()),
         };
-        let mut qualifiers = dataset_labels::qualifiers(&self.product, &self.attributes);
-        for axis in self
+        let pressure = self
             .levels
             .iter()
-            .filter(|axis| axis.units.eq_ignore_ascii_case("hPa"))
-        {
-            let levels = if axis.values.len() > 3 {
-                format!(
-                    "{}–{} hPa ({} levels)",
-                    axis.values[0],
-                    axis.values[axis.values.len() - 1],
-                    axis.values.len()
-                )
-            } else {
-                let values: Vec<_> = axis.values.iter().map(ToString::to_string).collect();
-                format!("{} hPa", values.join(", "))
-            };
-            qualifiers.push(levels);
+            .find(|axis| axis.units.eq_ignore_ascii_case("hPa"));
+        let mut label = format!("{variable} / {} / {route} / {spatial}", self.provider);
+        for qualifier in dataset_labels::qualifiers(
+            &self.product,
+            &self.attributes,
+            pressure.map(|a| a.values.as_slice()),
+        ) {
+            label.push_str(" · ");
+            label.push_str(&qualifier);
         }
-        let suffix = if qualifiers.is_empty() {
-            String::new()
-        } else {
-            format!(" · {}", qualifiers.join(", "))
-        };
-        format!("{variable} / {provider} / {route} / {spatial}{suffix}")
+        label
     }
 
     fn cadence(&self) -> Option<u32> {
