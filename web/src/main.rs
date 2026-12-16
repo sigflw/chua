@@ -450,6 +450,7 @@ fn App() -> Element {
                         }
                     }
                 }
+                button { id: "ana-curve-shortcut", r#type: "button", hidden: true, "Inspect rating curves" }
                 p {
                     class: if is_error { "message error" } else { "message" },
                     role: "status",

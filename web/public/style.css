@@ -335,6 +335,25 @@ td:focus-visible {
   width: 100%;
   height: 246px;
 }
+#ana-inspection .ana-plot-interactive {
+  height: clamp(290px, 46vh, 480px);
+  cursor: crosshair;
+  touch-action: none;
+}
+.ana-curve-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ana-curve-controls select {
+  max-width: 100%;
+}
+#ana-inspection details > summary {
+  cursor: pointer;
+}
+#ana-curve-shortcut {
+  width: 100%;
+}
 
 .ana-curve-key::before {
   content: "";

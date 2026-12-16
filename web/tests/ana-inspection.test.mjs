@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   curveGaugings,
+  curvePrediction,
   groupCurves,
   segmentTrace,
 } from "../public/ana-inspection.mjs";
@@ -57,4 +58,13 @@ test("curve groups distinguish versions and scatter includes validity bounds", (
     curveGaugings(rows, { ...curve, end: null }).map((row) => row.date),
     ["2012-10-30", "2025-12-31", "2026-01-01"],
   );
+});
+
+test("predictions match stage-bounded segments and leave ambiguous stages blank", () => {
+  const lower = { ...curve, number: "01/03", stage_min_cm: 80, stage_max_cm: 249 };
+  assert.equal(curvePrediction([lower, curve], 249)?.segment, "02/03");
+  assert.ok(Math.abs(curvePrediction([curve], 249).value - 1564.33090249) < 1e-7);
+  assert.equal(curvePrediction([curve], 500), null);
+  assert.equal(curvePrediction([curve, { ...lower, stage_max_cm: 300 }], 260), null);
+  assert.equal(curvePrediction([{ ...curve, equation_type: "3" }], 300), null);
 });

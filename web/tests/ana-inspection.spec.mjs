@@ -131,13 +131,26 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
       ).toBeVisible();
       await expect(panel.getByText("10:53:00", { exact: true })).toHaveCount(2);
       await expect(panel.getByText("1630", { exact: true })).toBeVisible();
-      await panel
-        .getByRole("button", { name: "Rating curves (3)", exact: true })
-        .click();
+      await page.getByRole("button", { name: "Inspect rating curves", exact: true }).click();
       await expect(
         panel.getByRole("img", { name: /Stage–discharge scatter/ }),
       ).toBeVisible();
       await expect(panel.getByText("628.2628", { exact: true })).toBeVisible();
+      const graph = panel.getByRole("img", { name: /Stage–discharge scatter/ });
+      const bounds = await graph.boundingBox();
+      await page.mouse.move(bounds.x + 120, bounds.y + 35);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 210, bounds.y + 140);
+      await page.mouse.up();
+      const reset = panel.getByRole("button", { name: "Reset zoom" });
+      await expect(reset).toBeEnabled();
+      await reset.click();
+      await expect(reset).toBeDisabled();
+      await panel.getByRole("combobox", { name: "Chart", exact: true }).selectOption("2");
+      await expect(panel.getByRole("img", { name: /Discharge residuals.*Source date/ })).toBeVisible();
+      await panel.getByText("Measurements and residuals", { exact: true }).click();
+      await expect(panel.getByRole("columnheader", { name: "Residual (m³/s)" })).toBeVisible();
+      await panel.getByRole("combobox", { name: "Chart", exact: true }).selectOption("0");
       await panel
         .getByRole("combobox", { name: "Published validity" })
         .selectOption("1");
@@ -181,6 +194,12 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
         .getByRole("button", { name: "Spot gaugings (2)", exact: true })
         .click();
       await expect(panel.getByText("10:53:00", { exact: true })).toHaveCount(2);
+      await start.fill("1900-01-01");
+      await end.fill("1900-01-01");
+      await page.getByRole("button", { name: "Inspect rating curves", exact: true }).click();
+      await expect(panel.getByRole("img", { name: /Stage–discharge scatter/ })).toBeVisible();
+      await panel.getByRole("combobox", { name: "Curve dates" }).selectOption("1");
+      await expect(panel.getByText("No published curves in this date window.")).toBeVisible();
     });
   } finally {
     releaseRegistry();

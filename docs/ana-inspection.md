@@ -53,26 +53,29 @@ Each audit covers points in the whole collection for the imported format.
 
 ## Dashboard
 
-Run `chua dashboard --collection runs/ana-example` and open **ANA station
-inspection**. If you select a regular ANA series or its station on the map, the
-panel follows its station code. An ANA station picker also lists imported
-inspection stations when no ANA series is selected. The shared **Start date**
-and **End date** include gaugings and surveys at either date boundary and
-published curve segments whose validity overlaps the selected days. A blank
-curve end means open validity.
+Run `chua dashboard --collection runs/ana-example` and use **Inspect rating
+curves** in the collection sidebar. The ANA panel follows the selected station
+when it has inspection records. The station picker is available when the
+selection has no inspection records. The shared **Start date** and **End date**
+include gaugings and surveys at either date boundary. A blank curve end means
+open validity.
 
 - **Spot gaugings** lists date, source clock, stage, discharge, hydraulics and
   instrument codes. View source fields to see the underlying row. The time
   series chart marks spot values on matching ANA level or discharge series
   with source dates or source-clock labels. The labelled timestamps in the
   table retain their original precision.
-- **Rating curves** groups segments by source, dates, consistency and available
-  publication or revision timestamps. Choose a validity period to overlay
-  its type 1 power equations and view the stored coefficients and stage
-  bounds. The scatter uses gaugings dated inside the selected validity and
-  dashboard window. Each line ends at its published stage bounds and is drawn
-  only where the expression is defined. Other equation and table types have
-  source rows available for inspection.
+- **Rating curves** groups segments by source, validity, consistency and
+  available publication or revision timestamps. **All available dates** keeps
+  historical curves and measurements accessible while the dashboard shows a
+  short time window. Choose **Dashboard date window** to limit the inspection.
+  Select a validity period and hover over a curve or measured point for its
+  values. Drag in the plot to zoom or choose **Focus on gaugings**. Residual
+  plots show observed minus rated discharge against stage or source date.
+  **Measurements and residuals** lists the observations, matched segment and
+  calculated values. Type 1 power equations are evaluated within their
+  published stage bounds. Other equation and table types remain available as
+  source rows.
 - **Cross sections** lists the surveys by source date. Opening one shows its
   profile and the underlying points in source order. The plot connects
   elevations by horizontal distance. Headers remain visible when points are
