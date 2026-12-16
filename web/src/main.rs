@@ -30,11 +30,17 @@ struct Axis {
     values: Vec<f64>,
 }
 #[derive(Clone, Deserialize, PartialEq)]
+struct MetadataField {
+    label: String,
+    value: String,
+}
+#[derive(Clone, Deserialize, PartialEq)]
 struct Dataset {
     id: String,
     provider: String,
     product: String,
     variable: String,
+    variable_label: String,
     units: String,
     code: Option<String>,
     name: Option<String>,
@@ -46,6 +52,7 @@ struct Dataset {
     last_year: Option<i32>,
     levels: Vec<Axis>,
     attributes: BTreeMap<String, String>,
+    overview: Vec<MetadataField>,
 }
 impl Dataset {
     fn cadence(&self) -> Option<u32> {
@@ -70,7 +77,7 @@ impl Dataset {
                     a % 60
                 )
             }),
-            _ => "UTC".into(),
+            _ => "Offset in each timestamp · UTC calendar view".into(),
         }
     }
 }
@@ -81,7 +88,7 @@ struct Explorer {
     provider: String,
     product: String,
     variable: String,
-    station: String,
+    query: String,
     selected: String,
     year: Option<i32>,
     time_window: TimeWindow,
@@ -89,19 +96,28 @@ struct Explorer {
 }
 impl Explorer {
     fn visible(&self) -> Vec<&Dataset> {
-        let search = self.station.to_lowercase();
+        let search = self.query.to_lowercase();
         self.datasets
             .iter()
             .filter(|d| {
                 (self.provider.is_empty() || d.provider == self.provider)
                     && (self.product.is_empty() || d.product == self.product)
                     && (self.variable.is_empty() || d.variable == self.variable)
-                    && (search.trim().is_empty()
-                        || d.code.as_ref().is_some_and(|code| {
-                            let label = format!("{code} {}", d.name.as_deref().unwrap_or_default())
-                                .to_lowercase();
-                            search.split_whitespace().all(|s| label.contains(s))
-                        }))
+                    && (search.trim().is_empty() || {
+                        let label = format!(
+                            "{} {} {} {} {} {} {} {}",
+                            d.id,
+                            d.provider,
+                            d.product,
+                            d.variable,
+                            d.variable_label,
+                            d.units,
+                            d.code.as_deref().unwrap_or_default(),
+                            d.name.as_deref().unwrap_or_default()
+                        )
+                        .to_lowercase();
+                        search.split_whitespace().all(|s| label.contains(s))
+                    })
             })
             .collect()
     }
@@ -273,7 +289,11 @@ fn App() -> Element {
             button { class: "primary", onclick: move |_| choose(), "Open collection" }
         }
         main { class: "workspace",
-            aside {
+            nav { id: "dashboard-views", class: "actions", aria_label: "Dashboard views", hidden: true,
+                button { id: "collection-view", r#type: "button", aria_pressed: "true", "Data explorer" }
+                button { id: "ana-curve-shortcut", r#type: "button", aria_pressed: "false", "ANA inspection" }
+            }
+            aside { id: "explorer-sidebar",
                 h2 { "Collection" }
                 label {
                     "Provider"
@@ -324,14 +344,14 @@ fn App() -> Element {
                     }
                 }
                 label {
-                    "Station search"
+                    "Dataset search"
                     input {
                         r#type: "search",
-                        placeholder: "Code or name",
-                        value: "{e.station}",
+                        placeholder: "Variable, provider, station or ID",
+                        value: "{e.query}",
                         oninput: move |ev| {
                             let mut e = explorer.write();
-                            e.station = ev.value();
+                            e.query = ev.value();
                             e.levels.clear();
                         },
                     }
@@ -347,7 +367,7 @@ fn App() -> Element {
                             e.levels.clear();
                         },
                         if visible.is_empty() {
-                            option { "No datasets" }
+                            option { "No matching datasets" }
                         }
                         for d in &visible {
                             option {
@@ -355,7 +375,7 @@ fn App() -> Element {
                                 if let Some(name) = &d.name {
                                     "{name} · {d.id}"
                                 } else {
-                                    "{d.id}"
+                                    "{d.variable_label} · {d.id}"
                                 }
                             }
                         }
@@ -432,24 +452,6 @@ fn App() -> Element {
                             }
                         }
                     }
-                    dl {
-                        if let Some(code) = &d.code {
-                            dt { "Station" }
-                            dd { "{code} {d.name.as_deref().unwrap_or_default()}" }
-                        }
-                        dt { "Units" }
-                        dd { "{d.units}" }
-                        dt { "Time basis" }
-                        dd { "{d.clock()}" }
-                        dt { "Expected cadence" }
-                        dd {
-                            if let Some(c) = d.cadence() {
-                                "{c} s"
-                            } else {
-                                "Unknown"
-                            }
-                        }
-                    }
                 }
                 p {
                     class: if is_error { "message error" } else { "message" },
@@ -458,9 +460,13 @@ fn App() -> Element {
                 }
             }
             div { class: "views",
-                nav { id: "dashboard-views", class: "actions", aria_label: "Dashboard views", hidden: true,
-                    button { id: "collection-view", r#type: "button", aria_pressed: "true", "Data explorer" }
-                    button { id: "ana-curve-shortcut", r#type: "button", aria_pressed: "false", "Rating curves" }
+                section { class: "card collection-panel dataset-overview",
+                    div { class: "section-head", h2 { "Dataset overview" } }
+                    if let Some(dataset) = active {
+                        DatasetOverview { dataset: dataset.clone(), selected_levels: e.levels.clone() }
+                    } else {
+                        p { class: "empty", "Select a dataset to see its metadata." }
+                    }
                 }
                 section { class: "card collection-panel",
                     div { class: "section-head",
@@ -553,6 +559,47 @@ fn App() -> Element {
                     }
                 }
                 section { id: "ana-inspection", class: "card", hidden: true }
+            }
+        }
+    }
+}
+
+#[component]
+fn DatasetOverview(dataset: Dataset, selected_levels: BTreeMap<String, usize>) -> Element {
+    rsx! {
+        dl { class: "dataset-facts",
+            for field in &dataset.overview {
+                div { key: "{field.label}", class: if field.label == "Source note" { "wide-fact" }, dt { "{field.label}" } dd { "{field.value}" } }
+            }
+            div { dt { "Source time basis" } dd { "{dataset.clock()}" } }
+            for axis in &dataset.levels {
+                if let Some(value) = axis.values.get(selected_levels.get(&axis.name).copied().unwrap_or(0)).or_else(|| axis.values.first()) {
+                    div {
+                        key: "{axis.name}",
+                        dt { {format!("Selected {}", axis.name.replace('_', " "))} }
+                        dd { "{value} {axis.units} · {axis.values.len()} stored coordinates" }
+                    }
+                }
+            }
+            div {
+                dt { "Expected cadence" }
+                dd {
+                    if let Some(seconds) = dataset.cadence() {
+                        "{seconds} s"
+                    } else {
+                        "No fixed cadence declared"
+                    }
+                }
+            }
+        }
+        if !dataset.attributes.is_empty() {
+            details { class: "dataset-source-details",
+                summary { "Source attributes" }
+                dl { class: "dataset-facts",
+                    for (key, value) in &dataset.attributes {
+                        div { key: "{key}", dt { "{key}" } dd { "{value}" } }
+                    }
+                }
             }
         }
     }

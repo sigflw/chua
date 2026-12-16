@@ -128,17 +128,53 @@ export function ratingFigure(periods) {
   return figure("Stage–discharge and residuals", traces, layout);
 }
 
-export function surveyFigure(profile) {
-  if (!profile.some(([, elevation]) => Number.isFinite(elevation))) return null;
-  return figure("Survey cross section · Distance (m) · Elevation (cm)", [{
-    type: "scatter", mode: "lines+markers",
-    x: profile.map(([distance]) => distance),
-    y: profile.map(([, elevation]) => elevation),
-    line: { color: "#116c60" },
-    hovertemplate: "Distance %{x:.2f} m<br>Elevation %{y:.1f} cm<extra></extra>",
-  }], {
-    height: 350,
+export function surveyFigure(profiles, { bounds, gaugings }) {
+  const traces = [];
+  let left = Infinity, right = -Infinity;
+  for (const [i, { label, points }] of profiles.entries()) {
+    const profile = points.filter((point) => Number.isFinite(point.distance_m))
+      .toSorted((a, b) => a.distance_m - b.distance_m);
+    if (!profile.some((point) => Number.isFinite(point.elevation_cm))) continue;
+    left = Math.min(left, profile[0].distance_m);
+    right = Math.max(right, profile.at(-1).distance_m);
+    traces.push({
+      type: "scatter", mode: "lines+markers",
+      name: label,
+      x: profile.map((point) => point.distance_m),
+      y: profile.map((point) => point.elevation_cm),
+      line: { color: colors[i % colors.length], width: 2 },
+      marker: { size: 4 },
+      hovertemplate: "%{fullData.name}<br>Distance %{x:.2f} m<br>Elevation %{y:.1f} cm<extra></extra>",
+    });
+  }
+  if (!traces.length) return null;
+  for (const [i, row] of bounds.entries()) {
+    if (!Number.isFinite(row.stage_max_cm)) continue;
+    traces.push({
+      type: "scatter", mode: "lines",
+      name: "Segment " + row.number + " upper stage",
+      legendgroup: "curve-bounds",
+      x: [left, right], y: [row.stage_max_cm, row.stage_max_cm],
+      line: { color: "#626f67", dash: dashes[1 + i % (dashes.length - 1)] },
+      hovertemplate: "%{fullData.name}<br>%{y:.1f} cm<extra></extra>",
+    });
+  }
+  const stages = gaugings.filter((row) => Number.isFinite(row.stage_cm));
+  if (stages.length) {
+    const midpoint = (left + right) / 2;
+    traces.push({
+      type: "scatter", mode: "markers", name: "Gauging stages",
+      x: stages.map(() => midpoint),
+      y: stages.map((row) => row.stage_cm),
+      marker: { color: "#a83e16", opacity: 0.7, size: 8 },
+      customdata: stages.map((row) => [row.date, row.discharge_m3_s]),
+      hovertemplate: "Gauging on %{customdata[0]}<br>Stage %{y:.1f} cm<br>Discharge %{customdata[1]} m³/s<extra></extra>",
+    });
+  }
+  return figure("Survey cross sections · Distance (m) · Elevation (cm)", traces, {
+    height: 420,
     margin: { l: 78, r: 24, b: 50, t: 24 },
+    legend: { orientation: "h", y: 1.03, yanchor: "bottom", maxheight: 0.24 },
     xaxis: { ...axes, title: { text: "Distance (m)" } },
     yaxis: { ...axes, title: { text: "Elevation (cm)" } },
   });

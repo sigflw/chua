@@ -53,12 +53,11 @@ Each audit covers points in the whole collection for the imported format.
 
 ## Dashboard
 
-Run `chua dashboard --collection runs/ana-example` and open the **Rating curves**
-tab alongside **Data explorer**. The ANA panel follows the selected station
-when it has inspection records. The station picker is available when the
-selection has no inspection records. The shared **Start date** and **End date**
-include gaugings and surveys at either date boundary. A blank curve end means
-open validity.
+Run `chua dashboard --collection runs/ana-example` and open **ANA inspection**
+alongside **Data explorer**. The ANA station picker starts with the selected
+explorer station when it has inspection records. Use the picker and optional
+inspection dates to filter gaugings and surveys within this tab. Both date
+boundaries are inclusive. A blank curve end means open validity.
 
 - **Spot gaugings** lists date, source clock, stage, discharge, hydraulics and
   instrument codes. View source fields to see the underlying row. The time
@@ -67,8 +66,8 @@ open validity.
   table retain their original precision.
 - **Curves** groups segments by source, validity, consistency and
   available publication or revision timestamps. **All available dates** keeps
-  historical curves and measurements accessible while the dashboard shows a
-  short time window. Choose **Dashboard date window** to limit the inspection.
+  historical curves and measurements accessible while the inspection dates
+  are narrowed. Choose **Inspection date window** to use those dates.
   Select a validity period or compare all published periods. As in
   `rating_curve_explorer`, Plotly puts discharge on the horizontal axis and
   stage on the vertical axis, colors periods, and distinguishes segments
@@ -79,10 +78,13 @@ open validity.
   equations are evaluated within their published stage bounds. Other
   equation and table types remain available as source rows.
   [Plotly documentation](https://plotly.com/javascript/)
-- **Cross sections** lists the surveys by source date. Opening one shows its
-  profile and the underlying points in source order. The plot connects
-  elevations by horizontal distance. Headers remain visible when points are
-  absent.
+- **Cross sections** overlays selected surveys on a common distance and
+  elevation plot. Filter by a published rating-curve period or use all survey
+  dates within the inspection window. With a period selected, the chart can
+  show segment upper stages and measured gauging stages at the plot midpoint.
+  Survey labels show the source format, and the plot uses the distances and
+  elevations retained from that source. Expand a survey below the plot for
+  its header, point count and points in source order.
 
 The power overlay uses `Q = A × (H_cm / 100 − H0)^N`. Coefficients remain as
 exported. Comparison against spot gaugings supports this convention for the live

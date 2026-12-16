@@ -24,6 +24,12 @@ async function withDashboard(page, paired, inspect) {
     "--gaugings",
     join(fixtures, "ana-74100000-resumodescarga.csv"),
   );
+  const surveys = join(dir, "surveys.csv");
+  const points = join(dir, "points.csv");
+  await writeFile(surveys, (await readFile(join(fixtures, "ana-inspection/surveys.csv"), "utf8"))
+    + "2086,74100000,1,2018-02-23,,57,1,3,25,Comparison survey fixture\n");
+  await writeFile(points, (await readFile(join(fixtures, "ana-inspection/points.csv"), "utf8"))
+    + "2086,0,0,1181\n2086,0,10,1141\n2086,0,25,1131\n");
   cli(
     "import-ana-inspection",
     "--format",
@@ -31,9 +37,9 @@ async function withDashboard(page, paired, inspect) {
     "--curves",
     join(fixtures, "ana-inspection/curves.csv"),
     "--surveys",
-    join(fixtures, "ana-inspection/surveys.csv"),
+    surveys,
     "--points",
-    join(fixtures, "ana-inspection/points.csv"),
+    points,
   );
   if (paired) {
     for (const name of ["cotas", "vazoes"]) {
@@ -121,9 +127,10 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
   try {
     await withDashboard(page, false, async (panel) => {
       const views = page.getByRole("navigation", { name: "Dashboard views" });
-      const ratings = views.getByRole("button", { name: "Rating curves", exact: true });
+      const ratings = views.getByRole("button", { name: "ANA inspection", exact: true });
       await ratings.click();
       await expect(page.locator("#map")).toBeHidden();
+      await expect(page.locator("#explorer-sidebar")).toBeHidden();
       await expect(
         panel.getByRole("combobox", { name: "ANA station" }),
       ).toHaveValue("0");
@@ -154,36 +161,40 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
       ).toBeVisible();
       await expect(panel.getByText("0.02", { exact: true })).toBeVisible();
       await panel
-        .getByRole("button", { name: "Cross sections (2)", exact: true })
+        .getByRole("button", { name: "Cross sections (3)", exact: true })
         .click();
-      await expect(
-        panel.getByRole("group", {
-          name: /Survey cross section.*Distance \(m\).*Elevation \(cm\)/,
-        }),
-      ).toBeVisible();
+      await panel.getByRole("button", { name: "Select all", exact: true }).click();
+      const profiles = panel.getByRole("group", { name: /Survey cross sections.*Distance \(m\).*Elevation \(cm\)/ });
+      await expect(profiles.locator(".scatterlayer .trace")).toHaveCount(2);
+      await panel.getByText(/Survey 55.*4 points/).click();
       await expect(panel.getByText("1145", { exact: true })).toBeVisible();
-      await panel
-        .getByRole("combobox", { name: "Cross-section survey" })
-        .selectOption("1");
+      await panel.getByText(/Survey 56.*0 points/).click();
       await expect(
         panel.getByText("No vertical points are stored for this survey."),
       ).toBeVisible();
+      const period = panel.getByRole("combobox", { name: "Rating curve period" });
+      await period.selectOption("1");
+      await expect(panel.getByRole("checkbox", { name: /Survey 57/ })).toBeChecked();
+      await expect(panel.getByRole("checkbox", { name: /Survey 55/ })).toHaveCount(0);
+      await expect(profiles.getByText("Gauging stages", { exact: true })).toBeVisible();
+      await panel.getByRole("checkbox", { name: "Gauging stages", exact: true }).uncheck();
+      await expect(profiles.getByText("Gauging stages", { exact: true })).toHaveCount(0);
 
-      const start = page.getByLabel("Start date", { exact: true });
-      const end = page.getByLabel("End date", { exact: true });
+      const start = panel.getByLabel("Inspection start date", { exact: true });
+      const end = panel.getByLabel("Inspection end date", { exact: true });
       await start.fill("2018-02-23");
       await end.fill("2018-02-23");
       await expect(
         panel.getByRole("button", { name: "Spot gaugings (2)", exact: true }),
       ).toBeVisible();
       releaseRegistry();
-      await expect(page.getByRole("status")).toHaveText(
+      await expect(page.locator("#explorer-sidebar [role=status]")).toHaveText(
         "This collection contains no datasets.",
       );
       await expect(start).toHaveValue("2018-02-23");
       await expect(end).toHaveValue("2018-02-23");
       await expect(
-        panel.getByRole("button", { name: "Cross sections (0)", exact: true }),
+        panel.getByRole("button", { name: "Cross sections (1)", exact: true }),
       ).toBeVisible();
       await panel
         .getByRole("button", { name: "Spot gaugings (2)", exact: true })
@@ -191,13 +202,15 @@ test("ANA-only collection exposes gaugings, dated curves, and survey points", as
       await expect(panel.getByText("10:53:00", { exact: true })).toHaveCount(2);
       await start.fill("1900-01-01");
       await end.fill("1900-01-01");
-      await ratings.click();
+      await panel.getByRole("button", { name: "Curves", exact: true }).click();
       await expect(graph.locator(".scatterlayer .trace").first()).toBeVisible();
       await panel.getByRole("combobox", { name: "Curve dates" }).selectOption("1");
       await expect(panel.getByText("No published curves in this date window.")).toBeVisible();
       await views.getByRole("button", { name: "Data explorer" }).click();
       await expect(panel).toBeHidden();
       await expect(page.locator("#map")).toBeVisible();
+      await expect(page.getByRole("searchbox", { name: "Dataset search" })).toBeVisible();
+      await expect(page.getByLabel("Start date", { exact: true })).toHaveValue("");
     });
   } finally {
     releaseRegistry();
@@ -214,17 +227,18 @@ test("ANA level and flow plots use spot gaugings and shared dates", async ({
       exact: true,
     });
     await variable.selectOption("level");
-    await views.getByRole("button", { name: "Rating curves", exact: true }).click();
-    await expect(panel.getByText("74100000", { exact: true })).toBeVisible();
+    await views.getByRole("button", { name: "ANA inspection", exact: true }).click();
     await expect(
       panel.getByRole("combobox", { name: "ANA station" }),
-    ).toHaveCount(0);
-    await page.getByLabel("Start date", { exact: true }).fill("2026-03-17");
-    await page.getByLabel("End date", { exact: true }).fill("2026-03-19");
+    ).toHaveValue("0");
+    await panel.getByLabel("Inspection start date", { exact: true }).fill("2026-03-17");
+    await panel.getByLabel("Inspection end date", { exact: true }).fill("2026-03-19");
     await expect(
       panel.getByRole("button", { name: "Spot gaugings (1)", exact: true }),
     ).toBeVisible();
     await views.getByRole("button", { name: "Data explorer" }).click();
+    await page.getByLabel("Start date", { exact: true }).fill("2026-03-17");
+    await page.getByLabel("End date", { exact: true }).fill("2026-03-19");
     const orangePixels = () =>
       page.locator("#chart canvas").evaluate((canvas) => {
         const { data } = canvas
@@ -247,7 +261,7 @@ test("ANA level and flow plots use spot gaugings and shared dates", async ({
     await expect(page.locator("#readout")).toContainText("m3/s");
     await expect(page.locator("#gauging-key")).toBeVisible();
     await expect.poll(orangePixels).toBe(true);
-    await views.getByRole("button", { name: "Rating curves", exact: true }).click();
+    await views.getByRole("button", { name: "ANA inspection", exact: true }).click();
     await panel.getByRole("button", { name: "Spot gaugings (1)", exact: true }).click();
     await expect(panel.getByText("675", { exact: true })).toBeVisible();
   });

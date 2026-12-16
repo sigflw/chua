@@ -58,12 +58,15 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     );
     await page.goto(url);
     const picker = page.getByRole("combobox", { name: "Dataset", exact: true });
-    const search = page.getByRole("searchbox", { name: "Station search" });
+    const search = page.getByRole("searchbox", { name: "Dataset search" });
     const start = page.getByLabel("Start date");
     const end = page.getByLabel("End date");
     const year = page.getByRole("combobox", { name: "Year", exact: true });
     await expect(picker.locator("option")).toHaveCount(inventory.length);
     await picker.selectOption("ana/telemetry-json/65310001/level");
+    const overview = page.locator(".dataset-overview");
+    await expect(overview).toContainText("Water level (stage)");
+    await expect(overview).toContainText("telemetry-json");
     await expect(page.getByText("Days with observations / calendar days")).toBeVisible();
     await expect(page.locator("td").nth(9)).toHaveAttribute("title", /1 of 31 calendar days with observations/);
     const mapPane = page.locator("#map .leaflet-map-pane");
@@ -111,6 +114,10 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     await expect(page.locator("#readout")).toHaveText("1965-01-01 · 154 cm");
     await expect(page.locator("td").first()).toHaveText("100.0%");
     await year.selectOption("");
+    await search.fill("ecmwf ifs rain");
+    await expect(picker.locator("option")).toHaveCount(1);
+    await expect(overview).toContainText("latitude cells");
+    await expect(overview).toContainText("Forecast cycle");
     await search.fill("");
     await page
       .getByRole("combobox", { name: "Product", exact: true })

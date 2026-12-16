@@ -149,12 +149,14 @@ export function ratingResidual(observed, predicted) {
 export function curveGaugings(rows, segment) {
   return rows.filter(
     (row) =>
-      (!segment ||
-        (row.date >= segment.start &&
-          (!segment.end || row.date <= segment.end))) &&
+      withinValidity(row.date, segment) &&
       Number.isFinite(row.stage_cm) &&
       Number.isFinite(row.discharge_m3_s),
   );
+}
+
+export function withinValidity(date, segment) {
+  return !segment || (date >= segment.start && (!segment.end || date <= segment.end));
 }
 
 function gaugingTable(rows) {
@@ -284,33 +286,33 @@ export function createAnaInspection(host, refreshSeries) {
   const shortcut = document.getElementById("ana-curve-shortcut");
   const collectionButton = document.getElementById("collection-view");
   const viewNav = document.getElementById("dashboard-views");
+  const sidebar = document.getElementById("explorer-sidebar");
   const collectionPanels = document.querySelectorAll(".collection-panel");
   let endpoint,
     stations,
     dataset,
     window = {},
     station,
-    fallback,
     data;
+  let explorerWindow = {}, inspectionWindow = {}, inspectionStation;
+  let stationNames = new Map();
   let request, surveyRequest, curveRequest, inventoryRequest, activePlot, body;
   let tab = "Rating curves",
     current = "",
     allCurveDates = true,
     activeView = false;
-  shortcut.onclick = () => {
-    tab = "Rating curves";
-    showView(true);
-  };
+  shortcut.onclick = () => showView(true);
   collectionButton.onclick = () => showView(false);
 
   function showView(inspection) {
     activeView = inspection;
     host.hidden = !inspection;
+    sidebar.hidden = inspection;
+    sidebar.parentElement.classList.toggle("inspection-view", inspection);
     for (const panel of collectionPanels) panel.hidden = inspection;
     shortcut.setAttribute("aria-pressed", String(inspection));
     collectionButton.setAttribute("aria-pressed", String(!inspection));
-    if (inspection && data) render(body);
-    if (!inspection) clearPlot();
+    select();
   }
 
   function clearPlot() {
@@ -341,7 +343,10 @@ export function createAnaInspection(host, refreshSeries) {
     stations = null;
     dataset = null;
     current = "";
-    fallback = null;
+    inspectionStation = null;
+    inspectionWindow = {};
+    tab = "Rating curves";
+    stationNames = new Map();
     allCurveDates = true;
     showView(false);
     viewNav.hidden = true;
@@ -367,40 +372,68 @@ export function createAnaInspection(host, refreshSeries) {
   }
 
   function update(active, bounds) {
+    if (!activeView && dataset?.code !== active?.code) inspectionStation = null;
     dataset = active;
-    window = bounds ?? {};
+    explorerWindow = bounds ?? {};
     select();
+  }
+
+  function stationLabel(code) {
+    return [code, stationNames.get(code)].filter(Boolean).join(" · ");
+  }
+
+  function catalog(datasets) {
+    stationNames = new Map(datasets.filter((d) => d.provider === "ana" && d.name)
+      .map((d) => [d.code, d.name]));
+    const picker = host.querySelector("#ana-station-picker");
+    if (picker) {
+      for (const option of picker.options)
+        option.textContent = stationLabel(stations[Number(option.value)]);
+    }
   }
 
   function select() {
     if (!stations) return;
     const attached = dataset?.provider === "ana" && stations.includes(dataset.code) && dataset.code;
-    station = attached || fallback || stations[0];
-    const signature = JSON.stringify([attached, station, window]);
+    station = activeView ? inspectionStation || attached || stations[0] : attached;
+    window = activeView ? inspectionWindow : explorerWindow;
+    const signature = JSON.stringify([activeView, station, window]);
     if (current === signature) return;
     current = signature;
     reset();
     refreshSeries();
     if (!station) return;
-    const heading = element("h2", "ANA station inspection");
-    host.append(heading);
-    if (attached) {
-      host.append(message([station, dataset.name].filter(Boolean).join(" · ")));
-    } else {
-      const picker = dropdown("ANA station", stations, (index) => {
-        fallback = stations[index];
+    body = null;
+    if (activeView) {
+      const controls = element("div");
+      controls.className = "inspection-controls";
+      const picker = dropdown("ANA station", stations.map(stationLabel), (index) => {
+        inspectionStation = stations[index];
         select();
       });
+      picker.select.id = "ana-station-picker";
       picker.select.value = String(stations.indexOf(station));
-      host.append(picker.label);
+      controls.append(picker.label);
+      for (const [key, title] of [["start", "Inspection start date"], ["end", "Inspection end date"]]) {
+        const label = element("label", title);
+        const input = element("input");
+        input.type = "date";
+        input.value = inspectionWindow[key] ?? "";
+        input.onchange = () => {
+          inspectionWindow = { ...inspectionWindow, [key]: input.value };
+          select();
+        };
+        label.append(input);
+        controls.append(label);
+      }
+      body = element("div");
+      host.append(element("h2", "ANA station inspection"), controls, body);
     }
-    body = element("div");
-    host.append(body);
     if (window.start && window.end && window.start > window.end) {
-      body.replaceChildren(message("Start date follows end date."));
+      body?.replaceChildren(message("Start date follows end date."));
       return;
     }
-    body.replaceChildren(message("Loading ANA records…"));
+    body?.replaceChildren(message("Loading ANA records…"));
     request = new AbortController();
     const params = { station };
     if (window.start) params.start = window.start;
@@ -415,7 +448,7 @@ export function createAnaInspection(host, refreshSeries) {
       })
       .catch((error) => {
         if (!signal.aborted && error.name !== "AbortError")
-          body.replaceChildren(message(error.message));
+          body?.replaceChildren(message(error.message));
       });
   }
 
@@ -450,7 +483,7 @@ export function createAnaInspection(host, refreshSeries) {
   function renderCurves(content) {
     const details = element("div");
     const panel = element("div");
-    const scope = dropdown("Curve dates", ["All available dates", "Dashboard date window"], (index) => {
+    const scope = dropdown("Curve dates", ["All available dates", "Inspection date window"], (index) => {
       allCurveDates = index === 0;
       load();
     });
@@ -545,66 +578,148 @@ export function createAnaInspection(host, refreshSeries) {
       content.append(message("No surveys in the selected window."));
       return;
     }
+    const groups = groupCurves(data.rating_segments);
+    const pointsBySurvey = new Map();
+    const controls = element("div");
+    controls.className = "survey-controls";
+    const checklist = element("fieldset");
+    checklist.className = "survey-list";
     const details = element("div");
-    const showSurvey = async (index) => {
+    let group, available, selected;
+    const picker = dropdown("Rating curve period", ["All survey dates", ...groups.map(({ label }) => label)], (index) => {
+      group = groups[index - 1];
+      filterSurveys();
+    });
+    if (groups.length) content.append(picker.label);
+    content.append(controls, checklist, details);
+
+    function checkbox(text, checked, onChange) {
+      const label = element("label", text);
+      const input = element("input");
+      input.type = "checkbox";
+      input.checked = checked;
+      input.onchange = () => onChange(input.checked);
+      label.prepend(input);
+      return label;
+    }
+    let showBounds = true, showStages = true;
+    const bounds = checkbox("Curve segment upper stages", true, (checked) => {
+      showBounds = checked;
+      draw();
+    });
+    const stages = checkbox("Gauging stages", true, (checked) => {
+      showStages = checked;
+      draw();
+    });
+
+    function filterSurveys() {
+      available = data.surveys.filter((survey) => withinValidity(survey.date, group?.segments[0]));
+      selected = new Set(available.slice(-2));
+      controls.replaceChildren();
+      if (group) controls.append(bounds, stages);
+      renderChoices();
+    }
+
+    function renderChoices() {
+      const title = element("legend", `${available.length} available surveys`);
+      const box = element("div");
+      box.className = "survey-options";
+      const all = element("button", "Select all");
+      all.type = "button";
+      all.disabled = !available.length;
+      all.onclick = () => {
+        selected = new Set(available);
+        renderChoices();
+      };
+      const clear = element("button", "Clear selection");
+      clear.type = "button";
+      clear.disabled = !available.length;
+      clear.onclick = () => {
+        selected.clear();
+        renderChoices();
+      };
+      const actions = element("div");
+      actions.className = "actions";
+      actions.append(all, clear);
+      for (const survey of available) {
+        box.append(checkbox(surveyLabel(survey), selected.has(survey), (checked) => {
+          if (checked) selected.add(survey);
+          else selected.delete(survey);
+          draw();
+        }));
+      }
+      checklist.replaceChildren(title, actions, box);
+      draw();
+    }
+
+    async function draw() {
       surveyRequest?.abort();
       activePlot?.destroy();
       activePlot = null;
-      const survey = data.surveys[index];
+      const surveys = available.filter((survey) => selected.has(survey));
+      if (!surveys.length) {
+        details.replaceChildren(message(available.length
+          ? "Select surveys to compare their cross sections."
+          : "No surveys match this rating curve period."));
+        return;
+      }
       surveyRequest = new AbortController();
       const { signal } = surveyRequest;
-      details.replaceChildren(
-        sourceFields(survey.fields),
-        message("Loading survey points…"),
-      );
-      try {
-        const points = await get(
-          "points",
-          { station, source: survey.source, survey: survey.id },
-          signal,
-        );
-        if (signal.aborted) return;
-        details.lastChild.remove();
-        if (!points.length) {
-          details.append(
-            message("No vertical points are stored for this survey."),
-          );
-          return;
+      const plots = [];
+      const issues = [];
+      details.replaceChildren(message("Loading survey points…"));
+      for (const survey of surveys) {
+        const label = surveyLabel(survey);
+        try {
+          let points = pointsBySurvey.get(survey);
+          if (!points) {
+            points = await get("points", { station, source: survey.source, survey: survey.id }, signal);
+            if (signal.aborted) return;
+            pointsBySurvey.set(survey, points);
+          }
+          plots.push({ survey, label, points });
+        } catch (error) {
+          if (signal.aborted) return;
+          issues.push(message(label + " · " + error.message));
         }
-        const profile = points
-          .filter((point) => Number.isFinite(point.distance_m))
-          .toSorted((a, b) => a.distance_m - b.distance_m)
-          .map((point) => [point.distance_m, point.elevation_cm]);
-        activePlot = surveyFigure(profile);
-        if (activePlot) details.append(activePlot.element);
-        details.append(
-          table(
-            ["Source order", "Distance (m)", "Elevation (cm)", ""],
-            points.map((point) => [
-              point.order,
-              point.distance_m,
-              point.elevation_cm,
-              sourceFields(point.fields),
-            ]),
-          ),
-        );
-      } catch (error) {
-        if (!signal.aborted && error.name !== "AbortError")
-          details.replaceChildren(message(error.message));
       }
-    };
-    const picker = dropdown(
-      "Cross-section survey",
-      data.surveys.map(surveyLabel),
-      showSurvey,
-    );
-    content.append(picker.label, details);
-    showSurvey(0);
+      const gaugings = group && showStages
+        ? data.gaugings.filter((row) => withinValidity(row.date, group.segments[0]) && Number.isFinite(row.stage_cm))
+        : [];
+      activePlot = surveyFigure(plots, { bounds: showBounds ? group?.segments ?? [] : [], gaugings });
+      details.replaceChildren();
+      if (activePlot) details.append(activePlot.element);
+      else details.append(message("No plottable vertical points for the selected surveys."));
+      if (activePlot && gaugings.length)
+        details.append(message(`${gaugings.length} gauging stages shown at the plot midpoint for reference.`));
+      details.append(...issues);
+      for (const { survey, label, points } of plots) {
+        const record = element("details");
+        record.append(element("summary", label + " · " + points.length + " points"));
+        record.addEventListener("toggle", () => {
+          if (!record.open || record.childElementCount > 1) return;
+          record.append(sourceFields(survey.fields));
+          if (!points.length) {
+            record.append(message("No vertical points are stored for this survey."));
+          } else {
+            record.append(table(
+              ["Source order", "Distance (m)", "Elevation (cm)", ""],
+              points.map((point) => [
+                point.order, point.distance_m, point.elevation_cm, sourceFields(point.fields),
+              ]),
+            ));
+          }
+        });
+        details.append(record);
+      }
+    }
+    filterSurveys();
   }
 
   return {
     open,
     update,
+    catalog,
     markers: (active, origin) =>
       chartMarkers(
         station === active?.code ? (data?.gaugings ?? []) : [],

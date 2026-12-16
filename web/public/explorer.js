@@ -387,6 +387,7 @@ function connect(listener) {
         chart?.setData(chart.data);
     });
     anaInspection.open(collectionBase);
+    anaInspection.catalog([...registry.values()]);
     anaInspection.update(active, timeWindow);
   });
   map = L.map("map", { preferCanvas: true, attributionControl: true }).setView(
@@ -483,6 +484,7 @@ function openCollection(input) {
     if (data.seq != null && data.seq !== sequence) return;
     if (data.type === "inventory") {
       registry = new Map(data.datasets.map((d) => [d.id, d]));
+      anaInspection?.catalog(data.datasets);
       latestView = "";
       emit(data);
     } else if (data.type === "result") {

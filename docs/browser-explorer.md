@@ -69,11 +69,17 @@ permission lasts for the session. Choose the folder again after changing it.
 
 ## Explore a collection
 
-- Filter by provider, product, and variable. Use **Station search** to find a
-  station by code or name, including stations without coordinates. Select a
-  dataset or click its station or footprint on the map. **Fit extent** shows
+- In **Data explorer**, combine the provider, product and variable filters with
+  **Dataset search**. Search by variable, provider, product, dataset ID, or
+  station name or code. Both grids and station datasets are searchable. Select
+  a dataset or click its station or footprint on the map. **Fit extent** shows
   all filtered locations. Dataset selection preserves the current pan and zoom.
   The map uses bundled Natural Earth boundaries.
+- **Dataset overview** shows the variable name and source code, units, the
+  measurement statistic or source interval where published, and the times
+  stored in the collection. It shows station metadata for station data, and
+  the crop, resolution and selected pressure or other coordinates for grids.
+  **Source attributes** expands to the original provider fields.
 - Set **Start date** and **End date** to limit the chart and grid frames to
   the same inclusive days. Either date can be left blank. The **Year** picker
   fills both dates, and **All years** clears them. Days use UTC for offset

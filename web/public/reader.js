@@ -4,8 +4,9 @@ const ready = Promise.all([
   initSqlJs({ locateFile: (name) => "./vendor/" + name }),
   h5wasm.ready,
   import("./analysis.mjs"),
+  import("./dataset-overview.mjs"),
 ]);
-let fs, analysis, sql, datasets, files, collectionBase;
+let fs, analysis, overview, sql, datasets, files, collectionBase;
 
 function rows(db, query) {
   const stmt = db.prepare(query);
@@ -86,7 +87,7 @@ async function registryBytes(input) {
   return files.get("registry.sqlite").arrayBuffer();
 }
 async function open({ files: input, base }) {
-  [sql, { FS: fs }, analysis] = await ready;
+  [sql, { FS: fs }, analysis, overview] = await ready;
   collectionBase = base;
   let bytes;
   if (base) {
@@ -106,8 +107,8 @@ async function open({ files: input, base }) {
       );
     const list = rows(
       db,
-      `SELECT d.id,d.provider,d.product,d.variable,d.units,d.time_kind,d.timezone_name,d.utc_offset_seconds,
-      d.station_code AS code,s.name,s.latitude,s.longitude FROM dataset d LEFT JOIN station s
+      `SELECT d.id,d.provider,d.product,d.variable,d.units,d.statistic,d.time_kind,d.timezone_name,d.utc_offset_seconds,d.day_start,d.day_label,
+      d.station_code AS code,s.name,s.latitude,s.longitude,s.municipality,s.uf,s.elevation_m FROM dataset d LEFT JOIN station s
       ON d.provider=s.provider AND d.station_code=s.code WHERE EXISTS (SELECT 1 FROM artifact a WHERE a.dataset=d.id)
       ORDER BY d.id`,
     );
@@ -172,11 +173,16 @@ async function open({ files: input, base }) {
         d.error = e.message;
       }
     }
-    return list.map(({ paths, xs, ys, axes, xi, yi, ...d }) => ({
-      ...d,
-      levels: axes.filter((_, i) => i !== xi && i !== yi),
-      gridded: !!xs,
-    }));
+    return list.map(({ paths, xs, ys, axes, xi, yi, ...d }) => {
+      const { variableLabel, fields } = overview.datasetOverview(d, paths, axes[xi], axes[yi]);
+      return {
+        ...d,
+        variable_label: variableLabel,
+        overview: fields,
+        levels: axes.filter((_, i) => i !== xi && i !== yi),
+        gridded: !!xs,
+      };
+    });
   } finally {
     db.close();
   }
