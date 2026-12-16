@@ -2,7 +2,7 @@
 export function wrap(lon) {
   return ((((lon + 180) % 360) + 360) % 360) - 180;
 }
-function lonParts(lo, hi) {
+export function lonParts(lo, hi) {
   if (hi - lo >= 360) return [[-180, 180]];
   const start = wrap(lo),
     end = start + hi - lo;
@@ -13,6 +13,18 @@ function lonParts(lo, hi) {
         [-180, end - 360],
       ];
 }
+export function visibleCells(bounds, west, south, east, north) {
+  const domain = lonParts(west, east);
+  const intersects = (lo, hi, a, b) => lo <= b && hi >= a;
+  return {
+    x: bounds.x.map(([lo, hi]) =>
+      lonParts(lo, hi).some(([a, b]) =>
+        domain.some(([c, d]) => intersects(a, b, c, d)),
+      ),
+    ),
+    y: bounds.y.map(([lo, hi]) => intersects(lo, hi, south, north)),
+  };
+}
 
 export function cellBounds(values, spacing, longitude) {
   const distance = (a, b) => (longitude ? wrap(a - b) : a - b);
@@ -22,6 +34,13 @@ export function cellBounds(values, spacing, longitude) {
     const prev = i ? distance(values[i - 1], v) : -distance(values[1], v);
     const next = i + 1 < values.length ? distance(values[i + 1], v) : -prev;
     return [v + Math.min(prev, next) / 2, v + Math.max(prev, next) / 2];
+  });
+}
+export function cellIndex(bounds, coordinate, longitude) {
+  return bounds.findIndex(([lo, hi]) => {
+    const offset = coordinate - (hi + lo) / 2;
+    const relative = longitude ? wrap(offset) : offset;
+    return Math.abs(relative) <= (hi - lo) / 2 + 1e-9;
   });
 }
 export function footprint(xs, ys) {
@@ -90,38 +109,65 @@ function monthStart(year, month) {
   date.setUTCFullYear(year, month, 1);
   return date.getTime() / 1000;
 }
-export function yearStartKey(year) {
-  return BigInt(monthStart(year, 0)) * billion;
+const day = 86400n * billion;
+// The end date is inclusive in the UI and exclusive in key comparisons.
+export function dateWindow({ start, end }) {
+  const key = (text) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text))
+      throw Error("Use four-digit years in the date window.");
+    const parsed = nativeTime(text, "calendar_date");
+    if (calendarDate(parsed).toISOString().slice(0, 10) !== text)
+      throw Error("Enter a valid calendar date.");
+    return parsed;
+  };
+  const first = start ? key(start) : null;
+  const stop = end ? key(end) + day : null;
+  if (first != null && stop != null && first >= stop)
+    throw Error("Start date must be on or before the end date.");
+  return { start: first, end: stop };
 }
 export function calendarDate(key) {
   const ms = key / 1000000n - (key < 0n && key % 1000000n ? 1n : 0n);
   return new Date(Number(ms));
 }
-export function coverage(points, cadence, year = null) {
-  if ((!points.length && year == null) || !cadence) return [];
+export function coverage(points, cadence, { start, end } = {}) {
+  if (!cadence || (!points.length && (start == null || end == null))) return [];
   const years = [];
   const lookup = new Map();
-  const firstYear = year ?? calendarDate(points[0].key).getUTCFullYear();
-  const lastYear = year ?? calendarDate(points.at(-1).key).getUTCFullYear();
+  const firstYear = calendarDate(start ?? points[0].key).getUTCFullYear();
+  const lastYear = calendarDate(
+    end != null ? end - 1n : points.at(-1).key,
+  ).getUTCFullYear();
+  const step = BigInt(cadence) * billion;
+  const expected = (y, m) => {
+    const origin = BigInt(monthStart(y, m)) * billion;
+    const next = BigInt(monthStart(y, m + 1)) * billion;
+    const lo = start != null && start > origin ? start : origin;
+    const hi = end != null && end < next ? end : next;
+    return hi > lo
+      ? Number((hi - origin + step - 1n) / step - (lo - origin) / step)
+      : 0;
+  };
   for (let y = firstYear; y <= lastYear; y++) {
     const months = Array.from({ length: 12 }, (_, m) => ({
       valid: 0,
-      expected: Math.ceil((monthStart(y, m + 1) - monthStart(y, m)) / cadence),
+      expected: expected(y, m),
     }));
     years.push({ year: y, months, annual: { valid: 0, expected: 0 } });
     lookup.set(y, months);
   }
   // One slot per cadence interval from the start of each month. Multiple
   // samples in a slot contribute at most their best spatial completeness.
-  const step = BigInt(cadence) * billion;
   let previousBucket,
     best = 0;
   for (const p of points) {
+    if ((start != null && p.key < start) || (end != null && p.key >= end))
+      continue;
     const date = calendarDate(p.key),
       y = date.getUTCFullYear(),
       m = date.getUTCMonth();
-    const start = BigInt(monthStart(y, m)) * billion;
-    const bucket = start + ((p.key - start) / step) * step;
+    const origin = BigInt(monthStart(y, m)) * billion;
+    const bucket = origin + ((p.key - origin) / step) * step;
     if (previousBucket !== bucket) best = 0;
     const next = Math.max(best, p.fraction);
     lookup.get(y)[m].valid += next - best;

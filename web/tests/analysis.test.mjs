@@ -3,9 +3,12 @@ import test from "node:test";
 import {
   areaWeights,
   cellBounds,
+  cellIndex,
   coverage,
+  dateWindow,
   footprint,
   nativeTime,
+  visibleCells,
 } from "../public/analysis.mjs";
 
 test("monthly and annual coverage count expected slots, including absent leap days", () => {
@@ -69,9 +72,57 @@ test("a rectangle can cross the antimeridian and a singleton retains its footpri
 });
 
 test("an empty selected year has zero valid slots for every month", () => {
-  const [row] = coverage([], 3600, 2024);
+  const [row] = coverage(
+    [],
+    3600,
+    dateWindow({ start: "2024-01-01", end: "2024-12-31" }),
+  );
   assert.deepEqual(row.annual, { valid: 0, expected: 8784 });
   assert.deepEqual(row.months[1], { valid: 0, expected: 696 });
+});
+
+test("inclusive days clip coverage to the selected window and keep native clock boundaries", () => {
+  const bounds = dateWindow({ start: "2024-02-29", end: "2024-03-01" });
+  const make = (label, kind, fraction) => ({
+    key: nativeTime(label, kind),
+    fraction,
+  });
+  const [row] = coverage(
+    [
+      make("2024-02-29T00:30:00+01:00", "offset_timestamps", 1),
+      make("2024-02-29 00:30", "local_datetime", 1),
+      make("2024-03-01T23:59:59.999999999Z", "offset_timestamps", 0.5),
+      make("2024-03-02T00:00:00Z", "offset_timestamps", 1),
+    ],
+    3600,
+    bounds,
+  );
+  assert.deepEqual(row.months[0], { valid: 0, expected: 0 });
+  assert.deepEqual(row.months[1], { valid: 1, expected: 24 });
+  assert.deepEqual(row.months[2], { valid: 0.5, expected: 24 });
+  assert.deepEqual(row.annual, { valid: 1.5, expected: 48 });
+  assert.throws(
+    () => dateWindow({ start: "2023-02-29" }),
+    /valid calendar date/,
+  );
+  assert.throws(
+    () => dateWindow({ start: "2024-03-02", end: "2024-03-01" }),
+    /Start date must be on or before/,
+  );
+});
+
+test("viewport cells crop wrapped longitudes and include singleton centers", () => {
+  const x = cellBounds([177.5, 179.5, -179.5], 1, true);
+  const y = cellBounds([4], undefined, false);
+  assert.deepEqual(visibleCells({ x, y }, 179.75, 3, 180.25, 5), {
+    x: [false, true, true],
+    y: [true],
+  });
+  assert.equal(cellIndex(x, 180.25, true), 2);
+  assert.deepEqual(visibleCells({ x, y }, -185, 5, 185, 30), {
+    x: [true, true, true],
+    y: [false],
+  });
 });
 
 test("a source leap second retains its fraction in the native index", () => {

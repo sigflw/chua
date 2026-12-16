@@ -20,7 +20,8 @@ integrity checks are described in [regional bulk acquisition](docs/regional-acqu
 
 Run `chua dashboard --collection PATH` to open a local collection in your browser.
 The [Dioxus dashboard](docs/browser-explorer.md) maps stations and grid footprints,
-plots station, cell and rectangle series, and shows monthly and annual coverage.
+displays grid frames and station, cell and area-weighted rectangle series over
+a shared date window, and shows monthly and annual coverage.
 Acquisition and normalization use the Rust API and CLI.
 
 ## Use a collection

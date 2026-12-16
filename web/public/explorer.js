@@ -1,3 +1,6 @@
+import { GridLayer } from "./grid-layer.mjs";
+import { calendarDate } from "./analysis.mjs";
+
 // Leaflet and uPlot own only their DOM containers. Dioxus owns selection controls and results.
 let emit,
   map,
@@ -5,19 +8,23 @@ let emit,
   mark,
   preview,
   chart,
+  gridLayer,
   worker,
   sequence = 0;
 let registry = new Map(),
   visible = [],
   active,
   cadence,
-  year,
+  timeWindow,
   levels = {},
   mode = "cell",
   corner;
 let selection = {},
   latestView = "",
   extent;
+let seriesPoints = [],
+  frameLabel,
+  framePoint;
 const $ = (id) => document.getElementById(id);
 const textNode = (text) =>
   Object.assign(document.createElement("span"), { textContent: text });
@@ -33,7 +40,20 @@ function clearChart() {
   $("readout").textContent = "";
   $("chart").replaceChildren();
 }
-function plot(points, description) {
+function pointText(p) {
+  if (!p) return "No observation";
+  const value =
+    p.value === null
+      ? "Missing"
+      : p.value.toLocaleString(undefined, { maximumSignificantDigits: 9 }) +
+        " " +
+        active.units;
+  const area = selection.area
+    ? "  ·  " + (100 * p.fraction).toFixed(1) + "% valid area"
+    : "";
+  return p.label + "  ·  " + value + area;
+}
+function plot(points, description, window) {
   clearChart();
   if (!points.length) {
     $("chart").textContent = "No samples for this selection.";
@@ -43,22 +63,25 @@ function plot(points, description) {
     xs = [],
     ys = [],
     originals = [];
+  const seconds = (key) => Number(key - origin) / 1e9;
+  const gap = (key) => {
+    xs.push(seconds(key));
+    ys.push(null);
+    originals.push(null);
+  };
+  const step = cadence ? BigInt(cadence) * 1000000000n : null;
+  if (window.start != null && step && origin - window.start >= step)
+    gap(window.start);
   for (let i = 0; i < points.length; i++) {
-    const p = points[i],
-      x = Number(p.key - origin) / 1e9;
-    if (
-      i &&
-      cadence &&
-      p.key - points[i - 1].key > BigInt(cadence) * 1000000000n
-    ) {
-      xs.push((x + xs.at(-1)) / 2);
-      ys.push(null);
-      originals.push(null);
-    }
-    xs.push(x);
+    const p = points[i];
+    if (i && step && p.key - points[i - 1].key > step)
+      gap((p.key + points[i - 1].key) / 2n);
+    xs.push(seconds(p.key));
     ys.push(p.value);
     originals.push(p);
   }
+  if (window.end != null && step && window.end - points.at(-1).key > step)
+    gap(window.end - 1n);
   // Keep isolated valid observations visible even when dense lines hide point markers.
   const isolated = [];
   for (let i = 0; i < ys.length; i++) {
@@ -66,27 +89,13 @@ function plot(points, description) {
       isolated.push(i);
   }
   const format = (sec) =>
-    new Date(Number(origin / 1000000n) + sec * 1000)
-      .toISOString()
-      .slice(0, 19)
-      .replace("T", " ");
+    calendarDate(origin + BigInt(Math.round(sec * 1e9))).toISOString();
+  const dateAxis = active.time_kind === "calendar_date";
+  const pad = dateAxis ? 43200 : 1;
   const scale =
-    xs.length === 1 ? { time: false, range: () => [-1, 1] } : { time: false };
-  const info = (p) => {
-    if (!p) return "No observation";
-    return (
-      p.label +
-      "  ·  " +
-      (p.value === null
-        ? "Missing"
-        : p.value.toLocaleString(undefined, { maximumSignificantDigits: 9 }) +
-          " " +
-          active.units) +
-      (selection.area
-        ? "  ·  " + (100 * p.fraction).toFixed(1) + "% valid area"
-        : "")
-    );
-  };
+    xs.length === 1
+      ? { time: false, range: () => [-pad, pad] }
+      : { time: false };
   const width = Math.max(220, $("chart").clientWidth);
   chart = new uPlot(
     {
@@ -119,23 +128,47 @@ function plot(points, description) {
         {
           space: 136,
           size: 48,
-          incrs: [
-            1e-9, 1e-6, 0.001, 0.01, 0.1, 1, 5, 10, 30, 60, 300, 600, 900, 1800,
-            3600, 10800, 21600, 43200, 86400, 604800, 2592000, 31536000,
-            315360000,
-          ],
+          incrs: dateAxis
+            ? [86400, 604800, 2592000, 31536000, 315360000]
+            : [
+                1e-9, 1e-6, 0.001, 0.01, 0.1, 1, 5, 10, 30, 60, 300, 600, 900,
+                1800, 3600, 10800, 21600, 43200, 86400, 604800, 2592000,
+                31536000, 315360000,
+              ],
           stroke: "#455856",
           grid: { show: false },
-          values: (_, ticks) => ticks.map((v) => format(v).replace(/:00$/, "")),
+          values: (_, ticks) =>
+            ticks.map((v) =>
+              dateAxis
+                ? format(v).slice(0, 10)
+                : format(v).slice(0, 19).replace("T", " ").replace(/:00$/, ""),
+            ),
         },
         { size: 64, stroke: "#455856", grid: { stroke: "#e4eae7" } },
       ],
       hooks: {
+        draw: [
+          (u) => {
+            if (!framePoint) return;
+            const x = u.valToPos(seconds(framePoint.key), "x", true);
+            const { left, top, width, height } = u.bbox;
+            if (x < left || x > left + width) return;
+            u.ctx.save();
+            u.ctx.strokeStyle = "#a83e16";
+            u.ctx.beginPath();
+            u.ctx.moveTo(x, top);
+            u.ctx.lineTo(x, top + height);
+            u.ctx.stroke();
+            u.ctx.restore();
+          },
+        ],
         setCursor: [
           (u) => {
             const p =
-              u.cursor.idx == null ? points[0] : originals[u.cursor.idx];
-            $("readout").textContent = p ? info(p) : "No observation";
+              u.cursor.idx == null
+                ? (framePoint ?? points[0])
+                : originals[u.cursor.idx];
+            $("readout").textContent = pointText(p);
           },
         ],
       },
@@ -143,7 +176,7 @@ function plot(points, description) {
     [xs, ys],
     $("chart"),
   );
-  $("readout").textContent = info(points[0]);
+  $("readout").textContent = pointText(framePoint ?? points[0]);
 }
 function resetDrawing() {
   mode = "cell";
@@ -177,6 +210,9 @@ function redrawMark(point) {
 function request() {
   const seq = ++sequence;
   clearChart();
+  seriesPoints = [];
+  framePoint = null;
+  gridLayer.clear();
   if (!active) return;
   status("Reading observations…");
   worker.postMessage({
@@ -185,9 +221,32 @@ function request() {
     id: active.id,
     cadence,
     levels,
-    year,
+    window: timeWindow,
     ...selection,
   });
+}
+function requestFrame() {
+  if (!active?.gridded || !framePoint) return;
+  gridLayer.clear("Reading grid frame…");
+  const b = map.getBounds();
+  worker.postMessage({
+    type: "frame",
+    seq: ++sequence,
+    id: active.id,
+    key: framePoint.key,
+    levels,
+    bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()],
+  });
+}
+function selectFrame(index) {
+  const point = seriesPoints[index];
+  if (!active?.gridded || !point) return;
+  framePoint = point;
+  frameLabel = point.label;
+  emit({ type: "frame", frame: { index, label: frameLabel } });
+  chart?.redraw(false, false);
+  $("readout").textContent = pointText(point);
+  requestFrame();
 }
 function chooseLocation(latlng) {
   if (!active?.gridded) return;
@@ -302,6 +361,13 @@ function connect(listener) {
     )
     .catch(() => note("The bundled basemap could not be loaded."));
   layers = L.layerGroup().addTo(map);
+  gridLayer = new GridLayer(map, $("frame-detail"), $("frame-readout"));
+  map.on("movestart", () => {
+    if (!framePoint) return;
+    ++sequence;
+    gridLayer.clear();
+  });
+  map.on("moveend", requestFrame);
   map.on("click", (e) => chooseLocation(e.latlng));
   map.on("mousemove", (e) => {
     if (!corner) return;
@@ -334,9 +400,13 @@ function openCollection(input) {
   worker?.terminate();
   resetDrawing();
   clearChart();
+  gridLayer.clear();
   registry.clear();
   visible = [];
   active = null;
+  seriesPoints = [];
+  framePoint = null;
+  frameLabel = null;
   selection = {};
   latestView = "";
   redrawMark();
@@ -381,18 +451,32 @@ function openCollection(input) {
             "° longitude.",
         );
       }
-      plot(data.points, data.description);
+      seriesPoints = data.points;
+      plot(seriesPoints, data.description, data.window);
       emit({
         type: "result",
         analysis: {
           years: data.years,
           samples: data.points.length,
+          missing: data.points.filter((p) => p.value === null).length,
           description: data.description,
         },
       });
+      if (active.gridded && seriesPoints.length)
+        selectFrame(
+          Math.max(
+            0,
+            seriesPoints.findIndex((p) => p.label === frameLabel),
+          ),
+        );
+    } else if (data.type === "frame") {
+      gridLayer.draw(data, active.units);
     } else if (data.type === "error") {
-      clearChart();
-      status(data.message, true);
+      if (data.request === "frame") gridLayer.clear(data.message);
+      else {
+        clearChart();
+        status(data.message, true);
+      }
     }
   };
   worker.postMessage({ type: "open", ...input });
@@ -401,6 +485,7 @@ window.chua = {
   connect,
   choose: () => $("folder").click(),
   fit,
+  selectFrame,
   rectangle: () => {
     resetDrawing();
     mode = "rectangle";
@@ -411,51 +496,50 @@ window.chua = {
     resetDrawing();
     note("Click a grid cell.");
   },
-  view(ids, id, c, selectedLevels, selectedYear) {
+  view(ids, id, c, selectedLevels, window) {
     if (!map) return;
-    const signature = JSON.stringify([
-      ids,
-      id,
-      c,
-      selectedLevels,
-      selectedYear,
-    ]);
+    const signature = JSON.stringify([ids, id, c, selectedLevels, window]);
     if (signature === latestView) return;
     latestView = signature;
     const previous = active,
       first = !active,
       oldLevels = JSON.stringify(levels),
-      oldYear = year;
+      oldWindow = JSON.stringify(timeWindow);
     active = registry.get(id);
     visible = ids;
     cadence = c;
-    year = selectedYear;
+    timeWindow = window;
     levels = selectedLevels;
     drawLayers();
-    if (first || active !== previous) fit();
     if (
       active === previous &&
       !first &&
-      oldYear === year &&
+      oldWindow === JSON.stringify(timeWindow) &&
       oldLevels === JSON.stringify(levels)
     )
       return;
     if (active !== previous) {
       selection = {};
+      frameLabel = null;
+      framePoint = null;
       resetDrawing();
       redrawMark();
       note(
         active?.gridded
           ? "Click a grid cell or draw a rectangle."
-          : active?.code && active.latitude == null
+          : active?.code &&
+              (active.latitude == null || active.longitude == null)
             ? "Station coordinates are unavailable."
             : "",
       );
     }
+    if (first || active !== previous) fit();
     if (active) request();
     else {
       ++sequence;
       clearChart();
+      gridLayer.clear();
+      if (previous) status("");
     }
   },
 };

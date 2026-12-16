@@ -23,8 +23,6 @@ struct Cli {
 enum Command {
     /// Open a local collection dashboard in the default browser.
     Dashboard(dashboard::Options),
-    /// List the acquisition source identifiers and aliases as JSON.
-    Sources,
     /// Create an empty collection directory.
     Init(Location),
     /// Fetch provider data and append it to a collection.
@@ -418,19 +416,6 @@ fn report_acquisition(
 pub fn run() -> Result<()> {
     match Cli::parse().command {
         Command::Dashboard(options) => options.run()?,
-        Command::Sources => {
-            use clap::ValueEnum;
-            let sources: Vec<_> = Source::value_variants()
-                .iter()
-                .filter_map(ValueEnum::to_possible_value)
-                .map(|v| {
-                    v.get_name_and_aliases()
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            println!("{}", serde_json::to_string(&sources)?);
-        }
         Command::Normalize(options) => options.run()?,
         Command::Init(location) => {
             Collection::create(&location.collection)?;

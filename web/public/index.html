@@ -15,8 +15,8 @@
   <div id="main"></div>
   <script src="./vendor/leaflet.js"></script>
   <script src="./vendor/uPlot.iife.min.js"></script>
-  <script src="./explorer.js"></script>
   <script type="module">
+    import "./explorer.js";
     import init from "./chua.js";
     init().catch(error => {document.getElementById("main").textContent = "The explorer could not start: " + error.message;});
   </script>

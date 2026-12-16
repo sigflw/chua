@@ -94,6 +94,12 @@ test("open a native collection, navigate spatial and temporal coverage, and read
   });
   await level.selectOption({ label: "850" });
   await expect(page.getByText("Grid cell · 1 sample")).toBeVisible();
+  await expect(page.locator("canvas.grid-frame")).toBeVisible();
+  const pressure = exports[await picker.inputValue()].split("\n")[1].split(",");
+  expect(Number(pressure[1])).toBe(850);
+  await expect(page.locator("#frame-detail")).toContainText(
+    pressure.at(-1) + " K",
+  );
   await page
     .getByRole("combobox", { name: "Year", exact: true })
     .selectOption("2007");

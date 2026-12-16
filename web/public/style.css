@@ -32,7 +32,8 @@ body {
   border-left: 1px solid #7b9890;
 }
 button,
-select {
+select,
+input {
   font: inherit;
 }
 button {
@@ -87,7 +88,9 @@ label {
   font-weight: 600;
   margin: 14px 0;
 }
-select {
+select,
+input[type="date"],
+input[type="search"] {
   margin-top: 4px;
   display: block;
   width: 100%;
@@ -158,6 +161,41 @@ dd {
 #map.drawing,
 #map.drawing .leaflet-interactive {
   cursor: crosshair;
+}
+.grid-frame {
+  position: absolute;
+  pointer-events: none;
+}
+.frame-controls,
+#frame-detail {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: #52665e;
+  font-size: 13px;
+  padding: 0 18px 8px;
+}
+.frame-controls label {
+  margin: 0;
+}
+.frame-controls input {
+  min-width: 100px;
+  max-width: 100%;
+  accent-color: #116c60;
+}
+#frame-detail:empty {
+  display: none;
+}
+.frame-scale,
+.frame-missing {
+  width: 12px;
+  height: 10px;
+  border-radius: 2px;
+}
+.frame-scale {
+  width: 68px;
+  background: linear-gradient(90deg, hsl(200 73% 91%), hsl(200 73% 28%));
 }
 .map-note,
 .empty {

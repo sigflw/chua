@@ -15,8 +15,9 @@ extern "C" {
         dataset: &str,
         cadence: Option<u32>,
         levels: JsValue,
-        year: Option<i32>,
+        time_window: JsValue,
     );
+    fn selectFrame(index: usize);
     fn rectangle();
     fn cell();
     fn fit();
@@ -80,18 +81,27 @@ struct Explorer {
     provider: String,
     product: String,
     variable: String,
+    station: String,
     selected: String,
     year: Option<i32>,
+    time_window: TimeWindow,
     levels: BTreeMap<String, usize>,
 }
 impl Explorer {
     fn visible(&self) -> Vec<&Dataset> {
+        let search = self.station.to_lowercase();
         self.datasets
             .iter()
             .filter(|d| {
                 (self.provider.is_empty() || d.provider == self.provider)
                     && (self.product.is_empty() || d.product == self.product)
                     && (self.variable.is_empty() || d.variable == self.variable)
+                    && (search.trim().is_empty()
+                        || d.code.as_ref().is_some_and(|code| {
+                            let label = format!("{code} {}", d.name.as_deref().unwrap_or_default())
+                                .to_lowercase();
+                            search.split_whitespace().all(|s| label.contains(s))
+                        }))
             })
             .collect()
     }
@@ -101,6 +111,19 @@ impl Explorer {
             .copied()
             .find(|d| d.id == self.selected)
             .or_else(|| visible.first().copied())
+    }
+}
+#[derive(Clone, Default, Serialize)]
+struct TimeWindow {
+    start: String,
+    end: String,
+}
+impl TimeWindow {
+    fn year(year: i32) -> Self {
+        Self {
+            start: format!("{year:04}-01-01"),
+            end: format!("{year:04}-12-31"),
+        }
     }
 }
 #[derive(Clone, Deserialize, PartialEq)]
@@ -118,7 +141,13 @@ struct Year {
 struct Analysis {
     years: Vec<Year>,
     samples: usize,
+    missing: usize,
     description: String,
+}
+#[derive(Clone, Deserialize, PartialEq)]
+struct Frame {
+    index: usize,
+    label: String,
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -128,6 +157,7 @@ enum Event {
     Select { id: String },
     Status { message: String, error: bool },
     Result { analysis: Analysis },
+    Frame { frame: Frame },
 }
 fn js(value: &impl Serialize) -> JsValue {
     value
@@ -143,6 +173,7 @@ fn main() {
 fn App() -> Element {
     let mut explorer = use_signal(Explorer::default);
     let mut analysis = use_signal(|| None::<Analysis>);
+    let mut frame = use_signal(|| None::<Frame>);
     let mut status = use_signal(|| ("Choose a collection folder to begin.".to_string(), false));
     use_effect(move || {
         let listener =
@@ -151,6 +182,7 @@ fn App() -> Element {
                     Ok(Event::Opening) => {
                         explorer.set(Explorer::default());
                         analysis.set(None);
+                        frame.set(None);
                         status.set(("Reading collection…".into(), false));
                     }
                     Ok(Event::Inventory { datasets }) => {
@@ -173,16 +205,17 @@ fn App() -> Element {
                         let mut e = explorer.write();
                         e.selected = id;
                         e.levels.clear();
-                        e.year = None;
                     }
                     Ok(Event::Status { message, error }) => {
                         analysis.set(None);
+                        frame.set(None);
                         status.set((message, error));
                     }
                     Ok(Event::Result { analysis: result }) => {
                         analysis.set(Some(result));
                         status.set((String::new(), false));
                     }
+                    Ok(Event::Frame { frame: selection }) => frame.set(Some(selection)),
                     Err(error) => {
                         status.set((format!("Cannot read browser result: {error}"), true))
                     }
@@ -201,8 +234,7 @@ fn App() -> Element {
             d.map_or("", |d| &d.id),
             d.and_then(Dataset::cadence),
             js(&e.levels),
-            e.year
-                .filter(|y| d.is_some_and(|d| d.first_year <= Some(*y) && d.last_year >= Some(*y))),
+            js(&e.time_window),
         );
     });
 
@@ -231,6 +263,8 @@ fn App() -> Element {
         .collect::<BTreeSet<_>>();
     let current = active.map_or("", |d| d.id.as_str());
     let gridded = active.is_some_and(|d| d.gridded);
+    let custom =
+        e.year.is_none() && (!e.time_window.start.is_empty() || !e.time_window.end.is_empty());
     let (message, is_error) = status.read().clone();
     let data = analysis.read().clone();
     rsx! {
@@ -252,7 +286,6 @@ fn App() -> Element {
                             e.product.clear();
                             e.variable.clear();
                             e.levels.clear();
-                            e.year = None;
                         },
                         option { value: "", "All providers" }
                         for v in providers {
@@ -269,7 +302,6 @@ fn App() -> Element {
                             e.product = ev.value();
                             e.variable.clear();
                             e.levels.clear();
-                            e.year = None;
                         },
                         option { value: "", "All products" }
                         for v in products {
@@ -285,12 +317,24 @@ fn App() -> Element {
                             let mut e = explorer.write();
                             e.variable = ev.value();
                             e.levels.clear();
-                            e.year = None;
                         },
                         option { value: "", "All variables" }
                         for v in variables {
                             option { value: "{v}", "{v}" }
                         }
+                    }
+                }
+                label {
+                    "Station search"
+                    input {
+                        r#type: "search",
+                        placeholder: "Code or name",
+                        value: "{e.station}",
+                        oninput: move |ev| {
+                            let mut e = explorer.write();
+                            e.station = ev.value();
+                            e.levels.clear();
+                        },
                     }
                 }
                 label {
@@ -302,13 +346,19 @@ fn App() -> Element {
                             let mut e = explorer.write();
                             e.selected = ev.value();
                             e.levels.clear();
-                            e.year = None;
                         },
                         if visible.is_empty() {
                             option { "No datasets" }
                         }
                         for d in &visible {
-                            option { value: "{d.id}", "{d.id}" }
+                            option {
+                                value: "{d.id}",
+                                if let Some(name) = &d.name {
+                                    "{name} · {d.id}"
+                                } else {
+                                    "{d.id}"
+                                }
+                            }
                         }
                     }
                 }
@@ -317,15 +367,53 @@ fn App() -> Element {
                         label {
                             "Year"
                             select {
-                                value: e.year.map(|y| y.to_string()).unwrap_or_default(),
-                                onchange: move |ev| explorer.write().year = ev.value().parse().ok(),
+                                value: e.year.map(|y| y.to_string()).unwrap_or_else(|| {
+                                    if custom { "custom".into() } else { String::new() }
+                                }),
+                                onchange: move |ev| {
+                                    let mut e = explorer.write();
+                                    e.year = ev.value().parse().ok();
+                                    e.time_window = e.year.map(TimeWindow::year).unwrap_or_default();
+                                },
                                 option { value: "", "All years" }
+                                if custom {
+                                    option { value: "custom", disabled: true, "Custom dates" }
+                                }
+                                if let Some(year) = e.year.filter(|y| *y < first || *y > last) {
+                                    option { value: "{year}", "{year}" }
+                                }
                                 for y in first..=last {
                                     option { value: "{y}", "{y}" }
                                 }
                             }
                         }
                     }
+                }
+                label {
+                    "Start date"
+                    input {
+                        r#type: "date",
+                        value: "{e.time_window.start}",
+                        onchange: move |ev| {
+                            let mut e = explorer.write();
+                            e.year = None;
+                            e.time_window.start = ev.value();
+                        },
+                    }
+                }
+                label {
+                    "End date"
+                    input {
+                        r#type: "date",
+                        value: "{e.time_window.end}",
+                        onchange: move |ev| {
+                            let mut e = explorer.write();
+                            e.year = None;
+                            e.time_window.end = ev.value();
+                        },
+                    }
+                }
+                if let Some(d) = active {
                     for axis in &d.levels {
                         label {
                             "{axis.name} ({axis.units})"
@@ -388,6 +476,30 @@ fn App() -> Element {
                         id: "map-note",
                         aria_live: "polite",
                     }
+                    if gridded {
+                        if let (Some(a), Some(f)) = (&data, frame.read().as_ref()) {
+                            div { class: "frame-controls",
+                                label { r#for: "frame-index", "Grid frame" }
+                                input {
+                                    id: "frame-index",
+                                    r#type: "range",
+                                    min: "0",
+                                    max: "{a.samples - 1}",
+                                    value: "{f.index}",
+                                    aria_valuetext: "{f.label}",
+                                    disabled: a.samples == 1,
+                                    oninput: move |ev| {
+                                        if let Ok(index) = ev.value().parse() {
+                                            selectFrame(index);
+                                        }
+                                    },
+                                }
+                                output { "for": "frame-index", "{f.label}" }
+                            }
+                        }
+                    }
+                    div { id: "frame-detail", aria_live: "polite" }
+                    p { id: "frame-readout", class: "map-note" }
                 }
                 section { class: "card",
                     div { class: "section-head",
@@ -400,6 +512,9 @@ fn App() -> Element {
                                 } else {
                                     "samples"
                                 }
+                            }
+                            if a.missing > 0 {
+                                span { class: "detail", "{a.missing} missing values" }
                             }
                         }
                     }
@@ -476,6 +591,9 @@ fn Heatmap(years: Vec<Year>) -> Element {
 }
 #[component]
 fn CoverageCell(count: Count) -> Element {
+    if count.expected == 0 {
+        return rsx! { td { title: "Outside the date window", "—" } };
+    }
     let pct = 100.0 * count.valid / count.expected as f64;
     let shade = pct.clamp(0.0, 100.0);
     let style = format!(

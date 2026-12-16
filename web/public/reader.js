@@ -107,7 +107,7 @@ async function open({ files: input, base }) {
     const list = rows(
       db,
       `SELECT d.id,d.provider,d.product,d.variable,d.units,d.time_kind,d.timezone_name,d.utc_offset_seconds,
-      s.code,s.name,s.latitude,s.longitude FROM dataset d LEFT JOIN station s
+      d.station_code AS code,s.name,s.latitude,s.longitude FROM dataset d LEFT JOIN station s
       ON d.provider=s.provider AND d.station_code=s.code WHERE EXISTS (SELECT 1 FROM artifact a WHERE a.dataset=d.id)
       ORDER BY d.id`,
     );
@@ -133,20 +133,20 @@ async function open({ files: input, base }) {
       db,
       "SELECT dataset,file,samples,first_label,last_label FROM artifact ORDER BY dataset,first",
     )) {
-      datasets.get(a.dataset).paths.push(a);
+      datasets.get(a.dataset)?.paths.push(a);
     }
     for (const d of list) {
       try {
-        const year = (s) =>
-          analysis
-            .calendarDate(analysis.nativeTime(s, d.time_kind))
-            .getUTCFullYear();
         for (const p of d.paths) {
-          p.firstYear = year(p.first_label);
-          p.lastYear = year(p.last_label);
+          p.firstKey = analysis.nativeTime(p.first_label, d.time_kind);
+          p.lastKey = analysis.nativeTime(p.last_label, d.time_kind);
         }
-        d.first_year = d.paths[0].firstYear;
-        d.last_year = d.paths.at(-1).lastYear;
+        d.first_year = analysis
+          .calendarDate(d.paths[0].firstKey)
+          .getUTCFullYear();
+        d.last_year = analysis
+          .calendarDate(d.paths.at(-1).lastKey)
+          .getUTCFullYear();
         for (const p of d.paths)
           if (!base && !files.has(p.file))
             throw Error("Missing indexed artifact: " + p.file);
@@ -195,22 +195,34 @@ function runs(weights) {
   return out;
 }
 function locate(bounds, coordinate, longitude) {
-  const i = bounds.findIndex(([lo, hi]) => {
-    const relative = longitude
-      ? analysis.wrap(coordinate - (hi + lo) / 2)
-      : coordinate - (hi + lo) / 2;
-    return Math.abs(relative) <= (hi - lo) / 2 + 1e-9;
-  });
+  const i = analysis.cellIndex(bounds, coordinate, longitude);
   if (i < 0) throw Error("The selected point is outside the grid.");
   return i;
 }
-function selection(d, request) {
-  const ranges = d.axes.map((a) => {
-    const i = request.levels[a.name] ?? 0;
+function levelRanges(d, levels) {
+  return d.axes.map((a, axis) => {
+    const i =
+      axis !== d.xi && axis !== d.yi && Object.hasOwn(levels, a.name)
+        ? levels[a.name]
+        : 0;
     if (!Number.isInteger(i) || i < 0 || i >= a.values.length)
       throw Error("Invalid index for " + a.name);
     return [i, i + 1];
   });
+}
+function spatialTiles(d, ranges, x, y) {
+  const tiles = [];
+  for (const xr of runs(x))
+    for (const yr of runs(y)) {
+      const r = ranges.slice();
+      r[d.xi] = xr;
+      r[d.yi] = yr;
+      tiles.push({ ranges: r, xr, yr });
+    }
+  return tiles;
+}
+function selection(d, request) {
+  const ranges = levelRanges(d, request.levels);
   if (!d.xs)
     return {
       tiles: [{ ranges, weights: [1] }],
@@ -237,16 +249,16 @@ function selection(d, request) {
       point,
     };
   }
-  const tiles = [];
-  for (const xr of runs(x))
-    for (const yr of runs(y)) {
-      const r = ranges.slice();
-      r[d.xi] = xr;
-      r[d.yi] = yr;
-      // Store axis factors rather than allocating a weight for every grid cell.
-      tiles.push({ ranges: r, xr, yr });
-    }
+  // Store axis factors rather than allocating a weight for every grid cell.
+  const tiles = spatialTiles(d, ranges, x, y);
   return { tiles, total, description, x, y };
+}
+function tileIndex(d, tile, x, y) {
+  const [x0, x1] = tile.xr,
+    [y0, y1] = tile.yr;
+  return d.xi > d.yi
+    ? (y - y0) * (x1 - x0) + x - x0
+    : (x - x0) * (y1 - y0) + y - y0;
 }
 function weightsFor(d, tile, sel) {
   if (tile.weights) return tile.weights;
@@ -255,21 +267,18 @@ function weightsFor(d, tile, sel) {
   const weights = new Float64Array((x1 - x0) * (y1 - y0));
   for (let y = y0; y < y1; y++)
     for (let x = x0; x < x1; x++) {
-      const i =
-        d.xi > d.yi
-          ? (y - y0) * (x1 - x0) + x - x0
-          : (x - x0) * (y1 - y0) + y - y0;
-      weights[i] = sel.x[x] * sel.y[y];
+      weights[tileIndex(d, tile, x, y)] = sel.x[x] * sel.y[y];
     }
   return weights;
 }
-async function readArtifact(h, d, artifact, sel, points, request) {
+function artifactLayout(h, d, artifact) {
   const axes = layout(h, d.id);
   if (
     axes.length !== d.axes.length ||
     axes.some(
       (a, i) =>
         a.name !== d.axes[i].name ||
+        a.units !== d.axes[i].units ||
         a.values.length !== d.axes[i].values.length ||
         a.values.some((v, j) => v !== d.axes[i].values[j]),
     )
@@ -286,29 +295,61 @@ async function readArtifact(h, d, artifact, sel, points, request) {
     [valid, values].some((v) => v.shape.join() !== shape.join())
   )
     throw Error("Indexed count, value, mask or label dimensions disagree");
+  const timeAt = (text, i) => {
+    const label = text
+      .slice(i * width, (i + 1) * width)
+      .join("")
+      .replace(/\0+$/, "");
+    return { label, key: analysis.nativeTime(label, d.time_kind) };
+  };
+  const at = (i) => timeAt(labels.slice([[i, i + 1], []]), 0);
+  if (
+    at(0).label !== artifact.first_label ||
+    at(n - 1).label !== artifact.last_label
+  )
+    throw Error("Artifact time bounds disagree with the registry");
+  return {
+    values,
+    valid,
+    at,
+    n,
+    times(t, stop) {
+      const text = labels.slice([[t, stop], []]);
+      return Array.from({ length: stop - t }, (_, i) => timeAt(text, i));
+    },
+  };
+}
+function lowerBound(at, length, key) {
+  let lo = 0,
+    hi = length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (at(mid).key < key) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function validValue(data, mask, i) {
+  if (mask[i] === 0) return false;
+  if (mask[i] !== 1 || !Number.isFinite(data[i]))
+    throw Error("Invalid mask or nonfinite observation");
+  return true;
+}
+async function readSeries(h, d, artifact, sel, points, request, window) {
+  const { values, valid, times, at, n } = artifactLayout(h, d, artifact);
+  const start =
+    window.start != null && window.start > artifact.firstKey
+      ? lowerBound(at, n, window.start)
+      : 0;
+  const end =
+    window.end != null && window.end <= artifact.lastKey
+      ? lowerBound(at, n, window.end)
+      : n;
   let yielded = performance.now();
-  for (let t = 0; t < n; t += 64) {
-    const stop = Math.min(t + 64, n),
+  for (let t = start; t < end; t += 64) {
+    const stop = Math.min(t + 64, end),
       length = stop - t;
-    const text = labels.slice([[t, stop], []]);
-    const times = Array.from({ length }, (_, i) => {
-      const label = text
-        .slice(i * width, (i + 1) * width)
-        .join("")
-        .replace(/\0+$/, "");
-      return { label, key: analysis.nativeTime(label, d.time_kind) };
-    });
-    if (
-      (t === 0 && times[0].label !== artifact.first_label) ||
-      (stop === n && times.at(-1).label !== artifact.last_label)
-    ) {
-      throw Error("Artifact time bounds disagree with the registry");
-    }
-    const selected = times.map(
-      ({ key }) =>
-        request.year == null || (key >= request.start && key < request.end),
-    );
-    if (!selected.some(Boolean)) continue;
+    const sliceTimes = times(t, stop);
     const sum = new Float64Array(length),
       mass = new Float64Array(length);
     for (const tile of sel.tiles) {
@@ -323,9 +364,7 @@ async function readArtifact(h, d, artifact, sel, points, request) {
       const weights = weightsFor(d, tile, sel),
         size = weights.length;
       for (let k = 0; k < data.length; k++) {
-        if (mask[k] === 0) continue;
-        if (mask[k] !== 1 || !Number.isFinite(data[k]))
-          throw Error("Invalid mask or nonfinite observation");
+        if (!validValue(data, mask, k)) continue;
         const i = Math.floor(k / size),
           w = weights[k % size];
         mass[i] += w;
@@ -333,8 +372,7 @@ async function readArtifact(h, d, artifact, sel, points, request) {
       }
     }
     for (let i = 0; i < length; i++) {
-      if (!selected[i]) continue;
-      const { label, key } = times[i];
+      const { label, key } = sliceTimes[i];
       if (points.length && key <= points.at(-1).key)
         throw Error("Sample labels are out of order");
       points.push({
@@ -353,33 +391,97 @@ async function query(request) {
   const d = datasets.get(request.id);
   if (d.error) throw Error(d.error);
   const sel = selection(d, request),
-    points = [];
-  if (request.year != null) {
-    request.start = analysis.yearStartKey(request.year);
-    request.end = analysis.yearStartKey(request.year + 1);
-  }
+    points = [],
+    window = analysis.dateWindow(request.window);
   for (const artifact of d.paths) {
     if (request.seq !== latest) return;
     if (
-      request.year != null &&
-      (artifact.firstYear > request.year || artifact.lastYear < request.year)
+      (window.start != null && artifact.lastKey < window.start) ||
+      (window.end != null && artifact.firstKey >= window.end)
     )
       continue;
     await withArtifact(artifact.file, (h) =>
-      readArtifact(h, d, artifact, sel, points, request),
+      readSeries(h, d, artifact, sel, points, request, window),
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   if (request.seq !== latest) return;
-  const years = analysis.coverage(points, request.cadence, request.year);
+  const years = analysis.coverage(points, request.cadence, window);
   postMessage({
     type: "result",
     seq: request.seq,
     points,
+    window,
     years,
     point: sel.point,
     description: sel.description,
   });
+}
+
+// Bound the number of visible cells as well as the size of each HDF5 slice.
+const maxFrameCells = 65536;
+async function frame(request) {
+  const d = datasets.get(request.id);
+  const { x, y } = analysis.visibleCells(
+    { x: d.xs, y: d.ys },
+    ...request.bounds,
+  );
+  const columns = x.filter(Boolean).length;
+  const rows = y.filter(Boolean).length;
+  if (columns * rows > maxFrameCells)
+    throw Error("Zoom in to display the grid values in a smaller area.");
+  const frame = new Float64Array(columns * rows).fill(NaN);
+  if (frame.length) {
+    const artifact = d.paths.find(
+      (p) => request.key >= p.firstKey && request.key <= p.lastKey,
+    );
+    if (!artifact) throw Error("No sample at the selected time.");
+    const xIndex = [],
+      yIndex = [];
+    let i = 0,
+      j = 0;
+    x.forEach((selected, k) => {
+      if (selected) xIndex[k] = i++;
+    });
+    y.forEach((selected, k) => {
+      if (selected) yIndex[k] = j++;
+    });
+    const tiles = spatialTiles(d, levelRanges(d, request.levels), x, y);
+    await withArtifact(artifact.file, async (h) => {
+      const { values, valid, at, n } = artifactLayout(h, d, artifact);
+      const t = lowerBound(at, n, request.key);
+      if (t === n || at(t).key !== request.key)
+        throw Error("No sample at the selected time.");
+      let yielded = performance.now();
+      for (const tile of tiles) {
+        if (performance.now() - yielded > 75) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          yielded = performance.now();
+          if (request.seq !== latest) return;
+        }
+        const r = [[t, t + 1], ...tile.ranges];
+        const data = values.slice(r),
+          mask = valid.slice(r);
+        for (let y = tile.yr[0]; y < tile.yr[1]; y++)
+          for (let x = tile.xr[0]; x < tile.xr[1]; x++) {
+            const i = tileIndex(d, tile, x, y);
+            if (validValue(data, mask, i))
+              frame[yIndex[y] * columns + xIndex[x]] = data[i];
+          }
+      }
+    });
+  }
+  if (request.seq === latest)
+    postMessage(
+      {
+        type: "frame",
+        seq: request.seq,
+        x: d.xs.filter((_, i) => x[i]),
+        y: d.ys.filter((_, i) => y[i]),
+        frame,
+      },
+      [frame.buffer],
+    );
 }
 onmessage = async ({ data }) => {
   try {
@@ -396,10 +498,12 @@ onmessage = async ({ data }) => {
         const request = pending;
         pending = null;
         try {
-          await query(request);
+          if (request.type === "frame") await frame(request);
+          else if (request.type === "query") await query(request);
         } catch (e) {
           postMessage({
             type: "error",
+            request: request.type,
             seq: request.seq,
             message: e.message ?? String(e),
           });

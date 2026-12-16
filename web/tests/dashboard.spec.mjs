@@ -10,7 +10,7 @@ test("CLI dashboard opens its collection and reads station and grid selections l
 }) => {
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const dir = process.env.CHUA_BROWSER_TEST_DIR;
-  const { inventory } = JSON.parse(
+  const { inventory, exports } = JSON.parse(
     await readFile(join(dir, "native.json"), "utf8"),
   );
   const cli = spawn(
@@ -45,20 +45,26 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     const errors = [],
       external = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.context().route("**/*", (route) => {
-      const request = route.request();
+    page.context().on("request", (request) => {
       if (
         new URL(request.url()).origin !== origin ||
         !["GET", "HEAD"].includes(request.method())
-      ) {
+      )
         external.push(request.url());
-        return route.abort();
-      }
-      return route.continue();
     });
+    await page.context().route((url) => url.origin !== origin, (route) =>
+      route.abort(),
+    );
     await page.goto(url);
     const picker = page.getByRole("combobox", { name: "Dataset", exact: true });
+    const search = page.getByRole("searchbox", { name: "Station search" });
+    const start = page.getByLabel("Start date");
+    const end = page.getByLabel("End date");
+    const year = page.getByRole("combobox", { name: "Year", exact: true });
     await expect(picker.locator("option")).toHaveCount(inventory.length);
+    await search.fill("bras");
+    await expect(picker.locator("option")).toHaveCount(2);
+    await expect(picker.locator("option").first()).toContainText("BRASILIA");
     await picker.selectOption("inmet/automatic/A001/rain");
     await expect(page.locator("#readout")).toContainText("0 mm");
     await expect(page.locator("td").first()).toHaveAttribute(
@@ -69,14 +75,75 @@ test("CLI dashboard opens its collection and reads station and grid selections l
       "title",
       /8760 expected/,
     );
+    await start.fill("2025-01-01");
+    await end.fill("2025-01-01");
+    await expect(page.locator("td").first()).toHaveAttribute(
+      "title",
+      /24 expected/,
+    );
+    await expect(page.locator("td").nth(1)).toHaveText("—");
+    const plot = page.locator("#chart .u-over");
+    const plotBounds = await plot.boundingBox();
+    await plot.hover({ position: { x: plotBounds.width * 0.9, y: 50 } });
+    await expect(page.locator("#readout")).toContainText("No observation");
+    await picker.selectOption("inmet/automatic/A001/global_radiation");
+    await expect(page.locator("#readout")).toContainText("Missing");
+    await expect(page.getByText("2 missing values")).toBeVisible();
+    await search.fill("74100000");
+    await expect(picker.locator("option")).toHaveCount(1);
+    await expect(page.locator("#map-note")).toContainText(
+      "coordinates are unavailable",
+    );
+    await expect(page.locator("#chart")).toContainText("No samples");
+    await start.fill("1965-01-01");
+    await end.fill("1965-01-01");
+    await expect(page.locator("#readout")).toHaveText("1965-01-01 · 154 cm");
+    await expect(page.locator("td").first()).toHaveText("100.0%");
+    await year.selectOption("");
+    await search.fill("");
     await page
       .getByRole("combobox", { name: "Product", exact: true })
       .selectOption("ifs");
+    const id = await picker.inputValue();
+    const records = exports[id]
+      .trim()
+      .split("\n")
+      .slice(1)
+      .map((s) => s.split(","));
     await expect(page.getByText("Grid cell · 2 samples")).toBeVisible();
+    await start.fill("2026-07-20");
+    await end.fill("2026-07-20");
+    const frame = page.getByRole("slider", { name: "Grid frame" });
+    await expect(frame).toHaveAttribute("aria-valuetext", records[0][0]);
+    await frame.press("End");
+    await expect(frame).toHaveAttribute("aria-valuetext", records[4][0]);
+    await expect(page.locator("canvas.grid-frame")).toBeVisible();
+    await expect(page.locator("#frame-detail")).toContainText("Missing");
+    expect(
+      parseFloat((await page.locator("#readout").innerText()).split("·")[1]),
+    ).toBeCloseTo(Number(records[4][3]), 9);
     await page.getByRole("button", { name: "Fit extent" }).click();
-    await page.getByRole("button", { name: "Draw rectangle" }).click();
     const map = page.locator("#map"),
       bounds = await map.boundingBox();
+    const position = { x: bounds.width / 2 + 30, y: bounds.height / 2 + 30 };
+    await map.click({ position });
+    await expect(page.locator("canvas.grid-frame")).toBeVisible();
+    const [latitude, longitude] = (await page.locator("#map-note").innerText())
+      .match(/-?\d+\.\d+/g)
+      .map(Number);
+    const record = records.find(
+      ([time, lat, lon]) =>
+        time === records[4][0] &&
+        Number(lat) === latitude &&
+        Number(lon) === longitude,
+    );
+    await page.mouse.move(0, 0);
+    await map.hover({ position });
+    await expect(page.locator("#frame-readout")).not.toBeEmpty();
+    expect(
+      parseFloat(await page.locator("#frame-readout").innerText()),
+    ).toBeCloseTo(Number(record[3]), 9);
+    await page.getByRole("button", { name: "Draw rectangle" }).click();
     await map.click({
       position: { x: bounds.width * 0.2, y: bounds.height * 0.08 },
     });
@@ -84,6 +151,12 @@ test("CLI dashboard opens its collection and reads station and grid selections l
       position: { x: bounds.width * 0.8, y: bounds.height * 0.92 },
     });
     await expect(page.locator("#readout")).toContainText("100.0% valid area");
+    await expect(frame).toHaveAttribute("aria-valuetext", records[4][0]);
+    await end.fill("2026-07-21");
+    await start.fill("2026-07-21");
+    await expect(page.locator("#chart")).toContainText("No samples");
+    await expect(frame).toHaveCount(0);
+    await expect(page.locator("canvas.grid-frame")).toBeHidden();
     await page.reload();
     await expect(picker.locator("option")).toHaveCount(inventory.length);
     expect(errors).toEqual([]);
@@ -93,7 +166,8 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     lines.close();
     cli.kill();
     await new Promise((resolve) => {
-      if (!cli.pid || cli.exitCode !== null || cli.signalCode !== null) resolve();
+      if (!cli.pid || cli.exitCode !== null || cli.signalCode !== null)
+        resolve();
       else cli.once("exit", resolve);
     });
   }

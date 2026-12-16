@@ -65,10 +65,15 @@ permission lasts for the session. Choose the folder again after changing it.
 
 ## Explore a collection
 
-- Filter by provider, product, and variable. Select a dataset by ID or click its
-  station or footprint on the map. **Fit extent** shows all filtered locations.
-  The map uses bundled Natural Earth boundaries. Stations without coordinates
-  remain available in the dataset selector.
+- Filter by provider, product, and variable. Use **Station search** to find a
+  station by code or name, including stations without coordinates. Select a
+  dataset or click its station or footprint on the map. **Fit extent** shows
+  all filtered locations. The map uses bundled Natural Earth boundaries.
+- Set **Start date** and **End date** to limit the chart and grid frames to
+  the same inclusive days. Either date can be left blank. The **Year** picker
+  fills both dates, and **All years** clears them. Days use UTC for offset
+  timestamps, the source clock for local datetimes, and the published date
+  for calendar observations.
 - For a geographic grid, click a cell, or choose **Draw rectangle** and click
   two opposite corners. Choose a pressure level or other extra coordinate when
   present. The default is the first stored cell and the first index of each
@@ -78,13 +83,19 @@ permission lasts for the session. Choose the folder again after changing it.
 - Each rectangle sample is the mean of valid cells, weighted by the spherical
   area inside both the grid and the rectangle. The readout includes the valid
   fraction of that intersection. An entirely missing sample stays missing.
-- Select a year to restrict the read. Hover over the series to inspect the
-  original timestamp, value and units. Drag across the chart to zoom and
-  double-click to reset. Native measurements retain their provider units.
-  Explicitly missing values and intervals longer than the declared cadence break the line.
+- Use **Grid frame** to display a stored timestamp at the selected level on
+  the visible part of the map. The chart marks the same timestamp. The color
+  legend shows the range of visible values in the provider's units. Hover over
+  a cell to read its value. Gray cells have a recorded missing value.
+- Hover over the series to inspect the original timestamp, value and units.
+  Drag across the chart to zoom and double-click to reset. A recorded zero is
+  shown as zero. Missing values and gaps along the declared cadence break
+  the line. The readout identifies a missing value as **Missing** and a gap
+  as **No observation**.
 - The month/year table uses a fixed 0–100% color scale. Inspect a cell for
-  its valid and expected slot counts. Each month starts on its first day and
-  includes the full month, even at the collection's boundaries. One valid
+  its valid and expected slot counts. With no date limits, expected slots
+  include the full calendar months of each displayed year. Explicit date
+  limits count the slots that intersect the selected window. One valid
   station or cell sample fills its expected slot. A rectangle contributes its
   valid-area fraction. Multiple samples in a slot contribute the greatest valid
   fraction observed. Missing timestamps contribute zero. Annual percentages
@@ -98,7 +109,9 @@ permission lasts for the session. Choose the folder again after changing it.
 The registry and the selected scalar time series must fit in browser memory.
 Grid values and masks are read from individual indexed artifacts in bounded
 slices in a worker. Missing artifacts and unreadable selections produce an
-error. A year filter reduces the size of a long series.
+error. The date window skips artifacts and sample values outside the selected
+days. Grid frames read one time and one index per extra axis, and display up to
+65,536 cells in the visible map. Zoom in to see values on larger grids.
 
 ## Checks
 

@@ -43,6 +43,13 @@ export default async function setup() {
     "rain,global_radiation",
   );
   ingest(
+    "ana-conventional",
+    join(fixtures, "ana-74100000-cotas.csv"),
+    "1965-01-01",
+    "--stations",
+    "74100000",
+  );
+  ingest(
     "ecmwf",
     join(fixtures, "forecast/ecmwf.grib2"),
     "2026-07-20",
