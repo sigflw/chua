@@ -9,9 +9,9 @@ reduce emitted data, not the archive download. Archives stream to temporary
 files in `--downloads` and are removed after use.
 
 ```sh
-chua fetch --source cabra --stations 100 --variables Streamflow,Quality \
+chua fetch --source cabra --stations 100 --variables discharge,quality_flag \
   --start 1980-10-01 --end 1980-10-31 --collection runs/cabra
-chua fetch --source cabra --stations 100 --variables p_ref,tmin_ref,pet_pm \
+chua fetch --source cabra --stations 100 --variables precipitation,temperature_air_min,evapotranspiration_potential_penman_monteith \
   --start 1980-01-01 --end 1980-01-31 --collection runs/cabra
 chua import --source cabra --file /path/to/native-release-directory \
   --stations 100 --start 1980-01-01 --end 1980-12-31 --collection runs/cabra
@@ -28,8 +28,14 @@ are retained as dataset attribute `ana_id`. Omit station or variable selection
 | `climate-era5` | `p_era5`, `tmin_era5`, `tmax_era5`, `rh_era5`, `wnd_era5`, `srad_era5`, `et_era5`, `pet_pm`, `pet_pt`, `pet_hg` |
 | `climate-ref` | `p_ref`, `tmin_ref`, `tmax_ref`, `rh_ref`, `wnd_ref`, `srad_ref`, `et_ref`, `pet_pm`, `pet_pt`, `pet_hg` |
 
-Dataset IDs are `cabra/<product>/<CABra ID>/<native variable>`. Selecting a shared
-PET variable selects its separate series in all three climate products. Native
+Dataset IDs are `cabra/<product>/<CABra ID>/<canonical variable>`. Use
+`discharge`, `quality_flag`, `precipitation`, `temperature_air_min`,
+`temperature_air_max`, `humidity_relative`, `wind_speed`, `radiation_solar_surface_downward`,
+`evapotranspiration_actual` or one of the PET codes
+`evapotranspiration_potential_penman_monteith`,
+`evapotranspiration_potential_priestley_taylor`, and
+`evapotranspiration_potential_hargreaves`. A selected climate variable
+returns separate series for the applicable native climate products. Native
 column names and publisher description text are retained, including mistakes in
 the source descriptions. The route does not reinterpret their method labels.
 

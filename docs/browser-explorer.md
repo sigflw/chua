@@ -1,6 +1,6 @@
 # Local collection dashboard
 
-Run the dashboard against an existing schema-3 Chua collection:
+Run the dashboard against a Chua collection:
 
 ```sh
 chua dashboard --collection collection
@@ -16,7 +16,9 @@ The server exposes the bundled page, a consistent read-only registry snapshot,
 and indexed NetCDF artifacts under a private session URL on `127.0.0.1`.
 The browser reads grid files in bounded slices through byte-range requests.
 The map and readers are bundled, and collection data stays on your computer.
-Any provider stored in the collection is available for browsing.
+Any provider stored in the collection is available for browsing. Dataset
+options show the stored canonical variable code, provider, route and station
+code or grid reference, with variant details where available.
 Use the [API and CLI acquisition commands](regional-acquisition.md) to retrieve
 data, and [temporal normalization](time.md#temporal-normalization) for normalization and export.
 
@@ -42,7 +44,7 @@ cd web
 npm ci --ignore-scripts --no-bin-links
 npm run build
 cd ..
-target/release/chua dashboard --collection runs/example-v3
+target/release/chua dashboard --collection runs/flat-example
 ```
 
 For development, the CLI finds `web/dist/` in its checkout. For distribution,

@@ -68,8 +68,8 @@ pub fn parse_with_policy(
             continue;
         }
         for (variable, raw) in [
-            ("inflow", row.val_vazaoafluente),
-            ("outflow", row.val_vazaodefluente),
+            ("discharge_inflow", row.val_vazaoafluente),
+            ("discharge_outflow", row.val_vazaodefluente),
         ] {
             let value = if raw.is_empty() {
                 None
@@ -107,6 +107,7 @@ pub fn parse_with_policy(
                         timezone: timezone.clone(),
                     },
                 )
+                .with_cadence(3600)
             };
             let fragments = builders
                 .entry(key.clone())
@@ -195,7 +196,7 @@ pub(crate) fn download_at(
 }
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     request.reject_source_timezone()?;
-    request.variables(&["inflow", "outflow"])
+    request.variables(&["discharge_inflow", "discharge_outflow"])
 }
 
 pub(crate) fn visit_native(

@@ -6,17 +6,18 @@ This is separate from the `ecmwf` IFS forecast route. The reader opens
 `s3://earthmover-icechunk-era5/icechunkV2` anonymously in `us-east-1` at the
 readonly `main` branch. No AWS credentials or Python runtime are required.
 
-The selected layouts are `/single/spatial` and `/pressure/spatial`. The matching
-`temporal` layouts and other duplicated layouts are not imported. Native
-variable names are discovered from time-varying spatial arrays in those two
-groups: for example `t2m`, `tp`, `t`, `q`, `u`, and `v`. Empty/all variable
-selection reads every available time-varying field in both spatial groups;
-static auxiliary fields and status arrays are excluded.
+The spatial layouts are `/single/spatial` and `/pressure/spatial`. Acquisition
+maps supported native array names to canonical variable codes. For example,
+`t2m` and pressure-level `t` become `temperature_air`, `skt` becomes
+`temperature_surface`, `tp` becomes `precipitation`, and `q` becomes
+`humidity_specific`. Select by canonical code. Omitting `--variables` reads
+available fields in the supported catalog. Surface and pressure-level fields
+keep distinct dataset IDs and native axes.
 
 ```sh
 cargo run -- init --collection runs/era5
 cargo run -- fetch --source era5-icechunk \
-  --variables t2m,tp,t,q --pressure-levels 1000,850,500 \
+  --variables temperature_air,precipitation,humidity_specific --pressure-levels 1000,850,500 \
   --bbox=-49,-26,-48,-25 --start 2000-01-01 --end 2000-01-02 \
   --collection runs/era5
 ```
@@ -48,7 +49,7 @@ branch can be imported through the same reader:
 
 ```sh
 cargo run -- import --source era5-icechunk --file runs/local-era5.icechunk \
-  --variables t2m,t --pressure-levels 500 \
+  --variables temperature_air --pressure-levels 500 \
   --bbox=-49,-26,-48,-25 --start 2000-01-01 --end 2000-01-02 \
   --collection runs/era5
 ```

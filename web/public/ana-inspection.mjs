@@ -456,9 +456,9 @@ function chartMarkers(rows, dataset, origin) {
   if (dataset?.provider !== "ana" || dataset.time_kind === "offset_timestamps")
     return [];
   const valueField =
-    dataset.variable === "level" && dataset.units === "cm"
+    dataset.variable === "water_level" && dataset.units === "cm"
       ? "stage_cm"
-      : dataset.variable === "flow" && dataset.units === "m3/s"
+      : dataset.variable === "discharge" && dataset.units === "m3/s"
         ? "discharge_m3_s"
         : null;
   if (!valueField) return [];

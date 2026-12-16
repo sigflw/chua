@@ -2,8 +2,9 @@
 
 CHUA writes independently readable NetCDF-4 files under `COLLECTION/data/`.
 `registry.sqlite` indexes those files; it does not hold the observation arrays.
-Schema 3 and existing dataset IDs are unchanged. Use `list --files` to discover
-relative NetCDF paths, and prepend the collection root when opening them.
+Collections use the [flat layout](collections.md). Use `list --files` to
+discover relative NetCDF paths, and prepend the collection root when opening
+them.
 
 ## Acquire with the CLI
 
@@ -13,19 +14,19 @@ not prevent requesting the other sources.
 
 ```sh
 chua fetch --source uniplu-br --states RS,SC --networks Telemetria \
-  --max-cadence-seconds 3600 --variables rain_mm \
+  --max-cadence-seconds 3600 --variables precipitation \
   --start 2023-01-01 --end 2024-12-31 \
   --collection runs/regional --downloads runs/regional-inputs \
   --report-dir runs/regional-reports/rain
 
 chua fetch --source ana-hidroweb --states RS,SC \
-  --max-cadence-seconds 3600 --variables level,flow \
+  --max-cadence-seconds 3600 --variables water_level,discharge \
   --start 2023-01-01 --end 2024-12-31 \
   --collection runs/regional --downloads runs/regional-inputs \
   --report-dir runs/regional-reports/ana
 
 chua fetch --source inmet-automatic --states RS,SC \
-  --variables rain,wind_speed,wind_direction,air_temperature \
+  --variables precipitation,wind_speed,wind_direction,temperature_air \
   --max-cadence-seconds 3600 --start 2023-01-01 --end 2024-12-31 \
   --collection runs/regional --downloads runs/regional-inputs \
   --report-dir runs/regional-reports/inmet
@@ -90,7 +91,7 @@ chua catalog --source ana-hidroweb --stations 87153000 \
 
 Then supply the desired `--catalog-ids` together with its public `--stations`
 selection. Exactly one eligible catalog entry must remain per public code.
-For a rejected UNIPLU gauge, explicitly request HidroWeb `rain` with the station
+For a rejected UNIPLU gauge, explicitly request HidroWeb `precipitation` with the station
 code and affected dates from the report. Its data remain a distinct source
 product; CHUA does not splice it into the UNIPLU dataset.
 

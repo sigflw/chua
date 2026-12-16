@@ -29,7 +29,7 @@ const MAX_MEMBER: u64 = 4 * 1024 * 1024 * 1024;
 
 pub(crate) fn validate(r: &Request) -> Result<()> {
     r.reject_source_timezone()?;
-    r.variables(&["rain_mm"])?;
+    r.variables(&["precipitation"])?;
     ensure!(
         r.bbox.is_none() && r.cycle.is_none() && r.pressure_levels.is_empty(),
         "UNIPLU-BR accepts stations and dates, not bbox, cycle or pressure levels"
@@ -130,7 +130,7 @@ fn metadata(r: &Request, path: &Path, datetime_type: &DataType) -> Result<BTreeM
                 DataType::Date32 | DataType::Date64 => TimeBasis::calendar_dates(),
                 other => bail!("unsupported datetime type {other:?}"),
             };
-            let mut product = format!(
+            let mut variant = format!(
                 "network={};cadence={}",
                 component(&network),
                 component(&cadence)
@@ -139,18 +139,25 @@ fn metadata(r: &Request, path: &Path, datetime_type: &DataType) -> Result<BTreeM
                 timezone: Timezone::FixedOffset(seconds),
             } = &basis
             {
-                product.push_str(&format!(";utc={seconds}"));
+                variant.push_str(&format!(";utc={seconds}"));
             }
+            variant.push_str(&format!(";time={}", basis.kind()));
+            let seconds = cadence
+                .parse::<u32>()?
+                .checked_mul(60)
+                .filter(|n| *n > 0)
+                .context("invalid UNIPLU-BR measurement cadence")?;
             let mut builder = SeriesBuilder::new(
-                &format!("uniplu-br/{product}/{}/rain_mm", component(&code)),
+                &format!("uniplu-br/{variant}/{}/precipitation", component(&code)),
                 "uniplu-br",
-                &product,
+                "gauges",
                 &code,
-                "rain_mm",
+                "precipitation",
                 "mm",
                 "as_published",
                 basis,
-            );
+            )
+            .with_cadence(seconds);
             let s = builder.dataset.station.as_mut().unwrap();
             s.municipality = optional_text(&b, "city", i)?;
             s.uf = optional_text(&b, "state", i)?;
@@ -313,36 +320,13 @@ fn tables(
             let gauge = gauges
                 .get(&code)
                 .with_context(|| format!("no metadata for {code}"))?;
-            let (label, basis, date) = time(&b, i, gauge.utc)?;
+            let (label, _, date) = time(&b, i, gauge.utc)?;
             if !r.range.contains(date) {
                 continue;
             }
-            let key = format!("{}-{}", code, basis.kind());
-            let builder = builders.entry(key).or_insert_with(|| {
-                let mut builder = SeriesBuilder::new(
-                    "unused",
-                    "uniplu-br",
-                    "unused",
-                    &code,
-                    "rain_mm",
-                    "mm",
-                    "as_published",
-                    basis.clone(),
-                );
-                builder.dataset = gauge.dataset.clone();
-                builder.dataset.time_basis = basis.clone();
-                // Calendar dates and instants cannot collide with naive-clock products.
-                builder
-                    .dataset
-                    .product
-                    .push_str(&format!(";time={}", basis.kind()));
-                builder.dataset.id = format!(
-                    "uniplu-br/{}/{}/rain_mm",
-                    builder.dataset.product,
-                    component(&code)
-                );
-                builder
-            });
+            let builder = builders
+                .entry(code)
+                .or_insert_with(|| SeriesBuilder::from_dataset(gauge.dataset.clone()));
             builder.push(&label, number(&b, "rain_mm", i)?)?;
         }
         for builder in builders.into_values() {
@@ -670,34 +654,13 @@ pub(crate) fn bulk(
                     continue;
                 }
                 let parsed = (|| -> Result<()> {
-                    let (label, basis, date) = time(&b, i, gauge.utc)?;
+                    let (label, _, date) = time(&b, i, gauge.utc)?;
                     if !request.range.contains(date) {
                         return Ok(());
                     }
-                    let builder = builders.entry(code.clone()).or_insert_with(|| {
-                        let mut builder = SeriesBuilder::new(
-                            "unused",
-                            "uniplu-br",
-                            "unused",
-                            &code,
-                            "rain_mm",
-                            "mm",
-                            "as_published",
-                            basis.clone(),
-                        );
-                        builder.dataset = gauge.dataset.clone();
-                        builder.dataset.time_basis = basis.clone();
-                        builder
-                            .dataset
-                            .product
-                            .push_str(&format!(";time={}", basis.kind()));
-                        builder.dataset.id = format!(
-                            "uniplu-br/{}/{}/rain_mm",
-                            builder.dataset.product,
-                            component(&code)
-                        );
-                        builder
-                    });
+                    let builder = builders
+                        .entry(code.clone())
+                        .or_insert_with(|| SeriesBuilder::from_dataset(gauge.dataset.clone()));
                     builder.push(&label, number(&b, "rain_mm", i)?)?;
                     Ok(())
                 })();
@@ -721,9 +684,15 @@ pub(crate) fn bulk(
         }
         for code in selected {
             if let Some(error) = failed.remove(&code) {
-                intake.issue(Some(&code), Some("rain_mm"), request.range, "failed", error)?;
+                intake.issue(
+                    Some(&code),
+                    Some("precipitation"),
+                    request.range,
+                    "failed",
+                    error,
+                )?;
             } else {
-                stage.publish(intake, Some(&code), Some("rain_mm"), request.range)?;
+                stage.publish(intake, Some(&code), Some("precipitation"), request.range)?;
             }
         }
         Ok(())
@@ -918,9 +887,9 @@ mod tests {
             CHUNK * 3 + 1
         );
         assert!(all.iter().all(|b| b.block.times.len() <= CHUNK));
-        let products: std::collections::BTreeSet<_> =
-            all.iter().map(|b| &b.dataset.product).collect();
-        assert_eq!(products.len(), 6);
+        assert!(all.iter().all(|b| b.dataset.product == "gauges"));
+        let ids: std::collections::BTreeSet<_> = all.iter().map(|b| &b.dataset.id).collect();
+        assert_eq!(ids.len(), 6);
         assert!(
             all.iter()
                 .flat_map(|b| &b.block.times)
@@ -1114,7 +1083,7 @@ mod tests {
                 })
                 .unwrap();
                 assert_eq!(output.len(), 1);
-                assert!(!output[0].dataset.product.contains(";utc="));
+                assert!(!output[0].dataset.id.contains(";utc="));
                 assert_eq!(
                     output[0].dataset.attributes.get("UTC").map(String::as_str),
                     (utc_case == "valid").then_some("-5")

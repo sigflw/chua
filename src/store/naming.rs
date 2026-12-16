@@ -1,41 +1,100 @@
+use super::{Axis, Dataset};
+use crate::dataset_labels;
 use anyhow::{Result, ensure};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet, hash_map::Entry},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
-// Percent escapes are reversible and preserve distinctions between unsafe source
-// characters, rather than silently flattening different IDs to the same name.
-fn component(value: &str) -> Result<String> {
+const NAME_ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b',')
+    .remove(b'+');
+
+fn fingerprint(text: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(text))[..16].into()
+}
+
+fn compact(text: &str) -> String {
+    let mut name = utf8_percent_encode(text, NAME_ESCAPE).to_string();
+    if name.len() > 120 {
+        name.truncate(103);
+        if let Some(escape) = name.rfind('%').filter(|i| name.len() - i < 3) {
+            name.truncate(escape);
+        }
+        name.push('-');
+        name.push_str(&fingerprint(text));
+    }
+    name
+}
+
+fn grid_reference(dataset: &Dataset, axes: &[Axis]) -> Result<String> {
+    if axes.is_empty() {
+        return Ok("scalar".into());
+    }
+    let axis = |name, unit| axes.iter().find(|a| a.name == name || a.units == unit);
+    let xy = axis("longitude", "degrees_east").zip(axis("latitude", "degrees_north"));
+    if let Some((x, y)) = xy {
+        let spacing = dataset.geographic_spacing()?.map_or([None; 2], |s| {
+            [Some(s.longitude_degrees), Some(s.latitude_degrees)]
+        });
+        let key = fingerprint(serde_json::to_vec(&(x, y, spacing))?);
+        Ok(format!("grid-{}x{}-{key}", x.values.len(), y.values.len()))
+    } else {
+        Ok(format!("grid-{}", fingerprint(serde_json::to_vec(axes)?)))
+    }
+}
+
+pub(super) fn dataset_stem(
+    db: &Connection,
+    dataset: &Dataset,
+    axes: &[Axis],
+) -> Result<(String, Option<String>)> {
     ensure!(
-        !value.is_empty() && value != "." && value != "..",
+        dataset
+            .id
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | "..")),
         "empty or traversal component in dataset ID"
     );
-    let mut name = String::new();
-    for (i, byte) in value.bytes().enumerate() {
-        if byte.is_ascii_alphanumeric()
-            || b"-_,+".contains(&byte)
-            || (byte == b'.' && i + 1 < value.len())
-        {
-            name.push(char::from(byte));
+    let directory = compact(&format!("{}-{}", dataset.provider, dataset.product));
+    let grid = dataset
+        .station
+        .is_none()
+        .then(|| grid_reference(dataset, axes))
+        .transpose()?;
+    let spatial = dataset
+        .station
+        .as_ref()
+        .map(|s| s.code.as_str())
+        .or(grid.as_deref())
+        .unwrap();
+    let mut parts = vec![dataset.variable.clone(), spatial.into()];
+    let pressure = axes
+        .iter()
+        .find(|axis| axis.units.eq_ignore_ascii_case("hPa"));
+    parts.extend(dataset_labels::qualifiers(
+        &dataset.attributes,
+        pressure.map(|axis| axis.values.as_slice()),
+    ));
+    let base = format!("data/{directory}/{}", compact(&parts.join("--")));
+    let mut query = db.prepare_cached("SELECT EXISTS(SELECT 1 FROM dataset WHERE file_stem=?1)")?;
+    for number in 1..u64::MAX {
+        let stem = if number == 1 {
+            base.clone()
         } else {
-            name.push_str(&format!("%{byte:02X}"));
+            format!("{base}--set-{number}")
+        };
+        if !query.query_row([&stem], |r| r.get::<_, bool>(0))? {
+            return Ok((stem, grid));
         }
     }
-    let stem = name.split('.').next().unwrap().to_ascii_uppercase();
-    if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-    {
-        name = format!("%{:02X}{}", name.as_bytes()[0], &name[1..]);
-    }
-    ensure!(
-        name.len() <= 240,
-        "dataset ID component is too long for an artifact directory"
-    );
-    Ok(name)
+    anyhow::bail!("dataset file stems exhausted")
 }
 fn occupied(parent: &Path) -> Result<HashSet<String>> {
     if !parent.exists() {
@@ -46,81 +105,53 @@ fn occupied(parent: &Path) -> Result<HashSet<String>> {
         .collect::<std::io::Result<_>>()?)
 }
 
-pub(super) fn directory(root: &Path, id: &str, reserved: &[String]) -> Result<String> {
-    let components = id.split('/').map(component).collect::<Result<Vec<_>>>()?;
-    let mut parent = PathBuf::from("data");
-    // Reuse the actual spelling of existing parent directories on all platforms.
-    for part in &components[..components.len() - 1] {
-        let full = root.join(&parent);
+#[derive(Default)]
+pub(super) struct ArtifactNames(HashMap<String, HashSet<String>>);
+
+impl ArtifactNames {
+    pub(super) fn next(
+        &mut self,
+        root: &Path,
+        stem: &str,
+        first: &str,
+        last: &str,
+    ) -> Result<String> {
         ensure!(
-            !full.symlink_metadata().is_ok_and(|m| m.is_symlink()),
-            "symlink in artifact directory"
+            stem.starts_with("data/")
+                && stem.split('/').count() == 3
+                && stem.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                && !stem.contains(['\\', ':', '\0']),
+            "invalid dataset artifact stem"
         );
+        let (directory, stem) = stem.rsplit_once('/').unwrap();
+        const TIME_ESCAPE: &AsciiSet = &NAME_ESCAPE.remove(b'.');
+        let label = |s: &str| {
+            utf8_percent_encode(&s.replace(':', "").replace(' ', "T"), TIME_ESCAPE).to_string()
+        };
+        let base = format!("{stem}--{}--{}", label(first), label(last));
+        let taken = match self.0.entry(directory.to_string()) {
+            Entry::Occupied(existing) => existing.into_mut(),
+            Entry::Vacant(new) => {
+                for path in [root.join("data"), root.join(directory)] {
+                    ensure!(
+                        !path.symlink_metadata().is_ok_and(|m| m.is_symlink()),
+                        "symlink in artifact directory"
+                    );
+                }
+                new.insert(occupied(&root.join(directory))?)
+            }
+        };
         for n in 1..u64::MAX {
-            let candidate = if n == 1 {
-                part.clone()
+            let name = if n == 1 {
+                format!("{base}.nc")
             } else {
-                format!("{part}-{n}")
+                format!("{base}-{n}.nc")
             };
-            let existing = if full.exists() {
-                fs::read_dir(&full)?
-                    .collect::<std::io::Result<Vec<_>>>()?
-                    .into_iter()
-                    .find(|e| {
-                        e.file_name()
-                            .to_string_lossy()
-                            .eq_ignore_ascii_case(&candidate)
-                    })
-            } else {
-                None
-            };
-            match existing {
-                Some(entry) => {
-                    let kind = entry.file_type()?;
-                    ensure!(!kind.is_symlink(), "symlink in artifact directory");
-                    if kind.is_dir() {
-                        parent.push(entry.file_name());
-                        break;
-                    }
-                }
-                None => {
-                    parent.push(candidate);
-                    break;
-                }
+            ensure!(name.len() <= 255, "artifact filename is too long");
+            if taken.insert(name.to_lowercase()) {
+                return Ok(format!("{directory}/{name}"));
             }
         }
+        anyhow::bail!("artifact filenames exhausted")
     }
-    let taken = occupied(&root.join(&parent))?;
-    for n in 1..u64::MAX {
-        let base = components.last().unwrap();
-        let name = if n == 1 {
-            base.clone()
-        } else {
-            format!("{base}-{n}")
-        };
-        let relative = parent.join(&name).to_string_lossy().replace('\\', "/");
-        if !taken.contains(&name.to_lowercase())
-            && !reserved.iter().any(|d| d.eq_ignore_ascii_case(&relative))
-        {
-            return Ok(relative);
-        }
-    }
-    anyhow::bail!("artifact directory names exhausted")
-}
-
-pub(super) fn artifact(root: &Path, directory: &str, first: &str, last: &str) -> Result<String> {
-    let label = |s: &str| component(&s.replace(':', "").replace(' ', "T"));
-    let base = format!("{}--{}", label(first)?, label(last)?);
-    let taken = occupied(&root.join(directory))?;
-    for n in 1..u64::MAX {
-        let name = if n == 1 {
-            format!("{base}.nc")
-        } else {
-            format!("{base}-{n}.nc")
-        };
-        if !taken.contains(&name.to_lowercase()) {
-            return Ok(format!("{directory}/{name}"));
-        }
-    }
-    anyhow::bail!("artifact filenames exhausted")
 }

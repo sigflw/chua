@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::prelude::*;
 
+#[path = "../../src/dataset_labels.rs"]
+mod dataset_labels;
 #[path = "../../src/analysis/declared.rs"]
 mod declared;
 
@@ -38,6 +40,7 @@ struct Dataset {
     units: String,
     code: Option<String>,
     name: Option<String>,
+    grid_reference: Option<String>,
     time_kind: String,
     timezone_name: Option<String>,
     utc_offset_seconds: Option<i32>,
@@ -48,13 +51,31 @@ struct Dataset {
     attributes: BTreeMap<String, String>,
 }
 impl Dataset {
+    fn display_label(&self) -> String {
+        let spatial = match (&self.code, &self.name) {
+            (Some(code), Some(name)) => format!("{code} ({name})"),
+            (Some(code), None) => code.clone(),
+            _ => self.grid_reference.clone().unwrap_or_else(|| "Grid".into()),
+        };
+        let pressure = self
+            .levels
+            .iter()
+            .find(|axis| axis.units.eq_ignore_ascii_case("hPa"));
+        let mut label = format!(
+            "{} / {} / {} / {spatial}",
+            self.variable, self.provider, self.product
+        );
+        for qualifier in
+            dataset_labels::qualifiers(&self.attributes, pressure.map(|a| a.values.as_slice()))
+        {
+            label.push_str(" · ");
+            label.push_str(&qualifier);
+        }
+        label
+    }
+
     fn cadence(&self) -> Option<u32> {
-        declared::seconds(
-            &self.provider,
-            &self.product,
-            self.time_kind == "calendar_date",
-            &self.attributes,
-        )
+        declared::seconds(&self.attributes)
     }
     fn clock(&self) -> String {
         match self.time_kind.as_str() {
@@ -351,11 +372,7 @@ fn App() -> Element {
                         for d in &visible {
                             option {
                                 value: "{d.id}",
-                                if let Some(name) = &d.name {
-                                    "{name} · {d.id}"
-                                } else {
-                                    "{d.id}"
-                                }
+                                {d.display_label()}
                             }
                         }
                     }

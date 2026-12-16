@@ -76,9 +76,9 @@ pub fn parse_with_options(
         };
         let basis = crate::store::TimeBasis::from_label(time, zone)?;
         for (field_name, variable, unit) in [
-            ("Chuva", "rain", "mm"),
-            ("Nivel", "level", "cm"),
-            ("Vazao", "flow", "m3/s"),
+            ("Chuva", "precipitation", "mm"),
+            ("Nivel", "water_level", "cm"),
+            ("Vazao", "discharge", "m3/s"),
         ] {
             let raw = field(field_name).unwrap_or("").trim();
             let value = if raw.is_empty() || raw == "-" {
@@ -224,7 +224,7 @@ pub(crate) fn download_at(
 }
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     super::validate_stations(request)?;
-    request.variables(&["rain", "level", "flow"])
+    request.variables(&["precipitation", "water_level", "discharge"])
 }
 
 pub(crate) fn visit_native(

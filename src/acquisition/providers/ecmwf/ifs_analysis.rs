@@ -29,6 +29,11 @@ struct Parameter {
     surface: bool,
     height: Option<f64>,
 }
+impl Parameter {
+    fn canonical(&self) -> &'static str {
+        super::variable(self.name).expect("canonical IFS analysis variable")
+    }
+}
 const PARAMETERS: &[Parameter] = &[
     Parameter {
         name: "2t",
@@ -147,7 +152,7 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         request.cycle.is_none(),
         "IFS analysis uses the date range; do not supply a forecast cycle"
     );
-    request.variables(&PARAMETERS.iter().map(|p|p.name).collect::<Vec<_>>())
+    request.variables(&PARAMETERS.iter().map(Parameter::canonical).collect::<Vec<_>>())
         .context("IFS analysis supports instantaneous analysis fields; precipitation tp/rain is unavailable as an analysis")
 }
 fn parameter(field: &NativeField, d: &NativeDescriptor) -> Result<&'static Parameter> {
@@ -202,7 +207,7 @@ fn batch(field: NativeField, request: &Request) -> Result<Option<Batch>> {
         "expected an instantaneous IFS analysis at its reference time"
     );
     let p = parameter(&field, &d)?;
-    if !request.variables.is_empty() && !request.variables.iter().any(|v| v == p.name) {
+    if !request.variables.is_empty() && !request.variables.iter().any(|v| v == p.canonical()) {
         return Ok(None);
     }
     if let Some(level) = d.pressure_hpa
@@ -237,6 +242,8 @@ fn batch(field: NativeField, request: &Request) -> Result<Option<Batch>> {
         );
     }
     let attributes = BTreeMap::from([
+        ("source_variable".into(), p.name.into()),
+        ("cadence_seconds".into(), "21600".into()),
         ("level_type".into(), d.level_type.to_string()),
         ("level".into(), d.level.to_string()),
     ]);
@@ -244,14 +251,14 @@ fn batch(field: NativeField, request: &Request) -> Result<Option<Batch>> {
         dataset: Dataset {
             id: format!(
                 "ifs-analysis/{}/{}/{}",
-                p.name,
+                p.canonical(),
                 level_key,
                 grib::bbox_key(request.bbox.unwrap())
             ),
             provider: "ecmwf".into(),
             product: "ifs-analysis".into(),
             station: None,
-            variable: p.name.into(),
+            variable: p.canonical().into(),
             units,
             statistic: d.statistic.into(),
             time_basis: TimeBasis::OffsetTimestamps,
@@ -298,7 +305,8 @@ fn mars_request(request: &Request, surface: bool, date: chrono::NaiveDate) -> Re
         .iter()
         .filter(|p| {
             p.surface == surface
-                && (request.variables.is_empty() || request.variables.iter().any(|v| v == p.name))
+                && (request.variables.is_empty()
+                    || request.variables.iter().any(|v| v == p.canonical()))
         })
         .map(|p| format!("{}.128", p.id))
         .collect::<Vec<_>>();
@@ -524,7 +532,7 @@ mod tests {
     #[test]
     fn mars_requests_separate_surface_pressure_and_request_provider_grid() {
         let mut request = request();
-        request.variables = vec!["2t".into(), "t".into()];
+        request.variables = vec!["temperature_air".into()];
         let sfc = mars_request(&request, true, request.range.start).unwrap();
         assert_eq!(sfc["class"], "od");
         assert_eq!(sfc["type"], "an");
@@ -559,7 +567,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(batches[0].dataset.variable, "2t");
+        assert_eq!(batches[0].dataset.variable, "temperature_air");
         assert_eq!(batches[0].dataset.units, "K");
         assert_eq!(batches[0].block.times, ["2007-03-23T12:00:00+00:00"]);
         for (offset, value) in [(8 + 42, 9), (8 + 41, 23)] {
@@ -577,7 +585,7 @@ mod tests {
         bytes[8 + 8] = 130;
         std::fs::write(&path, bytes).unwrap();
         let mut request = request();
-        request.variables = vec!["t".into()];
+        request.variables = vec!["temperature_air".into()];
         request.pressure_levels = vec![850];
         let mut batches = Vec::new();
         import_at(&request, &path, scratch.path(), &mut |b| {
@@ -622,7 +630,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(batches[0].dataset.variable, "t");
+        assert_eq!(batches[0].dataset.variable, "temperature_air");
         assert_eq!(batches[0].block.axes[0].values, [1000.0]);
         assert!(
             batches[0]
@@ -662,7 +670,10 @@ mod tests {
             })
             .unwrap();
             assert_eq!(batches.len(), 1);
-            assert_eq!(batches[0].dataset.variable, name);
+            assert_eq!(
+                batches[0].dataset.variable,
+                super::super::variable(name).unwrap()
+            );
             assert_eq!(batches[0].block.axes.len(), 2);
         }
     }

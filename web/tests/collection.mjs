@@ -40,7 +40,7 @@ export default async function setup() {
     join(fixtures, "inmet-2025-a001.csv"),
     "2025-01-01",
     "--variables",
-    "rain,global_radiation",
+    "precipitation,radiation_solar_surface_downward",
   );
   ingest(
     "ana-conventional",
@@ -68,7 +68,7 @@ export default async function setup() {
     "2007-03-23",
     "--bbox=-1,-1,31,61",
     "--variables",
-    "t",
+    "temperature_air",
   );
   const inventory = JSON.parse(cli("list"));
   const exports = Object.fromEntries(

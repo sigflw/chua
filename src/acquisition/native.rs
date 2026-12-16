@@ -857,7 +857,7 @@ mod tests {
         let path = scratch.path().join("source.json");
         std::fs::write(&path, bytes).unwrap();
         let mut request = request(Source::Bndmet, "2026-10-01", "2026-10-01");
-        request.variables = vec!["rain".into()];
+        request.variables = vec!["precipitation".into()];
         import_native(&request, &path, "I175/123", scratch.path(), |source| {
             assert_eq!(
                 source.receipt.sha256,
@@ -881,7 +881,7 @@ mod tests {
         assert_eq!(snapshot.path.file_name(), source.file_name());
         std::fs::write(&source, b"replaced while decoding").unwrap();
         let mut request = request(Source::Bndmet, "2026-10-01", "2026-10-01");
-        request.variables = vec!["rain".into()];
+        request.variables = vec!["precipitation".into()];
         let mut batches = vec![];
         super::super::fetch::import_file_batches(&request, &snapshot.path, &mut |b| {
             batches.push(b);
@@ -915,7 +915,7 @@ mod tests {
             ..Default::default()
         };
         let mut request = request(Source::Bndmet, "2026-10-01", "2026-10-01");
-        request.variables = vec!["rain".into()];
+        request.variables = vec!["precipitation".into()];
         let error =
             import_native_with_options(&request, &source, "source", &scratch, &options, |_| {
                 panic!("cancelled source reached sink")
@@ -945,7 +945,7 @@ mod tests {
         let source = root.path().join("source.json");
         std::fs::write(&source, br#"[["2026-10-01T15:00:00Z",0]]"#).unwrap();
         let mut request = request(Source::Bndmet, "2026-10-01", "2026-10-01");
-        request.variables = vec!["rain".into()];
+        request.variables = vec!["precipitation".into()];
         let mut guard = None;
         import_native(&request, &source, "input", &scratch, |source| {
             assert_eq!(source.source_artifacts.len(), 1);
@@ -964,7 +964,7 @@ mod tests {
         let source = root.path().join("source.json");
         std::fs::write(&source, br#"[["2026-10-01T15:00:00Z",0]]"#).unwrap();
         let mut request = request(Source::Bndmet, "2026-10-01", "2026-10-01");
-        request.variables = vec!["rain".into()];
+        request.variables = vec!["precipitation".into()];
         let checks = Cell::new(0usize);
         let cancel = || {
             let count = checks.get();

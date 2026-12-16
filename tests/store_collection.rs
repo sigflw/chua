@@ -54,7 +54,7 @@ fn appends_replace_current_values_without_history_and_preserve_labels() {
     let entry = &c.list().unwrap()[0];
     assert_eq!(entry.samples, 3);
     assert_eq!(
-        std::fs::read_dir(dir.path().join("data/provider/product/station/variable"))
+        std::fs::read_dir(dir.path().join("data/provider-product"))
             .unwrap()
             .count(),
         entry.files

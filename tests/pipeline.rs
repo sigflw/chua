@@ -36,18 +36,25 @@ fn inmet_import_slice_analyze_and_export() {
     let mut collection = Collection::create(&dir).unwrap();
     let mut request = Request::new(Source::InmetAutomatic, range("2025-01-01", "2025-01-01"));
     request.stations = vec!["A001".into()];
+    request.variables = vec!["rain".into()];
+    assert!(
+        acquisition::import_file(&mut collection, &request, &fixture("inmet-2025-a001.csv"))
+            .is_err()
+    );
+    assert!(collection.list().unwrap().is_empty());
+    request.variables.clear();
     let report =
         acquisition::import_file(&mut collection, &request, &fixture("inmet-2025-a001.csv"))
             .unwrap();
     assert_eq!(report.batches, 17);
     let rain = collection
-        .read("inmet/automatic/A001/rain", &Selection::default())
+        .read("inmet/automatic/A001/precipitation", &Selection::default())
         .unwrap();
     assert_eq!(rain.times[0], "2025-01-01T00:00:00Z");
     assert_eq!(rain.values, vec![Some(0.0), Some(0.0)]);
     let radiation = collection
         .read(
-            "inmet/automatic/A001/global_radiation",
+            "inmet/automatic/A001/radiation_solar_surface_downward",
             &Selection::default(),
         )
         .unwrap();
@@ -57,12 +64,13 @@ fn inmet_import_slice_analyze_and_export() {
         ..Default::default()
     };
     let summary =
-        chua::analysis::summarize(&collection, "inmet/automatic/A001/rain", &selected).unwrap();
+        chua::analysis::summarize(&collection, "inmet/automatic/A001/precipitation", &selected)
+            .unwrap();
     assert_eq!(summary.count, 1);
     assert_eq!(summary.mean, Some(0.0));
     let mut csv = Vec::new();
     collection
-        .export_csv("inmet/automatic/A001/rain", &selected, &mut csv)
+        .export_csv("inmet/automatic/A001/precipitation", &selected, &mut csv)
         .unwrap();
     assert_eq!(
         String::from_utf8(csv).unwrap(),
@@ -85,14 +93,17 @@ fn ana_native_json_and_conventional_times_are_not_shifted_or_rounded() {
     )
     .unwrap();
     let block = collection
-        .read("ana/telemetry-json/65310001/rain", &Selection::default())
+        .read(
+            "ana/telemetry-json/65310001/precipitation",
+            &Selection::default(),
+        )
         .unwrap();
     assert_eq!(block.times[0], "2026-10-20T03:00:00.000+0000");
     assert_eq!(block.values[0], Some(0.0));
     let (batches, _) = acquisition::providers::ana::conventional::parse_csv(
         &std::fs::read(fixture("ana-74100000-cotas.csv")).unwrap(),
         "74100000",
-        "level",
+        "water_level",
         range("2026-05-01", "2026-05-02"),
         Some(&"-03:00".parse().unwrap()),
     )
@@ -109,7 +120,7 @@ fn ana_native_json_and_conventional_times_are_not_shifted_or_rounded() {
     let (batches, _) = acquisition::providers::ana::conventional::parse_csv(
         &std::fs::read(fixture("ana-737039-chuvas.csv")).unwrap(),
         "737039",
-        "rain",
+        "precipitation",
         range("1984-05-01", "1984-05-31"),
         None,
     )
@@ -125,7 +136,7 @@ fn extracted_station_parsers_keep_subhour_values_and_source_labels() {
     let batches = acquisition::providers::ana::telemetry_xml::parse(xml, "1", r, None).unwrap();
     let level = batches
         .iter()
-        .find(|b| b.dataset.variable == "level")
+        .find(|b| b.dataset.variable == "water_level")
         .unwrap();
     assert_eq!(level.block.values, [Some(-1.25)]);
     assert_eq!(level.block.times, ["2026-10-31T12:15:12.125-03:00"]);
@@ -209,7 +220,7 @@ fn conventional_rain_stays_date_only_and_zip_selection_skips_unselected_clocks()
         acquisition::providers::ana::conventional::parse_csv(
             &level,
             "74100000",
-            "level",
+            "water_level",
             range("2026-05-01", "2026-05-02"),
             None
         )
@@ -235,7 +246,7 @@ fn conventional_rain_stays_date_only_and_zip_selection_skips_unselected_clocks()
     let mut c = Collection::create(dir.join("collection")).unwrap();
     let mut request = Request::new(Source::AnaConventional, range("1984-05-01", "1984-05-31"));
     request.stations = vec!["737039".into()];
-    request.variables = vec!["rain".into()];
+    request.variables = vec!["precipitation".into()];
     let report = acquisition::import_file(&mut c, &request, &path).unwrap();
     assert!(report.samples > 0);
     assert!(
@@ -484,7 +495,7 @@ fn uniplu_br_original_archive_keeps_native_networks_clocks_and_values() {
     let dir = directory();
     let mut collection = Collection::create(&dir).unwrap();
     let mut request = Request::new(Source::UnipluBr, range("1961-01-01", "1961-01-03"));
-    request.variables = vec!["rain_mm".into()];
+    request.variables = vec!["precipitation".into()];
     let file = fixture("uniplu-br/AC_1961.zip");
     let report = acquisition::import_file(&mut collection, &request, &file).unwrap();
     assert!(report.samples > 0);
@@ -656,13 +667,25 @@ fn ons_review_retains_native_conflicts_and_reports_invalid_measurements() {
             .map(|(_, v)| *v)
             .collect::<Vec<_>>()
     };
-    assert_eq!(values("inflow", "2026-11-22 01:00:00"), [Some(-3.5)]);
-    assert_eq!(values("outflow", "2026-11-22 01:00:00"), [Some(0.0)]);
-    assert_eq!(values("inflow", "2026-11-22 02:00:00"), [None]);
     assert_eq!(
-        values("inflow", "2026-11-22 03:00:00"),
+        values("discharge_inflow", "2026-11-22 01:00:00"),
+        [Some(-3.5)]
+    );
+    assert_eq!(
+        values("discharge_outflow", "2026-11-22 01:00:00"),
+        [Some(0.0)]
+    );
+    assert_eq!(values("discharge_inflow", "2026-11-22 02:00:00"), [None]);
+    assert_eq!(
+        values("discharge_inflow", "2026-11-22 03:00:00"),
         [Some(2.0), Some(3.0)]
     );
-    assert_eq!(values("inflow", "2026-11-22 23:59:00"), [Some(4.0)]);
-    assert_eq!(values("inflow", "2026-11-23 00:00:00"), [Some(5.0)]);
+    assert_eq!(
+        values("discharge_inflow", "2026-11-22 23:59:00"),
+        [Some(4.0)]
+    );
+    assert_eq!(
+        values("discharge_inflow", "2026-11-23 00:00:00"),
+        [Some(5.0)]
+    );
 }

@@ -33,7 +33,7 @@ identical duplicate observations are accepted. The older `fetch` and
 `import_file` library entry points retain strict, incremental behavior. See
 [regional acquisition](regional-acquisition.md) for commands and reports.
 
-`rain_mm` (millimetres, statistic `as_published`) is the sole variable. Empty
+`precipitation` (millimetres, statistic `as_published`) reads the native `rain_mm` column. Empty
 station selection imports every published gauge; explicit `--stations` selects
 native `gauge_code` values. Inclusive date filtering uses the published clock's
 calendar date. Bbox, forecast cycles, pressure levels, other variables, and
@@ -41,10 +41,10 @@ calendar date. Bbox, forecast cycles, pressure levels, other variables, and
 
 The reader accepts every published network and cadence without a network
 allowlist: CEMADEN, ICEA, Telemetria, Hidroweb diário, INMET diário and INMET
-subdiário are represented by the native metadata. Products encode network,
-`time_step`, native time kind and, for naive timestamps, the station UTC offset.
+subdiário are represented by the native metadata. The product is `gauges`.
+Network, cadence and the source clock remain distinct dataset metadata.
 IDs keep the native gauge code and readable network/cadence labels, for example
-`uniplu-br/network=INMET diário;cadence=1440;utc=-18000;time=local_datetime/82704/rain_mm`.
+`uniplu-br/network=INMET diário;cadence=1440;utc=-18000;time=local_datetime/82704/precipitation`.
 Only delimiters, percent signs and traversal components are escaped reversibly;
 the store independently escapes filesystem names.
 Station city, state, latitude, longitude and elevation are retained; network,

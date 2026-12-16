@@ -6,11 +6,11 @@ station CSVs. A selected station or all stations can be imported. Each of the
 
 | Variable | Unit |
 | --- | --- |
-| `rain` | mm |
-| `station_pressure`, `station_pressure_max`, `station_pressure_min` | hPa |
-| `global_radiation` | kJ/m2 |
-| `air_temperature`, `dew_point_temperature`, `air_temperature_max`, `air_temperature_min`, `dew_point_max`, `dew_point_min` | °C |
-| `relative_humidity`, `relative_humidity_max`, `relative_humidity_min` | % |
+| `precipitation` | mm |
+| `pressure_surface`, `pressure_surface_max`, `pressure_surface_min` | hPa |
+| `radiation_solar_surface_downward` | kJ/m2 |
+| `temperature_air`, `temperature_dew_point`, `temperature_air_max`, `temperature_air_min`, `temperature_dew_point_max`, `temperature_dew_point_min` | °C |
+| `humidity_relative`, `humidity_relative_max`, `humidity_relative_min` | % |
 | `wind_direction` | degree |
 | `wind_gust_max`, `wind_speed` | m/s |
 
