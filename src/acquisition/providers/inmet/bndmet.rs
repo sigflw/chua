@@ -27,7 +27,7 @@ impl BndmetProduct {
     }
     pub fn variable(self) -> &'static str {
         match self {
-            Self::Rain => "rain",
+            Self::Rain => "precipitation",
             Self::Speed => "wind_speed",
             Self::Direction => "wind_direction",
         }
@@ -190,7 +190,7 @@ pub(crate) fn import_file(
         "BNDMET file import requires one variable"
     );
     let product = match request.variables[0].as_str() {
-        "rain" => BndmetProduct::Rain,
+        "precipitation" => BndmetProduct::Rain,
         "wind_speed" => BndmetProduct::Speed,
         "wind_direction" => BndmetProduct::Direction,
         _ => unreachable!(),
@@ -312,7 +312,7 @@ pub(crate) fn download_at(
     )
 }
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
-    request.variables(&["rain", "wind_speed", "wind_direction"])
+    request.variables(&["precipitation", "wind_speed", "wind_direction"])
 }
 
 pub(crate) fn visit_native(
@@ -407,7 +407,7 @@ pub(crate) fn import_native_file(
         "BNDMET file import requires one variable"
     );
     let product = match request.variables[0].as_str() {
-        "rain" => BndmetProduct::Rain,
+        "precipitation" => BndmetProduct::Rain,
         "wind_speed" => BndmetProduct::Speed,
         "wind_direction" => BndmetProduct::Direction,
         _ => unreachable!(),

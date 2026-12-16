@@ -340,9 +340,9 @@ pub fn parse(
         }
         let basis = crate::store::TimeBasis::from_label(time, source_timezone)?;
         for (field, quality, variable, units) in [
-            ("horChuva", "horQChuva", "rain", "mm"),
-            ("horNivelAdotado", "horQNivelAdotado", "level", "cm"),
-            ("horVazao", "horQVazao", "flow", "m3/s"),
+            ("horChuva", "horQChuva", "precipitation", "mm"),
+            ("horNivelAdotado", "horQNivelAdotado", "water_level", "cm"),
+            ("horVazao", "horQVazao", "discharge", "m3/s"),
         ] {
             ensure!(
                 m.contains_key(quality),
@@ -471,7 +471,7 @@ pub(crate) fn fetch(
 
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     super::validate_stations(request)?;
-    request.variables(&["rain", "level", "flow"])
+    request.variables(&["precipitation", "water_level", "discharge"])
 }
 
 fn entry(s: &CatalogStation) -> crate::acquisition::CatalogEntry {
@@ -891,7 +891,7 @@ mod bulk_tests {
             Source::AnaTelemetry,
             DateRange::new("2024-01-01".parse()?, "2024-01-01".parse()?)?,
         );
-        r.variables = vec!["level".into()];
+        r.variables = vec!["water_level".into()];
         let mut c = Collection::create(dir.path().join("out"))?;
         let mut opts = AcquisitionOptions::default();
         opts.filter.states = vec!["RS".into()];
@@ -925,7 +925,7 @@ mod bulk_tests {
         let params = parsed.query_pairs().collect::<BTreeMap<_, _>>();
         assert_eq!(params["codigosEstacoes"], "101,102");
         assert_eq!(
-            c.read("ana/telemetry-json/001/level", &Selection::default())?
+            c.read("ana/telemetry-json/001/water_level", &Selection::default())?
                 .times,
             ["2024-01-01T00:00:00.003+0000"]
         );

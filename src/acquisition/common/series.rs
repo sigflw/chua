@@ -18,20 +18,29 @@ impl SeriesBuilder {
         statistic: &str,
         time_basis: TimeBasis,
     ) -> Self {
+        Self::from_dataset(Dataset {
+            id: id.into(),
+            provider: provider.into(),
+            product: product.into(),
+            station: Some(crate::store::Station::new(provider, station)),
+            variable: variable.into(),
+            units: units.into(),
+            statistic: statistic.into(),
+            time_basis,
+            attributes: BTreeMap::new(),
+        })
+    }
+    pub(crate) fn from_dataset(dataset: Dataset) -> Self {
         Self {
-            dataset: Dataset {
-                id: id.into(),
-                provider: provider.into(),
-                product: product.into(),
-                station: Some(crate::store::Station::new(provider, station)),
-                variable: variable.into(),
-                units: units.into(),
-                statistic: statistic.into(),
-                time_basis,
-                attributes: BTreeMap::new(),
-            },
+            dataset,
             rows: BTreeMap::new(),
         }
+    }
+    pub(crate) fn with_cadence(mut self, seconds: u32) -> Self {
+        self.dataset
+            .attributes
+            .insert("cadence_seconds".into(), seconds.to_string());
+        self
     }
     pub(crate) fn push(&mut self, time: &str, value: Option<f64>) -> Result<()> {
         ensure!(value.is_none_or(f64::is_finite), "nonfinite measurement");

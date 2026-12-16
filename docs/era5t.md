@@ -28,7 +28,7 @@ See [CDS API setup](https://cds.climate.copernicus.eu/how-to-api).
 ```sh
 chua fetch --source era5t --collection runs/era5t-collection \
   --start 2026-11-20 --end 2026-11-20 --bbox=-45,-24,-44,-23 \
-  --variables t2m,tp,t --pressure-levels 500,850
+  --variables temperature_air,precipitation --pressure-levels 500,850
 ```
 
 The collection must already exist (`chua init --collection runs/era5t-collection`).
@@ -45,34 +45,34 @@ other origins are rejected; signed asset downloads can follow redirects.
 
 ## Implemented variables
 
-Names use native ECMWF short names. Unsupported names or native parameters fail
+Select canonical variable codes in the left column. Unsupported codes or native parameters fail
 explicitly. This is a supported catalog, not a claim to cover every CDS field.
 
 | Surface/single level | CDS variable |
 | --- | --- |
-| z | geopotential |
-| t2m | 2m_temperature |
-| d2m | 2m_dewpoint_temperature |
-| u10, v10 | 10m_u_component_of_wind, 10m_v_component_of_wind |
-| sp, msl | surface_pressure, mean_sea_level_pressure |
-| tp, sf | total_precipitation, snowfall |
-| sd, skt | snow_depth, skin_temperature |
-| stl1, swvl1 | soil_temperature_level_1, volumetric_soil_water_layer_1 |
-| ssrd, strd | surface_solar_radiation_downwards, surface_thermal_radiation_downwards |
-| ssr, str | surface_net_solar_radiation, surface_net_thermal_radiation |
-| e, ro | evaporation, runoff |
-| tcc, tcwv | total_cloud_cover, total_column_water_vapour |
+| `geopotential` | geopotential |
+| `temperature_air` | 2m_temperature |
+| `temperature_dew_point` | 2m_dewpoint_temperature |
+| `wind_u`, `wind_v` | 10m_u_component_of_wind, 10m_v_component_of_wind |
+| `pressure_surface`, `pressure_mean_sea_level` | surface_pressure, mean_sea_level_pressure |
+| `precipitation`, `snowfall` | total_precipitation, snowfall |
+| `snow_water_equivalent`, `temperature_surface` | snow_depth, skin_temperature |
+| `temperature_soil_layer_1`, `soil_moisture_layer_1` | soil_temperature_level_1, volumetric_soil_water_layer_1 |
+| `radiation_solar_surface_downward`, `radiation_thermal_surface_downward` | surface_solar_radiation_downwards, surface_thermal_radiation_downwards |
+| `radiation_solar_surface_net`, `radiation_thermal_surface_net` | surface_net_solar_radiation, surface_net_thermal_radiation |
+| `evaporation`, `runoff` | evaporation, runoff |
+| `cloud_cover_total`, `water_vapor_total_column` | total_cloud_cover, total_column_water_vapour |
 
 | Pressure level | CDS variable |
 | --- | --- |
-| z, t | geopotential, temperature |
-| u, v | u_component_of_wind, v_component_of_wind |
-| q, r | specific_humidity, relative_humidity |
-| w | vertical_velocity |
-| vo, d | vorticity, divergence |
-| o3 | ozone_mass_mixing_ratio |
-| clwc, ciwc | specific_cloud_liquid_water_content, specific_cloud_ice_water_content |
-| cc | fraction_of_cloud_cover |
+| `geopotential`, `temperature_air` | geopotential, temperature |
+| `wind_u`, `wind_v` | u_component_of_wind, v_component_of_wind |
+| `humidity_specific`, `humidity_relative` | specific_humidity, relative_humidity |
+| `velocity_vertical` | vertical_velocity |
+| `vorticity`, `divergence` | vorticity, divergence |
+| `ozone_mass_mixing_ratio` | ozone_mass_mixing_ratio |
+| `cloud_liquid_water_specific`, `cloud_ice_water_specific` | specific_cloud_liquid_water_content, specific_cloud_ice_water_content |
+| `cloud_cover_fraction` | fraction_of_cloud_cover |
 
 The route preserves decoded published values, units (including Kelvin), missing
 masks, UTC validity labels, native statistics, and accumulation interval starts.

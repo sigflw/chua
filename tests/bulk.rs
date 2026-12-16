@@ -35,7 +35,7 @@ fn bulk_preserves_millisecond_records_nulls_zeroes_and_native_state_metadata() {
     fs::write(&file, serde_json::to_vec(&vec![native]).unwrap()).unwrap();
     let mut c = Collection::create(dir.path().join("out")).unwrap();
     let mut r = request(Source::AnaTelemetry);
-    r.variables = vec!["level".into(), "flow".into()];
+    r.variables = vec!["water_level".into(), "discharge".into()];
     let mut options = AcquisitionOptions::default();
     options.filter.states = vec!["rs".into()];
     options.filter.max_cadence_seconds = Some(3600);
@@ -46,18 +46,21 @@ fn bulk_preserves_millisecond_records_nulls_zeroes_and_native_state_metadata() {
     assert_eq!(report.samples, 8);
     assert_eq!(report.files_written, 2);
     let b = c
-        .read("ana/telemetry-json/001/level", &Selection::default())
+        .read("ana/telemetry-json/001/water_level", &Selection::default())
         .unwrap();
     assert_eq!(b.times, rows.iter().map(|r| r.0).collect::<Vec<_>>());
     assert_eq!(b.values, rows.iter().map(|r| r.1).collect::<Vec<_>>());
     assert_eq!(
-        c.read("ana/telemetry-json/001/flow", &Selection::default())
+        c.read("ana/telemetry-json/001/discharge", &Selection::default())
             .unwrap()
             .values,
         vec![None; 4]
     );
     let coverage = chua::analysis::coverage(&c, &Filter::default()).unwrap();
-    let level = coverage.iter().find(|c| c.variable == "level").unwrap();
+    let level = coverage
+        .iter()
+        .find(|c| c.variable == "water_level")
+        .unwrap();
     assert_eq!(level.zeros, 1);
     assert_eq!(level.missing_values, 1);
     assert!(c.check().unwrap().errors.is_empty());
@@ -69,7 +72,7 @@ fn bad_station_unit_is_rejected_without_losing_good_or_preexisting_results() {
     let t = "2024-01-01T00:00:00.000+0000";
     let mut c = Collection::create(dir.path().join("out")).unwrap();
     let mut r = request(Source::AnaTelemetry);
-    r.variables = vec!["level".into()];
+    r.variables = vec!["water_level".into()];
     fs::write(
         &file,
         serde_json::to_vec(&vec![station("2", &[(t, Some(7.))])]).unwrap(),
@@ -97,13 +100,13 @@ fn bad_station_unit_is_rejected_without_losing_good_or_preexisting_results() {
         1
     );
     assert_eq!(
-        c.read("ana/telemetry-json/2/level", &Default::default())
+        c.read("ana/telemetry-json/2/water_level", &Default::default())
             .unwrap()
             .values,
         [Some(7.)]
     );
     assert_eq!(
-        c.read("ana/telemetry-json/1/level", &Default::default())
+        c.read("ana/telemetry-json/1/water_level", &Default::default())
             .unwrap()
             .values,
         [Some(0.)]
@@ -163,8 +166,8 @@ fn inmet_filters_use_published_metadata_and_reject_unsupported_options() {
         DateRange::new("2025-01-01".parse().unwrap(), "2025-01-01".parse().unwrap()).unwrap(),
     );
     r.variables = vec![
-        "rain".into(),
-        "air_temperature".into(),
+        "precipitation".into(),
+        "temperature_air".into(),
         "wind_speed".into(),
         "wind_direction".into(),
     ];
@@ -308,7 +311,7 @@ fn explicit_catalog_id_resolves_an_offline_ambiguous_public_code() {
     let report = acquisition::import_with_options(&mut c, &r, &file, dir.path(), &options).unwrap();
     assert!(!report.has_failures());
     assert_eq!(
-        c.read("ana/telemetry-json/1/level", &Default::default())
+        c.read("ana/telemetry-json/1/water_level", &Default::default())
             .unwrap()
             .values,
         [Some(9.)]
@@ -339,7 +342,7 @@ fn cli_reports_partial_failures_and_exposes_netcdf_inventory_coverage_and_checks
             "--source",
             "ana-hidroweb",
             "--variables",
-            "level",
+            "water_level",
             "--start",
             "2024-01-01",
             "--end",

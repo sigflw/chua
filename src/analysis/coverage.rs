@@ -20,17 +20,12 @@ pub struct DatasetCoverage {
     pub zeros: usize,
     pub declared_cadence_seconds: Option<u32>,
     pub observed_cadence_seconds: Option<u64>,
-    pub gaps: usize,
+    pub gaps: Option<usize>,
     pub longest_gap_seconds: Option<u64>,
 }
 
 pub(crate) fn declared_cadence(dataset: &Dataset) -> Option<u32> {
-    super::declared::seconds(
-        &dataset.provider,
-        &dataset.product,
-        matches!(dataset.time_basis, TimeBasis::CalendarDate { .. }),
-        &dataset.attributes,
-    )
+    super::declared::seconds(&dataset.attributes)
 }
 
 /// Uses full-precision native keys. Intra-second observations are retained but
@@ -103,18 +98,14 @@ pub fn coverage(collection: &Collection, filter: &Filter<'_>) -> Result<Vec<Data
             Ok(())
         })?;
         result.observed_cadence_seconds = cadence.mode();
-        if let Some(nominal) = result
-            .declared_cadence_seconds
-            .map(u64::from)
-            .or(result.observed_cadence_seconds)
-        {
-            result.gaps = cadence
+        result.gaps = result.declared_cadence_seconds.map(|nominal| {
+            cadence
                 .intervals
                 .iter()
-                .filter(|(delta, _)| **delta > nominal)
+                .filter(|(delta, _)| **delta > u64::from(nominal))
                 .map(|(_, count)| count)
-                .sum();
-        }
+                .sum()
+        });
         result.longest_gap_seconds = cadence.intervals.keys().next_back().copied();
         results.push(result);
     }

@@ -12,11 +12,11 @@ fn at(s: &str) -> DateTime<FixedOffset> {
 }
 fn dataset(units: &str) -> Dataset {
     Dataset {
-        id: "source/rain".into(),
+        id: "source/precipitation".into(),
         provider: "source".into(),
         product: "test".into(),
         station: None,
-        variable: "rain".into(),
+        variable: "precipitation".into(),
         units: units.into(),
         statistic: "reading".into(),
         time_basis: TimeBasis::OffsetTimestamps,
@@ -121,7 +121,7 @@ fn interval_means_weight_actual_duration_across_related_fragments() {
     c.append(&a, &block(&["2024-01-01T00:15:00Z"], vec![Some(2.)]))
         .unwrap();
     let mut b = a.clone();
-    b.id = "source/rain-long".into();
+    b.id = "source/precipitation-long".into();
     b.attributes
         .insert("interval_seconds".into(), "2700".into());
     c.append(&b, &block(&["2024-01-01T01:00:00Z"], vec![Some(4.)]))
@@ -739,7 +739,7 @@ fn a_failed_station_unit_leaves_successful_native_data_available_to_normalizatio
         Source::AnaTelemetry,
         DateRange::new("2024-01-01".parse().unwrap(), "2024-01-01".parse().unwrap()).unwrap(),
     );
-    request.variables = vec!["rain".into()];
+    request.variables = vec!["precipitation".into()];
     let report = acquisition::import_with_options(
         &mut c,
         &request,

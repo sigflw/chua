@@ -63,18 +63,18 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     const end = page.getByLabel("End date");
     const year = page.getByRole("combobox", { name: "Year", exact: true });
     await expect(picker.locator("option")).toHaveCount(inventory.length);
-    await expect(picker.locator('option[value="inmet/automatic/A001/rain"]'))
-      .toHaveText(/Precipitation \/ inmet \/ automatic \/ A001 \(BRASILIA\)/);
-    await expect(picker.locator('option[value="inmet/automatic/A001/global_radiation"]'))
-      .toHaveText("Global solar radiation / inmet / automatic / A001 (BRASILIA)");
-    await expect(picker.locator("option").filter({ hasText: /^t \/ ecmwf \/ ifs-analysis \/ grid-/ }))
+    await expect(picker.locator('option[value="inmet/automatic/A001/precipitation"]'))
+      .toHaveText(/precipitation \/ inmet \/ automatic \/ A001 \(BRASILIA\)/);
+    await expect(picker.locator('option[value="inmet/automatic/A001/radiation_solar_surface_downward"]'))
+      .toHaveText("radiation_solar_surface_downward / inmet / automatic / A001 (BRASILIA)");
+    await expect(picker.locator("option").filter({ hasText: /^temperature_air \/ ecmwf \/ ifs-analysis \/ grid-/ }))
       .toHaveCount(1);
     await expect(picker.locator("option").filter({ hasText: /ecmwf.*grid-\d+x\d+-[a-f0-9]{16}/ }).first())
       .toBeAttached();
     await search.fill("bras");
     await expect(picker.locator("option")).toHaveCount(2);
     await expect(picker.locator("option").first()).toContainText("BRASILIA");
-    await picker.selectOption("inmet/automatic/A001/rain");
+    await picker.selectOption("inmet/automatic/A001/precipitation");
     await expect(page.locator("#readout")).toContainText("0 mm");
     await expect(page.locator("td").first()).toHaveAttribute(
       "title",
@@ -95,7 +95,7 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     const plotBounds = await plot.boundingBox();
     await plot.hover({ position: { x: plotBounds.width * 0.9, y: 50 } });
     await expect(page.locator("#readout")).toContainText("No observation");
-    await picker.selectOption("inmet/automatic/A001/global_radiation");
+    await picker.selectOption("inmet/automatic/A001/radiation_solar_surface_downward");
     await expect(page.locator("#readout")).toContainText("Missing");
     await expect(page.getByText("2 missing values")).toBeVisible();
     await search.fill("74100000");

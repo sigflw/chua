@@ -62,8 +62,7 @@ pub(super) fn dataset_stem(
             .all(|part| !matches!(part, "" | "." | "..")),
         "empty or traversal component in dataset ID"
     );
-    let route = dataset_labels::route(&dataset.product);
-    let directory = compact(&format!("{}-{route}", dataset.provider));
+    let directory = compact(&format!("{}-{}", dataset.provider, dataset.product));
     let grid = dataset
         .station
         .is_none()
@@ -80,7 +79,6 @@ pub(super) fn dataset_stem(
         .iter()
         .find(|axis| axis.units.eq_ignore_ascii_case("hPa"));
     parts.extend(dataset_labels::qualifiers(
-        &dataset.product,
         &dataset.attributes,
         pressure.map(|axis| axis.values.as_slice()),
     ));

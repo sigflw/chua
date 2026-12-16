@@ -154,13 +154,15 @@ fn conversion(dataset: &Dataset, options: &TemporalOptions) -> Result<(String, f
         (dataset.units.as_str(), 1.)
     };
     let output = options.output_units.as_deref().unwrap_or(unit);
-    let precipitation = matches!(
-        dataset.variable.as_str(),
-        "rain" | "rain_mm" | "precipitation" | "precipitation_rate" | "tp"
-    );
     let scale = if unit == output {
         1.
-    } else if precipitation {
+    } else if matches!(
+        dataset.variable.as_str(),
+        "precipitation"
+            | "precipitation_rate"
+            | "precipitation_convective"
+            | "precipitation_large_scale"
+    ) {
         match (unit, output) {
             ("m", "mm") => 1000.,
             ("mm", "m") => 0.001,

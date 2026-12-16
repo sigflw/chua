@@ -1,16 +1,7 @@
 //! Display names shared by the native collection writer and the web explorer.
 use std::collections::BTreeMap;
 
-pub(crate) fn route(product: &str) -> &str {
-    if product.starts_with("network=") {
-        "gauges"
-    } else {
-        product
-    }
-}
-
 pub(crate) fn qualifiers(
-    product: &str,
     attributes: &BTreeMap<String, String>,
     pressure: Option<&[f64]>,
 ) -> Vec<String> {
@@ -19,6 +10,7 @@ pub(crate) fn qualifiers(
         ("source_definition", ""),
         ("cycle", "cycle-"),
         ("interval_start", "from-"),
+        ("source_product", ""),
     ]
     .into_iter()
     .filter_map(|(key, prefix)| {
@@ -27,8 +19,11 @@ pub(crate) fn qualifiers(
             .map(|v| format!("{prefix}{}", v.replace(':', "")))
     })
     .collect();
-    if route(product) != product {
-        values.push(product.replace('=', "-").replace(';', "--"));
+    if let Some(network) = attributes.get("network") {
+        values.push(network.clone());
+        if let Some(seconds) = attributes.get("cadence_seconds") {
+            values.push(format!("{seconds}s"));
+        }
     }
     if let Some(levels) = pressure {
         let label = match levels {

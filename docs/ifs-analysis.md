@@ -17,7 +17,7 @@ the application does not interpolate decoded grids or alter their values.
 ```sh
 chua fetch --source ifs-analysis --collection runs/ifs-collection \
   --start 2025-01-01 --end 2025-01-01 \
-  --bbox=-55,-25,-54,-24 --variables 2t,sp,t,u,v \
+  --bbox=-55,-25,-54,-24 --variables temperature_air,pressure_surface,wind_u,wind_v \
   --pressure-levels 850,500
 ```
 
@@ -37,21 +37,19 @@ public forecast access alone does not provide that authorization.
 
 ## Supported fields
 
-Variable names use ECMWF short names. These are the implemented catalog, not
-all parameters in the IFS archive. Availability remains subject to the
-provider's archive for the requested dates.
+Use the canonical codes below. Field availability depends on the archive and date.
 
 | Level family | Variables | Description |
 | --- | --- | --- |
-| Surface | `2t`, `2d` | 2 m temperature and dew point |
-| Surface | `10u`, `10v` | 10 m wind components |
-| Surface | `sp`, `msl` | Surface and mean sea level pressure |
-| Surface | `tcwv`, `skt` | Total column water vapour and skin temperature |
-| Pressure | `t`, `u`, `v` | Temperature and horizontal wind components |
-| Pressure | `q`, `r` | Specific and relative humidity |
-| Pressure | `z`, `w` | Geopotential and pressure vertical velocity |
+| Surface | `temperature_air`, `temperature_dew_point` | 2 m temperature and dew point |
+| Surface | `wind_u`, `wind_v` | 10 m wind components |
+| Surface | `pressure_surface`, `pressure_mean_sea_level` | Surface and mean sea level pressure |
+| Surface | `water_vapor_total_column`, `temperature_surface` | Total column water vapour and skin temperature |
+| Pressure | `temperature_air`, `wind_u`, `wind_v` | Temperature and horizontal wind components |
+| Pressure | `humidity_specific`, `humidity_relative` | Specific and relative humidity |
+| Pressure | `geopotential`, `velocity_vertical` | Geopotential and pressure vertical velocity |
 
-Total precipitation (`tp` or `rain`) is not supplied as an instantaneous
+Total precipitation (`tp` or `precipitation`) is not supplied as an instantaneous
 operational analysis by this route. Selecting it fails explicitly. Zero-lead
 forecasts are never substituted for analyses.
 
@@ -60,7 +58,7 @@ forecasts are never substituted for analyses.
 ```sh
 chua import --source ifs-analysis --collection runs/ifs-collection \
   --start 2025-01-01 --end 2025-01-01 \
-  --bbox=-55,-25,-54,-24 --variables t --pressure-levels 850 \
+  --bbox=-55,-25,-54,-24 --variables temperature_air --pressure-levels 850 \
   --file runs/downloads/analyses.grib
 ```
 

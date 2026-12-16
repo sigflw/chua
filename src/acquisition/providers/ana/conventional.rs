@@ -15,6 +15,13 @@ use std::{
 const RAIN_PRODUCT: &str = "hidroweb-conventional-chuvas-csv";
 const STAGE_PRODUCT: &str = "hidroweb-conventional-cotas-csv";
 const DISCHARGE_PRODUCT: &str = "hidroweb-conventional-vazoes-csv";
+// Native archive member, canonical variable and source product.
+const SERIES: &[(&str, &str, &str)] = &[
+    ("Chuvas.csv", "precipitation", RAIN_PRODUCT),
+    ("Cotas.csv", "water_level", STAGE_PRODUCT),
+    ("Vazoes.csv", "discharge", DISCHARGE_PRODUCT),
+];
+
 #[derive(Clone)]
 struct VariableInfo {
     code: String,
@@ -50,12 +57,10 @@ pub fn parse_csv(
     range: DateRange,
     source_timezone: Option<&crate::store::Timezone>,
 ) -> Result<(Vec<Batch>, Vec<String>)> {
-    let product = match product {
-        "rain" | "Chuvas.csv" => RAIN_PRODUCT,
-        "level" | "Cotas.csv" => STAGE_PRODUCT,
-        "flow" | "Vazoes.csv" => DISCHARGE_PRODUCT,
-        _ => bail!("unsupported ANA conventional CSV product"),
-    };
+    let (_, _, product) = SERIES
+        .iter()
+        .find(|(native, code, _)| *native == product || *code == product)
+        .context("unsupported ANA conventional CSV product")?;
     let mut state = ParseState {
         station_code: station,
         range,
@@ -107,14 +112,9 @@ pub fn parse_zip(
         entry.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() <= 64 * 1024 * 1024, "ANA CSV too large");
         let suffix = name.strip_prefix(&format!("{station}_")).unwrap();
-        if ["Chuvas.csv", "Cotas.csv", "Vazoes.csv"].contains(&suffix) {
+        if let Some((_, variable, _)) = SERIES.iter().find(|(native, _, _)| *native == suffix) {
             supported += 1;
-            let variable = match suffix {
-                "Chuvas.csv" => "rain",
-                "Cotas.csv" => "level",
-                _ => "flow",
-            };
-            if !variables.is_empty() && !variables.iter().any(|v| v == variable) {
+            if !variables.is_empty() && !variables.iter().any(|v| v == *variable) {
                 continue;
             }
             let (batches, issues) = parse_csv(&bytes, station, suffix, range, source_timezone)?;
@@ -646,12 +646,10 @@ fn emit_value(
     if !state.range.contains(date) {
         return Ok(());
     }
-    let variable = match info.product.as_str() {
-        RAIN_PRODUCT => "rain",
-        STAGE_PRODUCT => "level",
-        DISCHARGE_PRODUCT => "flow",
-        _ => bail!("unsupported product"),
-    };
+    let (_, variable, _) = SERIES
+        .iter()
+        .find(|(_, _, product)| *product == info.product)
+        .context("unsupported ANA conventional measurement product")?;
     let key = format!(
         "ana/conventional/{}/{}/{}/consistency{}",
         state.station_code, variable, info.code, consistency
@@ -674,7 +672,8 @@ fn emit_value(
             &info.unit,
             &info.statistic,
             basis,
-        );
+        )
+        .with_cadence(86_400);
         b.dataset
             .attributes
             .insert("measurement".into(), info.description);
@@ -759,16 +758,12 @@ pub(crate) fn import_file(
         Ok(warnings)
     } else {
         let name = path.file_name().unwrap().to_string_lossy();
-        let variable = if name.to_ascii_lowercase().contains("chuvas") {
-            "rain"
-        } else if name.to_ascii_lowercase().contains("cotas") {
-            "level"
-        } else if name.to_ascii_lowercase().contains("vazoes") {
-            "flow"
-        } else {
-            bail!("name ANA CSV as Chuvas.csv, Cotas.csv or Vazoes.csv")
-        };
-        if !request.variables.is_empty() && !request.variables.iter().any(|v| v == variable) {
+        let filename = name.to_ascii_lowercase();
+        let (_, variable, _) = SERIES
+            .iter()
+            .find(|(native, _, _)| filename.ends_with(&native.to_ascii_lowercase()))
+            .context("name ANA CSV as Chuvas.csv, Cotas.csv or Vazoes.csv")?;
+        if !request.variables.is_empty() && !request.variables.iter().any(|v| v == *variable) {
             return Ok(Vec::new());
         }
         let (batches, warnings) = parse_csv(
@@ -921,5 +916,5 @@ fn conventional_codes(
 }
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     super::validate_stations(request)?;
-    request.variables(&["rain", "level", "flow"])
+    request.variables(&SERIES.iter().map(|(_, code, _)| *code).collect::<Vec<_>>())
 }

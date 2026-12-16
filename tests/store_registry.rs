@@ -13,7 +13,7 @@ fn definition(id: &str) -> Dataset {
         provider: "ana".into(),
         product: "conventional".into(),
         station: Some(Station::new("ana", "0001")),
-        variable: "rain".into(),
+        variable: "precipitation".into(),
         units: "mm".into(),
         statistic: "daily_total".into(),
         time_basis: TimeBasis::calendar_dates(),
@@ -36,15 +36,15 @@ fn count(db: &Connection, table: &str) -> usize {
 fn registry_has_typed_shared_stations_and_granular_dataset_attributes() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();
-    let mut rain = definition("ana/conventional/0001/rain");
+    let mut rain = definition("ana/conventional/0001/precipitation");
     let station = rain.station.as_mut().unwrap();
     station.name = Some("Original".into());
     station.latitude = Some(0.0);
     station.longitude = Some(-47.125);
     station.founded_on = Some("1950-01-01".into());
     c.append(&rain, &block("2025-01-01", Some(0.0))).unwrap();
-    let mut flow = definition("ana/conventional/0001/flow");
-    flow.variable = "flow".into();
+    let mut flow = definition("ana/conventional/0001/discharge");
+    flow.variable = "discharge".into();
     flow.units = "m3/s".into();
     c.append(&flow, &block("2025-01-01", Some(2.5))).unwrap();
     let artifacts = c.files(Some(&flow.id)).unwrap();
@@ -63,7 +63,7 @@ fn registry_has_typed_shared_stations_and_granular_dataset_attributes() {
         c.find(&Filter {
             provider: Some("ana"),
             station: Some("0001"),
-            variable: Some("rain"),
+            variable: Some("precipitation"),
             ..Default::default()
         })
         .unwrap()
@@ -94,10 +94,10 @@ fn registry_has_typed_shared_stations_and_granular_dataset_attributes() {
 fn artifact_names_describe_source_bounds_and_collision_numbers_only() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();
-    let d = definition("ana/conventional/0001/rain");
+    let d = definition("ana/conventional/0001/precipitation");
     let parent = dir.path().join("data/ana-conventional");
-    let normal = parent.join("rain--0001--c1--2025-01-01--2025-01-01.nc");
-    let replacement = parent.join("rain--0001--c1--2025-01-01--2025-01-01-2.nc");
+    let normal = parent.join("precipitation--0001--c1--2025-01-01--2025-01-01.nc");
+    let replacement = parent.join("precipitation--0001--c1--2025-01-01--2025-01-01-2.nc");
     c.append(&d, &block("2025-01-01", Some(1.0))).unwrap();
     assert!(normal.exists());
     c.append(&d, &block("2025-01-01", None)).unwrap();
@@ -109,11 +109,11 @@ fn artifact_names_describe_source_bounds_and_collision_numbers_only() {
     assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
     let mut case = d.clone();
     case.id = "ANA/conventional/0001/RAIN".into();
-    case.variable = "RAIN".into();
+    case.variable = "PRECIPITATION".into();
     c.append(&case, &block("2025-01-01", Some(7.0))).unwrap();
     assert!(
         parent
-            .join("RAIN--0001--c1--set-2--2025-01-01--2025-01-01.nc")
+            .join("PRECIPITATION--0001--c1--set-2--2025-01-01--2025-01-01.nc")
             .exists()
     );
     assert_eq!(
@@ -126,24 +126,25 @@ fn artifact_names_describe_source_bounds_and_collision_numbers_only() {
 fn unregistered_files_are_preserved_and_source_time_precision_is_named() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();
-    let mut d = definition("ana/conventional/0001/rain");
+    let mut d = definition("ana/conventional/0001/precipitation");
     d.time_basis = TimeBasis::OffsetTimestamps;
     c.append(&d, &block("2025-01-01T23:59:00.123456789+02:00", Some(1.0)))
         .unwrap();
     let parent = dir.path().join("data/ana-conventional");
     assert!(
         parent
-            .join("rain--0001--c1--2025-01-01T235900.123456789+0200--2025-01-01T235900.123456789+0200.nc")
+            .join("precipitation--0001--c1--2025-01-01T235900.123456789+0200--2025-01-01T235900.123456789+0200.nc")
             .exists()
     );
-    let occupied = parent.join("RAIN--0001--C1--2025-01-02T000000+0200--2025-01-02T000000+0200.NC");
+    let occupied =
+        parent.join("PRECIPITATION--0001--C1--2025-01-02T000000+0200--2025-01-02T000000+0200.NC");
     std::fs::write(&occupied, b"unrelated file").unwrap();
     c.append(&d, &block("2025-01-02T00:00:00+02:00", Some(2.0)))
         .unwrap();
     assert_eq!(std::fs::read(occupied).unwrap(), b"unrelated file");
     assert!(
         parent
-            .join("rain--0001--c1--2025-01-02T000000+0200--2025-01-02T000000+0200-2.nc")
+            .join("precipitation--0001--c1--2025-01-02T000000+0200--2025-01-02T000000+0200-2.nc")
             .exists()
     );
 }
@@ -152,7 +153,7 @@ fn unregistered_files_are_preserved_and_source_time_precision_is_named() {
 fn unsafe_dataset_components_are_escaped_or_rejected() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();
-    let mut d = definition("ana/conventional/0001/rain:raw/CON");
+    let mut d = definition("ana/conventional/0001/precipitation:raw/CON");
     d.variable = "rain:raw".into();
     c.append(&d, &block("2025-01-01", Some(1.0))).unwrap();
     assert!(
@@ -199,7 +200,7 @@ fn opening_an_unrelated_database_does_not_modify_it() {
 fn csv_export_handles_grid_windows_missing_values_and_empty_results() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();
-    let mut d = definition("ana/grid/rain");
+    let mut d = definition("ana/grid/precipitation");
     d.station = None;
     let mut block = Block {
         times: vec!["2025-01-01".into()],

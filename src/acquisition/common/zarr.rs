@@ -391,7 +391,9 @@ pub(crate) async fn read_variable<T: ?Sized + AsyncReadableStorageTraits + 'stat
         ticks.windows(2).all(|w| w[0] < w[1]),
         "Zarr time coordinates must be distinct and ascending"
     );
-    dataset.variable = variable.into();
+    dataset
+        .attributes
+        .insert("source_variable".into(), variable.into());
     dataset.units = attribute(&array, "units").context("field requires published units")?;
     dataset.time_basis = TimeBasis::OffsetTimestamps;
     dataset.attributes.insert("source_time_units".into(), units);

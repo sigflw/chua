@@ -35,7 +35,7 @@ fn cli_serves_only_the_selected_collection_and_committed_registry() {
     let mut c = Collection::create(&collection).unwrap();
     let date = "2025-01-01".parse().unwrap();
     let mut request = Request::new(Source::InmetAutomatic, DateRange::new(date, date).unwrap());
-    request.variables = vec!["rain".into()];
+    request.variables = vec!["precipitation".into()];
     acquisition::import_file(
         &mut c,
         &request,

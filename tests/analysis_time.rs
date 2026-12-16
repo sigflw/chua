@@ -9,7 +9,7 @@ fn dataset(time_basis: TimeBasis) -> Dataset {
         provider: "source".into(),
         product: "product".into(),
         station: None,
-        variable: "rain".into(),
+        variable: "precipitation".into(),
         units: "mm".into(),
         statistic: "as_published".into(),
         time_basis,

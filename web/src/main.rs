@@ -52,13 +52,6 @@ struct Dataset {
 }
 impl Dataset {
     fn display_label(&self) -> String {
-        let route = dataset_labels::route(&self.product);
-        let variable = ["long_name", "source_long_name"]
-            .into_iter()
-            .filter_map(|key| self.attributes.get(key))
-            .map(|name| name.trim_matches('"'))
-            .find(|name| !name.is_empty() && !name.eq_ignore_ascii_case("unknown"))
-            .unwrap_or(&self.variable);
         let spatial = match (&self.code, &self.name) {
             (Some(code), Some(name)) => format!("{code} ({name})"),
             (Some(code), None) => code.clone(),
@@ -68,12 +61,13 @@ impl Dataset {
             .levels
             .iter()
             .find(|axis| axis.units.eq_ignore_ascii_case("hPa"));
-        let mut label = format!("{variable} / {} / {route} / {spatial}", self.provider);
-        for qualifier in dataset_labels::qualifiers(
-            &self.product,
-            &self.attributes,
-            pressure.map(|a| a.values.as_slice()),
-        ) {
+        let mut label = format!(
+            "{} / {} / {} / {spatial}",
+            self.variable, self.provider, self.product
+        );
+        for qualifier in
+            dataset_labels::qualifiers(&self.attributes, pressure.map(|a| a.values.as_slice()))
+        {
             label.push_str(" · ");
             label.push_str(&qualifier);
         }
@@ -81,12 +75,7 @@ impl Dataset {
     }
 
     fn cadence(&self) -> Option<u32> {
-        declared::seconds(
-            &self.provider,
-            &self.product,
-            self.time_kind == "calendar_date",
-            &self.attributes,
-        )
+        declared::seconds(&self.attributes)
     }
     fn clock(&self) -> String {
         match self.time_kind.as_str() {

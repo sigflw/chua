@@ -22,6 +22,11 @@ struct Variable {
     grib2: &'static str,
     pressure: bool,
 }
+impl Variable {
+    fn canonical(&self) -> &'static str {
+        super::variable(self.name).expect("canonical ERA5T variable")
+    }
+}
 macro_rules! variables { ($(($n:literal,$c:literal,$p:literal,$g:literal,$l:literal)),* $(,)?) => { const VARIABLES: &[Variable] = &[$(Variable{name:$n,cds:$c,parameter:$p,grib2:$g,pressure:$l}),*]; }; }
 variables![
     ("z", "geopotential", 129, "0/3/4", false),
@@ -122,7 +127,12 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         request.cycle.is_none(),
         "ERA5T does not accept forecast cycle"
     );
-    request.variables(&VARIABLES.iter().map(|v| v.name).collect::<Vec<_>>())?;
+    request.variables(
+        &VARIABLES
+            .iter()
+            .map(Variable::canonical)
+            .collect::<Vec<_>>(),
+    )?;
     ensure!(
         request.pressure_levels.iter().all(|l| LEVELS.contains(l)),
         "unsupported CDS pressure level"
@@ -255,7 +265,8 @@ fn convert(field: grib::NativeField, request: &Request) -> Result<Option<Batch>>
             descriptor.parameter
         )
     };
-    if !request.variables.is_empty() && !request.variables.iter().any(|v| v == variable.name) {
+    if !request.variables.is_empty() && !request.variables.iter().any(|v| v == variable.canonical())
+    {
         return Ok(None);
     }
     let mut axes = field.axes;
@@ -292,6 +303,8 @@ fn convert(field: grib::NativeField, request: &Request) -> Result<Option<Batch>>
     };
     let units = native_units(variable, field.edition, &descriptor).to_owned();
     let mut attributes = BTreeMap::new();
+    attributes.insert("source_variable".into(), variable.name.into());
+    attributes.insert("cadence_seconds".into(), "3600".into());
     attributes.insert("expver".into(), mars.expver.clone());
     attributes.insert("kind".into(), mars.kind.to_string());
     let reference_key = if mars.kind == 9 || descriptor.interval_start.is_some() {
@@ -311,7 +324,7 @@ fn convert(field: grib::NativeField, request: &Request) -> Result<Option<Batch>>
             id: format!(
                 "era5t/{product}/kind={}/{}/parameter={}/{level_key}/{}/bbox={}{}{}",
                 mars.kind,
-                variable.name,
+                variable.canonical(),
                 descriptor.parameter,
                 descriptor.statistic,
                 grib::bbox_key(request.bbox.unwrap()),
@@ -321,7 +334,7 @@ fn convert(field: grib::NativeField, request: &Request) -> Result<Option<Batch>>
             provider: "era5t".into(),
             product: product.into(),
             station: None,
-            variable: variable.name.into(),
+            variable: variable.canonical().into(),
             units,
             statistic: descriptor.statistic.into(),
             time_basis: TimeBasis::OffsetTimestamps,
@@ -545,7 +558,7 @@ pub(crate) fn fetch(
     let mut date = request.range.start;
     loop {
         for variable in VARIABLES.iter().filter(|v| {
-            request.variables.is_empty() || request.variables.iter().any(|n| n == v.name)
+            request.variables.is_empty() || request.variables.iter().any(|n| n == v.canonical())
         }) {
             let file = tempfile::NamedTempFile::new_in(path)?;
             retrieve(
@@ -698,7 +711,10 @@ mod tests {
                 valid[6] = 192;
             }
             let batch = decode_case(&valid, scratch.path()).unwrap();
-            assert_eq!(batch.dataset.variable, name);
+            assert_eq!(
+                batch.dataset.variable,
+                super::super::variable(name).unwrap()
+            );
             assert_eq!(batch.dataset.units, units);
             assert!(
                 batch
@@ -737,7 +753,10 @@ mod tests {
         ] {
             let valid = grib2_case(parameter, (1, None), Some((8, None)), None);
             let batch = decode_case(&valid, scratch.path()).unwrap();
-            assert_eq!(batch.dataset.variable, name);
+            assert_eq!(
+                batch.dataset.variable,
+                super::super::variable(name).unwrap()
+            );
             assert_eq!(batch.dataset.units, units);
             assert!(
                 decode_case(
@@ -758,7 +777,10 @@ mod tests {
                 scratch.path(),
             )
             .unwrap();
-            assert_eq!(batch.dataset.variable, name);
+            assert_eq!(
+                batch.dataset.variable,
+                super::super::variable(name).unwrap()
+            );
             assert_eq!(batch.dataset.units, units);
             assert!(
                 decode_case(
@@ -795,7 +817,7 @@ mod tests {
             grib1[18] = 0;
             grib1[19] = 7;
             let b = decode_case(&grib1, scratch.path()).unwrap();
-            assert_eq!(b.dataset.variable, name);
+            assert_eq!(b.dataset.variable, super::super::variable(name).unwrap());
             assert_eq!(b.dataset.units, units);
             grib1[18] = 7;
             grib1[19] = 28;
@@ -808,7 +830,7 @@ mod tests {
             );
             grib2[6] = 192;
             let b = decode_case(&grib2, scratch.path()).unwrap();
-            assert_eq!(b.dataset.variable, name);
+            assert_eq!(b.dataset.variable, super::super::variable(name).unwrap());
             assert_eq!(b.dataset.units, units);
             for (first, second) in [
                 (Some(0.07), Some(0.28)),
@@ -884,7 +906,7 @@ mod tests {
                         }
                     );
                     assert_eq!(b.dataset.units, "K");
-                    assert_eq!(b.dataset.variable, if pressure { "t" } else { "t2m" });
+                    assert_eq!(b.dataset.variable, "temperature_air");
                     if pressure {
                         assert_eq!(b.block.axes[0].name, "pressure");
                         assert_eq!(
@@ -933,7 +955,7 @@ mod tests {
         })
         .unwrap();
         let b = &batches[0];
-        assert_eq!(b.dataset.variable, "tp");
+        assert_eq!(b.dataset.variable, "precipitation");
         assert_eq!(b.dataset.units, "m");
         assert_eq!(b.dataset.statistic, "accumulation");
         assert_eq!(
@@ -1016,7 +1038,10 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            assert_eq!(batches[0].dataset.variable, name);
+            assert_eq!(
+                batches[0].dataset.variable,
+                super::super::variable(name).unwrap()
+            );
         }
     }
 

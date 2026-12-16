@@ -7,7 +7,7 @@ Fetch downloads native release ZIP archives, reads their TXT members directly, a
 ```sh
 cargo run -- fetch --source camels-br --collection runs/camels-br \
   --stations 10500000 --start 1980-01-01 --end 1980-12-31 \
-  --variables p_cpc,p_era5land,simulated_streamflow_m3s
+  --variables precipitation,discharge_simulated
 cargo run -- import --source camels-br --collection runs/camels-br \
   --file runs/downloads/05_CAMELS_BR_precipitation.zip \
   --start 1980-01-01 --end 1980-12-31
@@ -15,7 +15,7 @@ cargo run -- import --source camels-br --collection runs/camels-br \
 
 Import accepts a native station TXT, a native ZIP, or a directory containing these and native `.gpkg` files. To attach station metadata during import, place the gauge-location ZIP or extracted GeoPackages in the same input directory as the measurement files. Metadata enriches measurement datasets; metadata-only input does not create measurement datasets. Full catchment attributes and catchment boundaries are outside this route's scope.
 
-The variable names are the published column names:
+The following native columns are decoded at acquisition:
 
 | Measurement group / product | Variables | Source units |
 | --- | --- | --- |
@@ -30,7 +30,15 @@ The variable names are the published column names:
 | `soil-moisture` | `sm_surface_gleam`, `sm_rootzone_gleam`, `sm_layer1_era5land`, `sm_layer2_era5land`, `sm_layer3_era5land`, `sm_layer4_era5land` | m3/m3 |
 | `precipitation-ana-gauges` | `p_ana_gauge`, `qual_control_by_ana`, `qual_flag` | mm/day; flags dimensionless |
 
-Dataset IDs are `camels-br/{product}/{station}/{published_column}`. Products separate the all-catchment and selected-catchment discharge tables, simulated discharge, catchment meteorological estimates, and individual rain gauges. Meteorological source products remain distinct through their published column names. Rain gauge codes are independent of stream gauge codes; use their native five-to-seven-digit codes.
+Use canonical codes in requests, including `discharge`, `discharge_simulated`,
+`runoff_depth`, `quality_control`, `quality_flag`, `precipitation`,
+`evapotranspiration_actual`, `evapotranspiration_potential`,
+`evapotranspiration_reference`, `temperature_air_max`, `temperature_air_mean`,
+`temperature_air_min`, `soil_moisture_surface`, `soil_moisture_root_zone`, and
+`soil_moisture_layer_1` through `soil_moisture_layer_4`. The native column remains
+in `source_variable`. Dataset IDs append the native source product when several
+columns in one group share a canonical code. Rain gauges retain their native
+station codes.
 
 All release measurement labels are daily calendar dates. The importer stores `CalendarDate` without assigning a timezone or observation-day boundary. Source `nan` becomes a missing measurement; negative, zero, fractional, and flagged values retain their native numeric values. Quality columns are stored as published and never applied to mask measurements. The route does not recompute published millimeter discharge, combine products, normalize units, round values, resample, or derive rainfall or flow. Batches contain at most 366 dates per series. Tables must have valid, strictly increasing dates and finite numeric measurements or `nan`.
 

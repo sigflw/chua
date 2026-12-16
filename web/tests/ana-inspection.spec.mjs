@@ -214,7 +214,7 @@ test("ANA level and flow plots use spot gaugings and shared dates", async ({
       name: "Variable",
       exact: true,
     });
-    await variable.selectOption("level");
+    await variable.selectOption("water_level");
     await expect(panel.getByText("74100000", { exact: true })).toBeVisible();
     await expect(
       panel.getByRole("combobox", { name: "ANA station" }),
@@ -242,7 +242,7 @@ test("ANA level and flow plots use spot gaugings and shared dates", async ({
       });
     await expect(page.locator("#gauging-key")).toBeVisible();
     await expect.poll(orangePixels).toBe(true);
-    await variable.selectOption("flow");
+    await variable.selectOption("discharge");
     await expect(page.locator("#readout")).toContainText("m3/s");
     await expect(page.locator("#gauging-key")).toBeVisible();
     await expect.poll(orangePixels).toBe(true);

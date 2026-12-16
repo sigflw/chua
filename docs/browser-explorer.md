@@ -17,7 +17,7 @@ and indexed NetCDF artifacts under a private session URL on `127.0.0.1`.
 The browser reads grid files in bounded slices through byte-range requests.
 The map and readers are bundled, and collection data stays on your computer.
 Any provider stored in the collection is available for browsing. Dataset
-options show the stored variable name or code, provider, route and station
+options show the stored canonical variable code, provider, route and station
 code or grid reference, with variant details where available.
 Use the [API and CLI acquisition commands](regional-acquisition.md) to retrieve
 data, and [temporal normalization](time.md#temporal-normalization) for normalization and export.

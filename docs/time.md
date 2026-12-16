@@ -39,7 +39,7 @@ use chua::{
 
 # fn main() -> anyhow::Result<()> {
 let collection = Collection::open("runs/flat-example")?;
-let dataset = collection.dataset("inmet/automatic/A001/rain")?;
+let dataset = collection.dataset("inmet/automatic/A001/precipitation")?;
 let mut options = AlignmentOptions::new("America/Sao_Paulo".parse()?);
 options.selection = TimeSelection {
     start: Some("2024-12-31T21:00:00-03:00".parse()?),
@@ -137,7 +137,7 @@ let mut options = TemporalOptions::new(
 options.target_timezone = "America/Sao_Paulo".parse()?;
 visit_normalized(
     &collection,
-    &["inmet/automatic/A001/rain".into()],
+    &["inmet/automatic/A001/precipitation".into()],
     &Selection::default(),
     &options,
     |normalized| {
@@ -223,7 +223,7 @@ under a shared collection read lease and must not write to that same collection.
 
 ```sh
 chua normalize --collection runs/flat-example \
-  --dataset inmet/automatic/A001/rain --method sum \
+  --dataset inmet/automatic/A001/precipitation --method sum \
   --start 2025-01-01T00:00:00Z --end 2025-01-01T03:00:00Z \
   --step 1h --timezone America/Sao_Paulo --output runs/hourly.csv
 ```

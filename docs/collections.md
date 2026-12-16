@@ -8,7 +8,7 @@ collection/
   .write.lock
   data/
     inmet-automatic/
-      rain--A001--2025-01-01T000000Z--2025-01-01T010000Z.nc
+      precipitation--A001--2025-01-01T000000Z--2025-01-01T010000Z.nc
 ```
 
 The registry uses these tables:
@@ -24,6 +24,14 @@ Stations are keyed by provider and original text code, preserving leading zeroes
 Dataset discovery uses ordinary indexed provider/product/station/variable columns.
 Coordinates and sample arrays remain in NetCDF. No complete dataset definition
 is serialized into a registry text column.
+
+Acquisition maps source fields to the canonical variable codes used by
+`--variables`, the registry, filenames and the dashboard. Examples include
+`precipitation`, `discharge`, `water_level`, `temperature_air` and
+`temperature_surface`. Units, statistics, source identifiers and axes retain
+the distinction between products, levels, rates and accumulations. Cadence is
+recorded at acquisition when the source declares it. Missing cadence stays
+unknown. Import the source files into a fresh collection to use these codes.
 
 A collection with imported [ANA station inspection records](ana-inspection.md)
 also contains `ana-inspection.sqlite`. Keep this file alongside
@@ -74,7 +82,7 @@ let collection = Collection::open("runs/flat-example")?;
 let datasets = collection.find(&Filter {
     provider: Some("inmet"),
     station: Some("A001"),
-    variable: Some("rain"),
+    variable: Some("precipitation"),
     ..Default::default()
 })?;
 let data = collection.read(&datasets[0].dataset.id, &Selection {

@@ -27,7 +27,7 @@ test("open a native collection, navigate spatial and temporal coverage, and read
   await (await chooser).setFiles(join(dir, "collection"));
   const picker = page.getByRole("combobox", { name: "Dataset", exact: true });
   await expect(picker.locator("option")).toHaveCount(inventory.length);
-  const station = "inmet/automatic/A001/rain";
+  const station = "inmet/automatic/A001/precipitation";
   await picker.selectOption(station);
   await expect(page.locator("#readout")).toContainText(
     exports[station].split("\n")[1].split(",")[0],
@@ -41,7 +41,7 @@ test("open a native collection, navigate spatial and temporal coverage, and read
     "title",
     /8760 expected/,
   );
-  await picker.selectOption("inmet/automatic/A001/global_radiation");
+  await picker.selectOption("inmet/automatic/A001/radiation_solar_surface_downward");
   await expect(page.locator("#readout")).toContainText("Missing");
   await expect(page.locator("td").first()).toHaveText("0.0%");
   await page
