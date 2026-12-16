@@ -1,16 +1,32 @@
 use anyhow::{Context, Result, bail, ensure};
 use chua::store::Collection;
 use clap::Args;
+use futures_util::StreamExt;
+use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Bytes, Frame, Incoming},
+    header::{
+        ACCEPT_RANGES, ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST,
+        HeaderValue, ORIGIN, RANGE, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+    },
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::TokioIo;
 use percent_encoding::percent_decode_str;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, DatabaseName, OpenFlags};
 use std::{
+    convert::Infallible,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::{self, Seek, SeekFrom},
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+use tokio::{io::AsyncReadExt, net::TcpListener};
+use tokio_util::io::ReaderStream;
 
 #[derive(Args)]
 pub(super) struct Options {
@@ -28,48 +44,72 @@ pub(super) struct Options {
 }
 impl Options {
     pub fn run(self) -> Result<()> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(self.serve())
+    }
+
+    async fn serve(self) -> Result<()> {
         let root = self
             .collection
             .canonicalize()
             .context("open collection folder")?;
         Collection::open(&root)?;
         let assets = asset_directory(self.assets)?;
-        let server = Server::http(("127.0.0.1", self.port))
-            .map_err(|e| anyhow::anyhow!("start dashboard: {e}"))?;
-        let host = server.server_addr().to_string();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, self.port))
+            .await
+            .context("start dashboard")?;
+        let host = listener.local_addr()?.to_string();
         let mut bytes = [0; 32];
         SystemRandom::new()
             .fill(&mut bytes)
             .map_err(|_| anyhow::anyhow!("generate dashboard session URL"))?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let site = Site {
+        let origin = format!("http://{host}");
+        let url = format!("{origin}/{token}/index.html#collection");
+        let site = Arc::new(Site {
             root,
             assets,
-            host: host.clone(),
+            host,
+            origin,
             prefix: format!("/{token}/"),
-        };
-        let url = format!("http://{host}/{token}/index.html#collection");
+        });
         println!("{url}");
         println!("Press Ctrl+C to stop the dashboard.");
-        // Requests must be served before the browser starts loading its assets.
-        let server = Arc::new(server);
-        let site = Arc::new(site);
-        for _ in 0..4 {
-            let server = Arc::clone(&server);
-            let site = Arc::clone(&site);
-            std::thread::spawn(move || {
-                for request in server.incoming_requests() {
-                    site.respond(request);
+        if !self.no_open {
+            tokio::task::spawn_blocking(move || {
+                if let Err(error) = webbrowser::open(&url) {
+                    eprintln!("Could not open the browser ({error}). Open the URL above.");
                 }
             });
         }
-        if !self.no_open
-            && let Err(error) = webbrowser::open(&url)
-        {
-            eprintln!("Could not open the browser ({error}). Open the URL above.");
-        }
         loop {
-            std::thread::park();
+            let (stream, _) = listener
+                .accept()
+                .await
+                .context("accept dashboard connection")?;
+            let site = Arc::clone(&site);
+            // Idle keep-alive connections must not hold up other browser connections.
+            tokio::spawn(async move {
+                let service = service_fn(move |request| {
+                    let site = Arc::clone(&site);
+                    async move {
+                        let response = tokio::task::spawn_blocking(move || site.respond(&request))
+                            .await
+                            .unwrap_or_else(|_| {
+                                text_response(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "Dashboard request failed.",
+                                )
+                            });
+                        Ok::<_, Infallible>(response)
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
         }
     }
 }
@@ -105,58 +145,70 @@ struct Site {
     root: PathBuf,
     assets: PathBuf,
     host: String,
+    origin: String,
     prefix: String,
 }
-type Body = Box<dyn Read + Send>;
+type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Response<Body>;
 
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name, value).expect("valid HTTP header")
+fn full(data: Bytes) -> Body {
+    Full::new(data)
+        .map_err(|never| match never {})
+        .boxed_unsync()
 }
-fn text_response(code: u16, message: &str) -> Reply {
-    Response::from_string(message)
-        .with_status_code(StatusCode(code))
-        .boxed()
+fn payload_response(code: StatusCode, mime: &'static str, data: impl Into<Bytes>) -> Reply {
+    let data = data.into();
+    Response::builder()
+        .status(code)
+        .header(CONTENT_TYPE, mime)
+        .header(CONTENT_LENGTH, data.len())
+        .body(full(data))
+        .expect("valid payload response")
 }
-fn request_header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
-    request
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv(name))
-        .map(|h| h.value.as_str())
+fn text_response(code: StatusCode, message: &'static str) -> Reply {
+    payload_response(code, "text/plain; charset=utf-8", message)
 }
 impl Site {
-    fn respond(&self, request: Request) {
-        let response = match self.response(&request) {
+    fn respond(&self, request: &Request<Incoming>) -> Reply {
+        let mut response = match self.response(request) {
             Ok(response) => response,
             Err(_) => text_response(
-                404,
+                StatusCode::NOT_FOUND,
                 "File unavailable. Refresh after collection writes finish.",
             ),
         };
-        let response = response
-            .with_header(header("Cache-Control", "no-store"))
-            .with_header(header("Referrer-Policy", "no-referrer"))
-            .with_header(header("X-Content-Type-Options", "nosniff"));
-        // Switching collections or closing the browser can end a response early.
-        let _ = request.respond(response);
+        let headers = response.headers_mut();
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        if request.method() == Method::HEAD {
+            *response.body_mut() = full(Bytes::new());
+        }
+        response
     }
 
-    fn response(&self, request: &Request) -> Result<Reply> {
-        if request_header(request, "Host") != Some(self.host.as_str())
-            || request_header(request, "Origin")
-                .is_some_and(|origin| origin != format!("http://{}", self.host))
+    fn response(&self, request: &Request<Incoming>) -> Result<Reply> {
+        if request
+            .headers()
+            .get(HOST)
+            .is_none_or(|host| host != self.host.as_str())
+            || request
+                .headers()
+                .get(ORIGIN)
+                .is_some_and(|origin| origin != self.origin.as_str())
         {
-            return Ok(text_response(403, "Forbidden"));
+            return Ok(text_response(StatusCode::FORBIDDEN, "Forbidden"));
         }
-        if !matches!(request.method(), Method::Get | Method::Head) {
-            return Ok(
-                text_response(405, "Use GET or HEAD").with_header(header("Allow", "GET, HEAD"))
-            );
+        if !matches!(*request.method(), Method::GET | Method::HEAD) {
+            let mut response = text_response(StatusCode::METHOD_NOT_ALLOWED, "Use GET or HEAD");
+            response
+                .headers_mut()
+                .insert(ALLOW, HeaderValue::from_static("GET, HEAD"));
+            return Ok(response);
         }
-        let url = request.url().split('?').next().unwrap_or("");
+        let url = request.uri().path();
         let Some(relative) = url.strip_prefix(&self.prefix) else {
-            return Ok(text_response(404, "Not found"));
+            return Ok(text_response(StatusCode::NOT_FOUND, "Not found"));
         };
         let relative = percent_decode_str(relative).decode_utf8()?;
         ensure!(
@@ -175,7 +227,7 @@ impl Site {
         }
     }
 
-    fn collection_response(&self, request: &Request, name: &str) -> Result<Reply> {
+    fn collection_response(&self, request: &Request<Incoming>, name: &str) -> Result<Reply> {
         let lock = File::open(self.root.join(".write.lock"))?;
         lock.lock_shared()?;
         let path = self.root.join(name).canonicalize()?;
@@ -184,9 +236,11 @@ impl Site {
             let source = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let snapshot = tempfile::NamedTempFile::new()?;
             source.backup(DatabaseName::Main, snapshot.path(), None)?;
-            return Ok(Response::from_data(fs::read(snapshot.path())?)
-                .with_header(header("Content-Type", "application/octet-stream"))
-                .boxed());
+            return Ok(payload_response(
+                StatusCode::OK,
+                "application/octet-stream",
+                fs::read(snapshot.path())?,
+            ));
         }
         ensure!(
             name.starts_with("data/") && path.extension().is_some_and(|ext| ext == "nc"),
@@ -225,7 +279,7 @@ fn byte_range(value: &str, length: u64) -> Option<(u64, u64)> {
     (start <= end && start < length).then_some((start, end.min(length - 1)))
 }
 
-fn file_response(request: &Request, path: &Path) -> Result<Reply> {
+fn file_response(request: &Request<Incoming>, path: &Path) -> Result<Reply> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     let mime = match path.extension().and_then(|ext| ext.to_str()) {
@@ -236,35 +290,32 @@ fn file_response(request: &Request, path: &Path) -> Result<Reply> {
         Some("wasm") => "application/wasm",
         _ => "application/octet-stream",
     };
-    let response = if let Some(value) = request_header(request, "Range") {
-        let Some((start, end)) = byte_range(value, length) else {
-            return Ok(text_response(416, "Unsatisfiable range")
-                .with_header(header("Content-Range", &format!("bytes */{length}"))));
+    let mut response = Response::builder()
+        .header(CONTENT_TYPE, mime)
+        .header(ACCEPT_RANGES, "bytes");
+    let count = if let Some(value) = request.headers().get(RANGE) {
+        let Some((start, end)) = value.to_str().ok().and_then(|v| byte_range(v, length)) else {
+            let mut unsatisfiable =
+                text_response(StatusCode::RANGE_NOT_SATISFIABLE, "Unsatisfiable range");
+            unsatisfiable
+                .headers_mut()
+                .insert(CONTENT_RANGE, format!("bytes */{length}").parse()?);
+            return Ok(unsatisfiable);
         };
         file.seek(SeekFrom::Start(start))?;
-        let count = usize::try_from(end - start + 1)?;
-        Response::new(
-            StatusCode(206),
-            vec![header(
-                "Content-Range",
-                &format!("bytes {start}-{end}/{length}"),
-            )],
-            Box::new(file.take(count as u64)) as Body,
-            Some(count),
-            None,
-        )
+        response = response
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(CONTENT_RANGE, format!("bytes {start}-{end}/{length}"));
+        end - start + 1
     } else {
-        Response::new(
-            StatusCode(200),
-            vec![],
-            Box::new(file) as Body,
-            Some(usize::try_from(length)?),
-            None,
-        )
+        length
     };
+    // The open file handle and byte limit remain valid after dropping the writer lock.
+    let file = tokio::fs::File::from_std(file);
+    let stream = ReaderStream::new(file.take(count)).map(|chunk| chunk.map(Frame::data));
     Ok(response
-        .with_header(header("Content-Type", mime))
-        .with_header(header("Accept-Ranges", "bytes")))
+        .header(CONTENT_LENGTH, count)
+        .body(StreamBody::new(stream).boxed_unsync())?)
 }
 
 #[cfg(test)]

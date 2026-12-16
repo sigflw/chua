@@ -9,6 +9,8 @@ use std::{
     io::{BufRead, BufReader},
     path::Path,
     process::{Child, Command, Stdio},
+    sync::Barrier,
+    thread,
     time::Duration,
 };
 
@@ -68,6 +70,30 @@ fn cli_serves_only_the_selected_collection_and_committed_registry() {
     assert!(line.starts_with("http://127.0.0.1:"), "{line}");
     let index = line.trim().split('#').next().unwrap();
     let base = index.strip_suffix("index.html").unwrap();
+    // Browsers load several assets in parallel and keep those connections alive.
+    let wasm = format!("{base}chua_bg.wasm");
+    let resources = [(index, "<html>dashboard</html>"), (wasm.as_str(), "wasm")];
+    let clients: Vec<_> = (0..16)
+        .map(|_| {
+            Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap()
+        })
+        .collect();
+    let start = Barrier::new(clients.len());
+    thread::scope(|scope| {
+        for (i, client) in clients.iter().enumerate() {
+            let (url, expected) = resources[i % resources.len()];
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                let response = client.get(url).send().unwrap().error_for_status().unwrap();
+                assert_eq!(response.text().unwrap(), expected);
+            });
+        }
+    });
+    drop(clients);
     let client = Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
