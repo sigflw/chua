@@ -52,8 +52,9 @@ test("CLI dashboard opens its collection and reads station and grid selections l
       )
         external.push(request.url());
     });
-    await page.context().route((url) => url.origin !== origin, (route) =>
-      route.abort(),
+    await page.context().route(
+      (url) => url.origin !== origin,
+      (route) => route.abort(),
     );
     await page.goto(url);
     const picker = page.getByRole("combobox", { name: "Dataset", exact: true });
