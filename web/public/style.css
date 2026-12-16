@@ -280,3 +280,67 @@ td:focus-visible {
   background: linear-gradient(90deg, hsl(170 43% 95%), hsl(170 43% 27%));
   border-radius: 2px;
 }
+
+#ana-inspection > h2 {
+  padding: 14px 16px 0;
+}
+#ana-inspection > p {
+  margin-bottom: 4px;
+}
+#ana-inspection > div {
+  padding: 0 16px 14px;
+}
+#ana-inspection > label,
+#ana-inspection label {
+  display: block;
+  max-width: 420px;
+  margin: 0 16px 12px;
+}
+#ana-inspection > div label {
+  margin-left: 0;
+}
+.ana-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 14px;
+}
+.ana-tabs [aria-pressed="true"] {
+  background: #116c60;
+  color: white;
+  border-color: #116c60;
+}
+#ana-inspection .table-scroll {
+  max-height: min(60vh, 560px);
+}
+#ana-inspection th {
+  position: sticky;
+  top: 0;
+  background: #f8faf6;
+}
+#ana-inspection td {
+  text-align: left;
+  vertical-align: top;
+}
+#ana-inspection dl {
+  min-width: 145px;
+}
+#ana-inspection dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 420px;
+}
+#ana-inspection .ana-plot {
+  display: block;
+  width: 100%;
+  height: 246px;
+}
+
+.ana-curve-key::before {
+  content: "";
+  display: inline-block;
+  width: 12px;
+  height: 2px;
+  margin: 0 5px 3px 0;
+  background: var(--curve-color);
+}

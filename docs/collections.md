@@ -25,6 +25,14 @@ Dataset discovery uses ordinary indexed provider/product/station/variable column
 Coordinates and sample arrays remain in NetCDF. No complete dataset definition
 is serialized into a registry text column.
 
+A collection with imported [ANA station inspection records](ana-inspection.md)
+also contains `ana-inspection.sqlite`. Keep this file alongside
+`registry.sqlite` and `data/` when moving or backing up the collection, and
+finish active writes before copying it. The inspection file is optional.
+Existing schema-3 collections open and can accept an inspection import.
+`Collection::ana_inspection` reads a station's records by native source date,
+and `Collection::ana_survey_points` reads an individual profile's points.
+
 Directories follow the existing semantic dataset-ID components, including
 measurement-method/consistency qualifiers or forecast cycle/accumulation/crop
 qualifiers. Source time range filenames retain fractional precision and offsets,

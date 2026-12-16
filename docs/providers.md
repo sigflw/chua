@@ -92,7 +92,8 @@ cargo run -- import --source ecmwf \
 Retained BNDMET JSON import requires exactly one `--variables` selection. ANA
 conventional CSV names must identify Chuvas, Cotas or Vazoes; ZIPs may contain
 those products together. Other recognized ANA products are skipped with a
-warning, and archives containing no supported product fail.
+warning, and archives containing no supported product fail. Extracted ANA
+inspection tables have a separate [retained CSV command](ana-inspection.md).
 
 Serial request windows are bounded: ANA XML/BNDMET use 30-day windows,
 HidroWeb telemetry uses 365-day windows with one-day remote padding, ONS uses

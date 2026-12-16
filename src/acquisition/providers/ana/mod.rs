@@ -1,5 +1,6 @@
 pub mod conventional;
 mod hidroweb;
+pub mod inspection;
 pub mod telemetry_json;
 pub mod telemetry_xml;
 pub(crate) fn validate_stations(request: &crate::acquisition::Request) -> anyhow::Result<()> {

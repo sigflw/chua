@@ -1,4 +1,5 @@
 //! Provider data organized as a small SQLite index and sliceable NetCDF files.
+pub mod ana;
 mod export;
 mod inspection;
 mod naming;

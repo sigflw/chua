@@ -1,3 +1,4 @@
+mod ana;
 mod dashboard;
 mod normalize;
 use anyhow::{Context, Result, ensure};
@@ -34,6 +35,8 @@ enum Command {
         #[arg(long)]
         file: PathBuf,
     },
+    /// Import retained ANA spot gaugings, rating curves and cross-section surveys.
+    ImportAnaInspection(ana::Options),
     /// List indexed datasets and their source time ranges.
     #[command(alias = "status")]
     List {
@@ -416,6 +419,7 @@ fn report_acquisition(
 pub fn run() -> Result<()> {
     match Cli::parse().command {
         Command::Dashboard(options) => options.run()?,
+        Command::ImportAnaInspection(options) => options.run()?,
         Command::Normalize(options) => options.run()?,
         Command::Init(location) => {
             Collection::create(&location.collection)?;

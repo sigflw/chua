@@ -1,0 +1,3 @@
+RegistroID,EstacaoCodigo,NivelConsistencia,Data,Hora,NumLevantamento,TipoSecao,NumVerticais,DistanciaPIPF,Observacoes
+2084.0,74100000,1,2010-04-21 00:00:00.000,,55,1,4,796.0,"Subset of the published verticals"
+2085.0,74100000,1,2011-02-09 00:00:00.000,1900-01-01 16:45:40.125,56,1,49,782.0,

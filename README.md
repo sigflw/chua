@@ -23,6 +23,8 @@ The [Dioxus dashboard](docs/browser-explorer.md) maps stations and grid footprin
 displays grid frames and station, cell and area-weighted rectangle series over
 a shared date window, and shows monthly and annual coverage.
 Acquisition and normalization use the Rust API and CLI.
+Import [ANA station inspection records](docs/ana-inspection.md) to view spot
+gaugings, published rating curves and cross sections in the dashboard.
 
 ## Use a collection
 

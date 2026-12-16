@@ -7,9 +7,10 @@ Implemented sources are `ana-conventional` (HidroWeb CSV), `ana-telemetry`
 Conventional imports read daily fields from Chuvas, Cotas and Vazoes. Provider
 consistency level, measurement type/method, daily mode and source hour separate
 datasets with different meanings. Rain dates remain dates; source hours remain
-wall-clock labels. Recognized climate, summary, sediment, water-quality,
-rating-curve and cross-section files are skipped with a warning. No observations
-from those files are imported.
+wall-clock labels. Daily acquisition skips other recognized products with a warning.
+`chua import-ana-inspection` can import retained gaugings, published rating
+segments and cross-section surveys and points. See the formats and live
+archive verification in [ANA station inspection](ana-inspection.md).
 
 Telemetry JSON maps public station codes to the catalog's internal IDs and
 validates returned station identity. Values and timestamps are retained as
