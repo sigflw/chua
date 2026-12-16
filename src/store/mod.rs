@@ -2,6 +2,7 @@
 pub mod ana;
 mod export;
 mod inspection;
+mod migration;
 mod naming;
 mod netcdf;
 mod ordered;
@@ -11,7 +12,7 @@ pub mod time;
 pub use time::{DayLabel, ObservationDay, TimeBasis, Timezone};
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -219,6 +220,7 @@ pub struct Filter<'a> {
 pub struct Collection {
     root: PathBuf,
     db: Connection,
+    legacy: bool,
 }
 
 struct Chunk {
@@ -231,6 +233,7 @@ struct PendingWrites {
     installed: Vec<PathBuf>,
     superseded: Vec<PathBuf>,
     directories: std::collections::BTreeSet<PathBuf>,
+    names: naming::ArtifactNames,
 }
 
 fn create_directories(
@@ -282,6 +285,7 @@ impl Collection {
         Ok(Self {
             root: root.to_path_buf(),
             db,
+            legacy: false,
         })
     }
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
@@ -297,14 +301,16 @@ impl Collection {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
         };
         let db = Connection::open_with_flags(root.join("registry.sqlite"), flags)?;
+        let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
         ensure!(
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 3,
+            matches!(version, 3 | 4),
             "unsupported collection schema; create a fresh collection and re-import provider files"
         );
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
             root: root.to_path_buf(),
             db,
+            legacy: version == 3,
         })
     }
     pub fn root(&self) -> &Path {
@@ -442,14 +448,7 @@ impl Collection {
                 "nonfinite station coordinate"
             );
         }
-        let existing: Option<String> = self
-            .db
-            .query_row(
-                "SELECT directory FROM dataset WHERE id=?1",
-                [&dataset.id],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let existing = registry::layout(&self.db, &dataset.id, self.legacy)?;
         let mut definition = dataset.clone();
         if let Some(incoming) = &mut definition.station
             && let Some(mut known) =
@@ -458,7 +457,7 @@ impl Collection {
             known.merge(incoming);
             *incoming = known;
         }
-        let directory = if let Some(directory) = existing {
+        let layout = if let Some(layout) = existing {
             let mut old = self.dataset(&dataset.id)?;
             let same_station = old.station.as_ref().map(|s| (&s.provider, &s.code))
                 == dataset.station.as_ref().map(|s| (&s.provider, &s.code));
@@ -484,13 +483,15 @@ impl Collection {
             }
             attributes.extend(incoming);
             definition.attributes = attributes;
-            directory
-        } else {
+            layout
+        } else if self.legacy {
             let mut query = self.db.prepare("SELECT directory FROM dataset")?;
             let reserved = query
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
-            naming::directory(&self.root, &dataset.id, &reserved)?
+            naming::Layout::Legacy(naming::directory(&self.root, &dataset.id, &reserved)?)
+        } else {
+            naming::flat(&self.db, &definition, &block.axes)?
         };
         let ticks = block.ticks(&dataset.time_basis)?;
         let chunks = self.chunks(&dataset.id, ticks[0], *ticks.last().unwrap())?;
@@ -523,7 +524,7 @@ impl Collection {
         let rows: Vec<_> = rows.into_values().collect();
         let root = self.root.clone();
         let tx = &self.db;
-        registry::write_dataset(tx, &definition, &directory)?;
+        registry::write_dataset(tx, &definition, &layout)?;
 
         for c in &chunks {
             tx.execute("DELETE FROM artifact WHERE id=?1", [c.id])?;
@@ -534,13 +535,15 @@ impl Collection {
                 axes: block.axes.clone(),
                 values: part.iter().flat_map(|r| r.1.iter().copied()).collect(),
             };
-            let directory_path = root.join(&directory);
+            let file =
+                pending
+                    .names
+                    .next(&root, &layout, &new.times[0], new.times.last().unwrap())?;
+            let directory_path = root.join(layout.directory());
             create_directories(&directory_path, &mut pending.directories)?;
             let tmp = tempfile::NamedTempFile::new_in(&directory_path)?;
             netcdf::write(tmp.path(), &definition, &new)?;
             tmp.as_file().sync_all()?;
-            let file =
-                naming::artifact(&root, &directory, &new.times[0], new.times.last().unwrap())?;
             let path = root.join(&file);
             tmp.persist_noclobber(&path)?;
             pending.installed.push(path);

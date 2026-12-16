@@ -63,6 +63,10 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     const end = page.getByLabel("End date");
     const year = page.getByRole("combobox", { name: "Year", exact: true });
     await expect(picker.locator("option")).toHaveCount(inventory.length);
+    await expect(picker.locator('option[value="inmet/automatic/A001/rain"]'))
+      .toHaveText(/Precipitation \/ inmet \/ automatic \/ A001 \(BRASILIA\)/);
+    await expect(picker.locator("option").filter({ hasText: /ecmwf.*grid-\d+x\d+-[a-f0-9]{16}/ }).first())
+      .toBeAttached();
     await search.fill("bras");
     await expect(picker.locator("option")).toHaveCount(2);
     await expect(picker.locator("option").first()).toContainText("BRASILIA");

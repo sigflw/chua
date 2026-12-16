@@ -4,9 +4,8 @@ CHUA retrieves provider data into a collection of NetCDF artifacts, indexed by
 `registry.sqlite`. Rust consumers can discover datasets, append observations,
 read time and spatial slices, compute summaries, normalize temporal data on
 demand, and export selections as CSV.
-The CLI uses the same library. Artifacts are organized by semantic dataset ID,
-for example `data/inmet/automatic/A001/rain/2025-01-01T000000Z--2025-01-01T010000Z.nc`.
-Published names contain no random suffix or checksum.
+The CLI uses the same library. New collections group files by provider and
+route, for example `data/inmet-automatic/rain--A001--2025-01-01T000000Z--2025-01-01T010000Z.nc`.
 
 Source values and time labels are retained. Acquisition does not shift data
 into an operation timezone, aggregate observations into hourly bins, round water
@@ -141,11 +140,12 @@ Model workflows, operational corrections, run management and integration of
 `mgb-ops` callers remain outside this library. The sibling `mgb-ops` checkout
 has not been changed.
 
-Use a new collection. Registry schema 3 stores typed station and time metadata
-and individual dataset fields in relational tables. Schema 1/2 collections and previous
-observation SQLite databases are rejected with re-import guidance; they are not
-migrated or rewritten. `scratch/history.sqlite` remains a read-only reference. Repository
-examples, downloaded files and diagnostic outputs belong under ignored `runs/`.
+New collections use registry schema 4. Schema-3 collections remain readable
+and writable. Use `chua migrate-layout` to copy an existing schema-3
+collection into the [flat layout](docs/collections.md#copy-an-existing-collection-to-the-flat-layout).
+Schema 1 and 2 collections and previous observation databases require re-import.
+`scratch/history.sqlite` remains a read-only reference. Repository examples,
+downloads and diagnostic outputs belong under ignored `runs/`.
 
 ```sh
 cargo build --locked

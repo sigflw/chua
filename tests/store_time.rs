@@ -142,12 +142,7 @@ fn registry_and_netcdf_roundtrip_time_declarations_without_fake_utc_coordinates(
         c.append(&d, &b).unwrap();
         assert_eq!(c.dataset(id).unwrap(), d);
         assert_eq!(c.read(id, &Selection::default()).unwrap(), b);
-        let path = std::fs::read_dir(dir.path().join("data").join(id))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+        let path = dir.path().join(&c.files(Some(id)).unwrap()[0].path);
         let file = rust_hdf5::H5File::open(path).unwrap();
         let embedded: Dataset =
             serde_json::from_str(&file.attr("dataset").unwrap().read_string().unwrap()).unwrap();

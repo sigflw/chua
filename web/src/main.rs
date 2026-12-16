@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::prelude::*;
 
+#[path = "../../src/dataset_labels.rs"]
+mod dataset_labels;
 #[path = "../../src/analysis/declared.rs"]
 mod declared;
 
@@ -38,6 +40,7 @@ struct Dataset {
     units: String,
     code: Option<String>,
     name: Option<String>,
+    grid_reference: Option<String>,
     time_kind: String,
     timezone_name: Option<String>,
     utc_offset_seconds: Option<i32>,
@@ -48,6 +51,52 @@ struct Dataset {
     attributes: BTreeMap<String, String>,
 }
 impl Dataset {
+    fn display_label(&self) -> String {
+        let (provider, route) = dataset_labels::source(&self.provider, &self.product);
+        let variable = self
+            .attributes
+            .get("source_long_name")
+            .map(|name| name.trim_matches('"'))
+            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("unknown"))
+            .unwrap_or(match self.variable.as_str() {
+                "flow" => "River discharge",
+                "level" => "Water level",
+                "rain" | "rain_mm" | "precipitation" => "Precipitation",
+                "air_temperature" | "t2m" => "Air temperature",
+                _ => &self.variable,
+            });
+        let spatial = match (&self.code, &self.name) {
+            (Some(code), Some(name)) => format!("{code} ({name})"),
+            (Some(code), None) => code.clone(),
+            _ => self.grid_reference.clone().unwrap_or_else(|| "Grid".into()),
+        };
+        let mut qualifiers = dataset_labels::qualifiers(&self.product, &self.attributes);
+        for axis in self
+            .levels
+            .iter()
+            .filter(|axis| axis.units.eq_ignore_ascii_case("hPa"))
+        {
+            let levels = if axis.values.len() > 3 {
+                format!(
+                    "{}–{} hPa ({} levels)",
+                    axis.values[0],
+                    axis.values[axis.values.len() - 1],
+                    axis.values.len()
+                )
+            } else {
+                let values: Vec<_> = axis.values.iter().map(ToString::to_string).collect();
+                format!("{} hPa", values.join(", "))
+            };
+            qualifiers.push(levels);
+        }
+        let suffix = if qualifiers.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", qualifiers.join(", "))
+        };
+        format!("{variable} / {provider} / {route} / {spatial}{suffix}")
+    }
+
     fn cadence(&self) -> Option<u32> {
         declared::seconds(
             &self.provider,
@@ -351,11 +400,7 @@ fn App() -> Element {
                         for d in &visible {
                             option {
                                 value: "{d.id}",
-                                if let Some(name) = &d.name {
-                                    "{name} · {d.id}"
-                                } else {
-                                    "{d.id}"
-                                }
+                                {d.display_label()}
                             }
                         }
                     }

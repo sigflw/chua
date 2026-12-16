@@ -1,3 +1,4 @@
+use super::naming::Layout;
 use crate::store::{Dataset, DayLabel, Station, TimeBasis, Timezone};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -21,10 +22,43 @@ pub(super) fn dataset(db: &Connection, id: &str) -> Result<Dataset> {
     Ok(dataset)
 }
 
-pub(super) fn write_dataset(db: &Connection, d: &Dataset, directory: &str) -> Result<()> {
-    if let Some(s) = &d.station {
-        db.execute("INSERT INTO station VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+pub(super) fn layout(db: &Connection, id: &str, legacy: bool) -> Result<Option<Layout>> {
+    if legacy {
+        return Ok(db
+            .query_row("SELECT directory FROM dataset WHERE id=?1", [id], |r| {
+                Ok(Layout::Legacy(r.get(0)?))
+            })
+            .optional()?);
+    }
+    let row: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT file_stem,grid_reference FROM dataset WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    row.map(|(stem, grid)| {
+        anyhow::ensure!(
+            stem.starts_with("data/")
+                && stem.split('/').count() == 3
+                && stem.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                && !stem.contains(['\\', ':', '\0']),
+            "invalid dataset artifact stem"
+        );
+        Ok(Layout::Flat { stem, grid })
+    })
+    .transpose()
+}
+
+pub(super) fn write_station(db: &Connection, s: &Station) -> Result<()> {
+    db.execute("INSERT INTO station VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
             ON CONFLICT(provider,code) DO UPDATE SET name=coalesce(excluded.name,station.name),municipality=coalesce(excluded.municipality,station.municipality),region=coalesce(excluded.region,station.region),uf=coalesce(excluded.uf,station.uf),latitude=coalesce(excluded.latitude,station.latitude),longitude=coalesce(excluded.longitude,station.longitude),elevation_m=coalesce(excluded.elevation_m,station.elevation_m),founded_on=coalesce(excluded.founded_on,station.founded_on)",params![s.provider,s.code,s.name,s.municipality,s.region,s.uf,s.latitude,s.longitude,s.elevation_m,s.founded_on])?;
+    Ok(())
+}
+
+pub(super) fn write_dataset(db: &Connection, d: &Dataset, layout: &Layout) -> Result<()> {
+    if let Some(s) = &d.station {
+        write_station(db, s)?;
     }
     let (offset, name) = match d.time_basis.timezone() {
         Some(Timezone::FixedOffset(seconds)) => (Some(*seconds), None),
@@ -35,27 +69,39 @@ pub(super) fn write_dataset(db: &Connection, d: &Dataset, directory: &str) -> Re
         TimeBasis::CalendarDate { observation_day } => observation_day.as_ref(),
         _ => None,
     };
-    db.execute(
-        "INSERT OR IGNORE INTO dataset VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-        params![
-            d.id,
-            d.provider,
-            d.product,
-            d.station.as_ref().map(|s| &s.code),
-            d.variable,
-            d.units,
-            d.statistic,
-            d.time_basis.kind(),
-            offset,
-            name,
-            day.map(|d| d.start.to_string()),
-            day.map(|d| match d.label {
-                DayLabel::StartDate => "start_date",
-                DayLabel::EndDate => "end_date",
-            }),
-            directory
-        ],
-    )?;
+    let code = d.station.as_ref().map(|s| &s.code);
+    let kind = d.time_basis.kind();
+    let day_start = day.map(|d| d.start.to_string());
+    let day_label = day.map(|d| match d.label {
+        DayLabel::StartDate => "start_date",
+        DayLabel::EndDate => "end_date",
+    });
+    let mut values: Vec<&dyn rusqlite::ToSql> = vec![
+        &d.id,
+        &d.provider,
+        &d.product,
+        &code,
+        &d.variable,
+        &d.units,
+        &d.statistic,
+        &kind,
+        &offset,
+        &name,
+        &day_start,
+        &day_label,
+    ];
+    let sql = match layout {
+        Layout::Legacy(directory) => {
+            values.push(directory);
+            "INSERT INTO dataset VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(id) DO NOTHING"
+        }
+        Layout::Flat { stem, grid } => {
+            values.extend([stem as &dyn rusqlite::ToSql, grid]);
+            "INSERT INTO dataset VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(id) DO NOTHING"
+        }
+    };
+    db.prepare_cached(sql)?
+        .execute(rusqlite::params_from_iter(values))?;
     let mut insert=db.prepare_cached("INSERT INTO dataset_attribute VALUES(?1,?2,?3) ON CONFLICT(dataset,name) DO UPDATE SET value=excluded.value")?;
     for (key, value) in &d.attributes {
         insert.execute(params![d.id, key, value])?;

@@ -100,13 +100,15 @@ async function open({ files: input, base }) {
   const db = new sql.Database(new Uint8Array(bytes));
   fs.mkdir("/artifact");
   try {
-    if (rows(db, "PRAGMA user_version")[0].user_version !== 3)
+    const version = rows(db, "PRAGMA user_version")[0].user_version;
+    if (version !== 3 && version !== 4)
       throw Error(
-        "Unsupported registry schema. Open a Chua schema-3 collection.",
+        "Unsupported registry schema. Open a Chua schema-3 or schema-4 collection.",
       );
     const list = rows(
       db,
       `SELECT d.id,d.provider,d.product,d.variable,d.units,d.time_kind,d.timezone_name,d.utc_offset_seconds,
+      ${version === 4 ? "d.grid_reference" : "NULL AS grid_reference"},
       d.station_code AS code,s.name,s.latitude,s.longitude FROM dataset d LEFT JOIN station s
       ON d.provider=s.provider AND d.station_code=s.code WHERE EXISTS (SELECT 1 FROM artifact a WHERE a.dataset=d.id)
       ORDER BY d.id`,
@@ -155,6 +157,10 @@ async function open({ files: input, base }) {
           d.xi = axisIndex(d.axes, "x");
           d.yi = axisIndex(d.axes, "y");
           if (d.xi >= 0 && d.yi >= 0) {
+            if (!d.grid_reference) {
+              const x = d.axes[d.xi].values, y = d.axes[d.yi].values;
+              d.grid_reference = `Grid ${x.length}×${y.length} (${x[0]}, ${y[0]} to ${x.at(-1)}, ${y.at(-1)})`;
+            }
             d.xs = analysis.cellBounds(
               d.axes[d.xi].values,
               Number(d.attributes.longitude_spacing_degrees),

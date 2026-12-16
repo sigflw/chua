@@ -107,5 +107,5 @@ See [collection layout and APIs](collections.md). Additional exporters and
 analytical functions are future work, not current commands.
 
 The [browser explorer](browser-explorer.md) is a separate Dioxus Web package.
-Its browser worker reads the same schema-3 registry and NetCDF artifacts and
+Its browser worker reads schema-3 and schema-4 registries and NetCDF artifacts, and
 the UI shares declared-cadence rules with native analysis.

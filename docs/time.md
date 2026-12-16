@@ -109,8 +109,8 @@ DST may last 23 or 25 hours; an ambiguous or nonexistent boundary fails.
 measurement across hours.
 
 These are library APIs. The CLI continues to export and summarize native time
-selections; it does not currently expose an alignment command. Registry schema 3
-requires a fresh collection and re-import of earlier schema 1/2 data.
+selections. Open registry schema 3 or 4. Earlier schema 1 and 2 data
+require re-import.
 
 ## Temporal normalization
 

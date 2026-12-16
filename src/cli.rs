@@ -26,6 +26,13 @@ enum Command {
     Dashboard(dashboard::Options),
     /// Create an empty collection directory.
     Init(Location),
+    /// Copy a schema-3 collection to a new directory with flat NetCDF paths.
+    MigrateLayout {
+        #[command(flatten)]
+        location: Location,
+        #[arg(long)]
+        destination: PathBuf,
+    },
     /// Fetch provider data and append it to a collection.
     Fetch(Intake),
     /// Import a retained provider file using the same native parsers.
@@ -424,6 +431,13 @@ pub fn run() -> Result<()> {
         Command::Init(location) => {
             Collection::create(&location.collection)?;
             println!("created {}", location.collection.display());
+        }
+        Command::MigrateLayout {
+            location,
+            destination,
+        } => {
+            let count = Collection::open(&location.collection)?.migrate_flat(&destination)?;
+            println!("copied {count} NetCDF files to {}", destination.display());
         }
         Command::Fetch(intake) => {
             let mut collection = collection_for_intake(&intake.location.collection)?;
