@@ -63,9 +63,17 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     const end = page.getByLabel("End date");
     const year = page.getByRole("combobox", { name: "Year", exact: true });
     await expect(picker.locator("option")).toHaveCount(inventory.length);
-    await picker.selectOption("ana/telemetry-json/65310001/level");
+    await expect(picker.locator('option[value="inmet/automatic/A001/precipitation"]'))
+      .toHaveText(/precipitation \/ inmet \/ automatic \/ A001 \(BRASILIA\)/);
+    await expect(picker.locator('option[value="inmet/automatic/A001/radiation_solar_surface_downward"]'))
+      .toHaveText("radiation_solar_surface_downward / inmet / automatic / A001 (BRASILIA)");
+    await expect(picker.locator("option").filter({ hasText: /^temperature_air \/ ecmwf \/ ifs-analysis \/ grid-/ }))
+      .toHaveCount(1);
+    await expect(picker.locator("option").filter({ hasText: /ecmwf.*grid-\d+x\d+-[a-f0-9]{16}/ }).first())
+      .toBeAttached();
+    await picker.selectOption("ana/telemetry-json/65310001/water_level");
     const overview = page.locator(".dataset-overview");
-    await expect(overview).toContainText("Water level (stage)");
+    await expect(overview).toContainText("water_level");
     await expect(overview).toContainText("telemetry-json");
     await expect(page.getByText("Days with observations / calendar days")).toBeVisible();
     await expect(page.locator("td").nth(9)).toHaveAttribute("title", /1 of 31 calendar days with observations/);
@@ -78,7 +86,7 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     await search.fill("bras");
     await expect(picker.locator("option")).toHaveCount(2);
     await expect(picker.locator("option").first()).toContainText("BRASILIA");
-    await picker.selectOption("inmet/automatic/A001/rain");
+    await picker.selectOption("inmet/automatic/A001/precipitation");
     await expect(page.locator("#readout")).toContainText("0 mm");
     await expect(mapPane).toHaveAttribute("style", panned);
     await expect(page.locator("td").first()).toHaveAttribute(
@@ -100,7 +108,7 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     const plotBounds = await plot.boundingBox();
     await plot.hover({ position: { x: plotBounds.width * 0.9, y: 50 } });
     await expect(page.locator("#readout")).toContainText("No observation");
-    await picker.selectOption("inmet/automatic/A001/global_radiation");
+    await picker.selectOption("inmet/automatic/A001/radiation_solar_surface_downward");
     await expect(page.locator("#readout")).toContainText("Missing");
     await expect(page.getByText("2 missing values")).toBeVisible();
     await search.fill("74100000");
@@ -114,7 +122,7 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     await expect(page.locator("#readout")).toHaveText("1965-01-01 · 154 cm");
     await expect(page.locator("td").first()).toHaveText("100.0%");
     await year.selectOption("");
-    await search.fill("ecmwf ifs rain");
+    await search.fill("ecmwf ifs precipitation");
     await expect(picker.locator("option")).toHaveCount(1);
     await expect(overview).toContainText("latitude cells");
     await expect(overview).toContainText("Forecast cycle");

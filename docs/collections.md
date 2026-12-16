@@ -7,16 +7,16 @@ collection/
   registry.sqlite
   .write.lock
   data/
-    inmet/automatic/A001/rain/
-      2025-01-01T000000Z--2025-01-01T010000Z.nc
+    inmet-automatic/
+      precipitation--A001--2025-01-01T000000Z--2025-01-01T010000Z.nc
 ```
 
-Registry schema 3 uses ordinary columns and relational tables:
+The registry uses these tables:
 
 | Table | Fields and role |
 | --- | --- |
 | `station` | Provider/code key; name, municipality, region, state, numeric latitude/longitude/elevation and founding date |
-| `dataset` | ID, provider, product, station reference, variable, units, statistic, time kind, offset/zone, observation-day boundary/label and relative directory |
+| `dataset` | ID, provider, product, station reference, variable, units, statistic, time kind, offset/zone, observation-day boundary/label, relative file stem and optional grid reference |
 | `dataset_attribute` | One route-specific named measurement property per row |
 | `artifact` | Dataset reference, relative filename, numeric time bounds, original boundary labels and sample count |
 
@@ -25,28 +25,36 @@ Dataset discovery uses ordinary indexed provider/product/station/variable column
 Coordinates and sample arrays remain in NetCDF. No complete dataset definition
 is serialized into a registry text column.
 
+Acquisition maps source fields to the canonical variable codes used by
+`--variables`, the registry, filenames and the dashboard. Examples include
+`precipitation`, `discharge`, `water_level`, `temperature_air` and
+`temperature_surface`. Units, statistics, source identifiers and axes retain
+the distinction between products, levels, rates and accumulations. Cadence is
+recorded at acquisition when the source declares it. Missing cadence stays
+unknown. Import the source files into a fresh collection to use these codes.
+
 A collection with imported [ANA station inspection records](ana-inspection.md)
 also contains `ana-inspection.sqlite`. Keep this file alongside
 `registry.sqlite` and `data/` when moving or backing up the collection, and
 finish active writes before copying it. The inspection file is optional.
-Existing schema-3 collections open and can accept an inspection import.
 `Collection::ana_inspection` reads a station's records by native source date,
 and `Collection::ana_survey_points` reads an individual profile's points.
 
-Directories follow the existing semantic dataset-ID components, including
-measurement-method/consistency qualifiers or forecast cycle/accumulation/crop
-qualifiers. Source time range filenames retain fractional precision and offsets,
-with colons removed for filesystem compatibility. Date-only labels stay dates.
-Unsafe ID characters use reversible percent escapes; empty, absolute and traversal
-components fail. Names are not truncated. Case-insensitive name conflicts use a
-readable numeric suffix such as `-2`; the chosen directory is retained in the
-registry for subsequent appends. A source ID component longer than 240 encoded
-bytes is rejected rather than silently shortened.
+Each provider and route has one folder under `data/`. The filename combines
+the variable, the station code or grid reference, available measurement
+qualifiers, and the artifact's native time range. Grid references use the
+stored spatial coordinates and grid spacing when declared. Where available,
+pressure levels, consistency and forecast cycle distinguish dataset variants.
+The registry records an independent logical dataset ID and the actual file
+path. Use `chua list --files` to look up paths by ID.
 
-Temporary staging names are private to a write. Published names contain no
-random suffix or checksum. Replacement installs a new named file before its
-registry transaction commits, then removes superseded files. Occupied unrelated
-files are preserved.
+Source time ranges retain fractional precision and offsets. Colons are
+removed for filesystem compatibility and date-only labels stay dates.
+Unsafe filename characters are percent-escaped. Long names use a shortened
+prefix and a deterministic digest. Case-insensitive conflicts use suffixes
+such as `--set-2` for a dataset stem and `-2` for a file. Replacement
+installs a new file before the registry transaction commits, then removes
+superseded files. Files outside the registry are preserved.
 
 ## Inspection and batched publication
 
@@ -62,7 +70,7 @@ returns the number of installed files. NetCDF finalization avoids redundant
 syncs; each completed file is synced before installation and affected directories
 are synced before registry commit. Failed cohorts roll back and remove their
 new files, preserving previously committed artifacts. Acquisition coalesces
-bounded source blocks before invoking this writer. The schema is unchanged.
+bounded source blocks before invoking this writer.
 
 ## Dataset and block APIs
 
@@ -70,11 +78,11 @@ bounded source blocks before invoking this writer. The schema is unchanged.
 use chua::store::{Collection, Filter, Selection};
 
 # fn main() -> anyhow::Result<()> {
-let collection = Collection::open("runs/example-v3")?;
+let collection = Collection::open("runs/flat-example")?;
 let datasets = collection.find(&Filter {
     provider: Some("inmet"),
     station: Some("A001"),
-    variable: Some("rain"),
+    variable: Some("precipitation"),
     ..Default::default()
 })?;
 let data = collection.read(&datasets[0].dataset.id, &Selection {
@@ -156,11 +164,9 @@ files to the dataset, not extending a published NetCDF file in place. A simple
 collection lock serializes writers and protects readers while files are replaced.
 Array files are installed before a SQLite transaction selects them.
 
-`create` requires a new registry. `open` is read-only; `open_writable` opens an
-existing collection. No migration or import of the old observation database is
-provided. Schema 1 and 2 registries are also rejected with fresh-collection/re-import
-guidance and are left unchanged. Use fresh collections. `scratch/history.sqlite` is never opened by
-these APIs.
+`create` requires a new registry. `open` is read-only and `open_writable`
+opens an existing collection for appends. To switch from an earlier layout,
+create a fresh collection and import the source files.
 
 NetCDF artifacts contain coordinates, f64 values, a validity mask, source labels
 and dataset metadata. They are readable independently with NetCDF4 and xarray.

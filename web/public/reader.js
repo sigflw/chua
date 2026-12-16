@@ -101,13 +101,10 @@ async function open({ files: input, base }) {
   const db = new sql.Database(new Uint8Array(bytes));
   fs.mkdir("/artifact");
   try {
-    if (rows(db, "PRAGMA user_version")[0].user_version !== 3)
-      throw Error(
-        "Unsupported registry schema. Open a Chua schema-3 collection.",
-      );
     const list = rows(
       db,
       `SELECT d.id,d.provider,d.product,d.variable,d.units,d.statistic,d.time_kind,d.timezone_name,d.utc_offset_seconds,d.day_start,d.day_label,
+      d.grid_reference,
       d.station_code AS code,s.name,s.latitude,s.longitude,s.municipality,s.uf,s.elevation_m FROM dataset d LEFT JOIN station s
       ON d.provider=s.provider AND d.station_code=s.code WHERE EXISTS (SELECT 1 FROM artifact a WHERE a.dataset=d.id)
       ORDER BY d.id`,
@@ -174,10 +171,10 @@ async function open({ files: input, base }) {
       }
     }
     return list.map(({ paths, xs, ys, axes, xi, yi, ...d }) => {
-      const { variableLabel, fields } = overview.datasetOverview(d, paths, axes[xi], axes[yi]);
+      const { publishedName, fields } = overview.datasetOverview(d, paths, axes[xi], axes[yi]);
       return {
         ...d,
-        variable_label: variableLabel,
+        published_name: publishedName,
         overview: fields,
         levels: axes.filter((_, i) => i !== xi && i !== yi),
         gridded: !!xs,

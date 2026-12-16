@@ -184,7 +184,5 @@ export function coverage(points, cadence, { start, end } = {}) {
 }
 
 export function isPrecipitation(dataset) {
-  const variable = dataset.variable.toLowerCase();
-  return /^(rain(?:_mm|fall|_rate)?|precipitation(?:_rate)?|total_precipitation|tp|cp|lsp|mtpr)$/.test(variable)
-    || (["cabra", "camels-br"].includes(dataset.provider) && variable.startsWith("p_"));
+  return ["precipitation", "precipitation_rate", "precipitation_convective", "precipitation_large_scale"].includes(dataset.variable);
 }

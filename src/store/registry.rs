@@ -21,7 +21,12 @@ pub(super) fn dataset(db: &Connection, id: &str) -> Result<Dataset> {
     Ok(dataset)
 }
 
-pub(super) fn write_dataset(db: &Connection, d: &Dataset, directory: &str) -> Result<()> {
+pub(super) fn write_dataset(
+    db: &Connection,
+    d: &Dataset,
+    stem: &str,
+    grid: Option<&str>,
+) -> Result<()> {
     if let Some(s) = &d.station {
         db.execute("INSERT INTO station VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
             ON CONFLICT(provider,code) DO UPDATE SET name=coalesce(excluded.name,station.name),municipality=coalesce(excluded.municipality,station.municipality),region=coalesce(excluded.region,station.region),uf=coalesce(excluded.uf,station.uf),latitude=coalesce(excluded.latitude,station.latitude),longitude=coalesce(excluded.longitude,station.longitude),elevation_m=coalesce(excluded.elevation_m,station.elevation_m),founded_on=coalesce(excluded.founded_on,station.founded_on)",params![s.provider,s.code,s.name,s.municipality,s.region,s.uf,s.latitude,s.longitude,s.elevation_m,s.founded_on])?;
@@ -36,24 +41,16 @@ pub(super) fn write_dataset(db: &Connection, d: &Dataset, directory: &str) -> Re
         _ => None,
     };
     db.execute(
-        "INSERT OR IGNORE INTO dataset VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        "INSERT INTO dataset VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(id) DO NOTHING",
         params![
-            d.id,
-            d.provider,
-            d.product,
-            d.station.as_ref().map(|s| &s.code),
-            d.variable,
-            d.units,
-            d.statistic,
-            d.time_basis.kind(),
-            offset,
-            name,
+            d.id, d.provider, d.product, d.station.as_ref().map(|s| &s.code),
+            d.variable, d.units, d.statistic, d.time_basis.kind(), offset, name,
             day.map(|d| d.start.to_string()),
             day.map(|d| match d.label {
                 DayLabel::StartDate => "start_date",
                 DayLabel::EndDate => "end_date",
             }),
-            directory
+            stem, grid,
         ],
     )?;
     let mut insert=db.prepare_cached("INSERT INTO dataset_attribute VALUES(?1,?2,?3) ON CONFLICT(dataset,name) DO UPDATE SET value=excluded.value")?;

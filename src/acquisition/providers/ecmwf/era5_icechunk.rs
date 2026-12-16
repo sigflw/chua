@@ -25,14 +25,12 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         request.stations.is_empty(),
         "ERA5 uses a geographic bbox, not stations"
     );
-    ensure!(
-        request
-            .variables
+    request.variables(
+        &super::VARIABLES
             .iter()
-            .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')),
-        "ERA5 variables must be native array names (for example t2m or t)"
-    );
-    Ok(())
+            .map(|(_, code)| *code)
+            .collect::<Vec<_>>(),
+    )
 }
 
 pub(crate) fn fetch(
@@ -89,24 +87,35 @@ async fn read_repository(
             .await
             .with_context(|| format!("open ERA5 group {group}"))?;
         for child in hierarchy.children() {
-            let variable = child.name().as_str().to_owned();
-            if variable == "status" {
+            let native = child.name().as_str().to_owned();
+            let Some(variable) = super::variable(&native) else {
+                continue;
+            };
+            if !request.variables.is_empty()
+                && !request.variables.iter().any(|code| code == variable)
+            {
                 continue;
             }
-            let array = Array::async_open(store.clone(), &format!("{group}/{variable}")).await?;
+            let array = Array::async_open(store.clone(), &format!("{group}/{native}")).await?;
             let dimensions = zarr::dimensions(&array)?;
             if dimensions.iter().any(|d| d == "valid_time")
                 && dimensions.iter().any(|d| d == "latitude")
                 && dimensions.iter().any(|d| d == "longitude")
-                && (request.variables.is_empty() || request.variables.contains(&variable))
             {
-                fields.push((group, variable));
+                ensure!(
+                    !fields
+                        .iter()
+                        .any(|(existing_group, _, code)| *existing_group == group
+                            && *code == variable),
+                    "multiple ERA5 arrays in {group} map to {variable}"
+                );
+                fields.push((group, native, variable));
             }
         }
     }
     for variable in &request.variables {
         ensure!(
-            fields.iter().any(|(_, name)| name == variable),
+            fields.iter().any(|(_, _, code)| *code == variable),
             "ERA5 variable {variable:?} is unavailable in spatial groups"
         );
     }
@@ -126,7 +135,7 @@ async fn read_repository(
             .collect::<Vec<_>>()
             .join(",")
     };
-    for (group, variable) in fields {
+    for (group, native, variable) in fields {
         let product = group.trim_start_matches('/').replace('/', "-");
         let id = format!(
             "era5-icechunk/{product}/{variable}/bbox={}/levels={}",
@@ -142,16 +151,16 @@ async fn read_repository(
             provider: "era5-icechunk".into(),
             product,
             station: None,
-            variable: variable.clone(),
+            variable: variable.into(),
             units: String::new(),
             statistic: "published".into(),
             time_basis: TimeBasis::OffsetTimestamps,
-            attributes: BTreeMap::new(),
+            attributes: BTreeMap::from([("cadence_seconds".into(), "3600".into())]),
         };
         zarr::read_variable(
             store.clone(),
             group,
-            &variable,
+            &native,
             request,
             dataset,
             zarr::TimePolicy::Utc,
@@ -192,7 +201,7 @@ mod tests {
         let date = NaiveDate::from_ymd_opt(1940, 1, 1).unwrap();
         let mut request = Request::new(Source::Ecmwf, DateRange::new(date, date).unwrap());
         request.bbox = Some([-11., -1., 1., 1.]);
-        request.variables = vec!["t2m".into(), "t".into()];
+        request.variables = vec!["temperature_air".into()];
         request.pressure_levels = vec![500];
         request
     }
@@ -294,28 +303,41 @@ mod tests {
         assert_eq!(batches.len(), 2);
         let single = batches
             .iter()
-            .find(|b| b.dataset.variable == "t2m")
+            .find(|b| b.dataset.product == "single-spatial")
             .unwrap();
-        let pressure = batches.iter().find(|b| b.dataset.variable == "t").unwrap();
+        let pressure = batches
+            .iter()
+            .find(|b| b.dataset.product == "pressure-spatial")
+            .unwrap();
         assert_eq!(single.dataset.provider, "era5-icechunk");
+        assert_eq!(single.dataset.variable, "temperature_air");
+        assert_eq!(single.dataset.attributes["source_variable"], "t2m");
         assert_eq!(single.dataset.product, "single-spatial");
         assert_eq!(single.block.times, ["1940-01-01T00:00:00Z"]);
         assert_eq!(single.block.values, [Some(3.), Some(5.)]);
         assert_eq!(single.block.axes[1].values, [0., 350.]);
         assert_eq!(pressure.dataset.product, "pressure-spatial");
+        assert_eq!(pressure.dataset.variable, "temperature_air");
+        assert_eq!(pressure.dataset.attributes["source_variable"], "t");
         assert_eq!(pressure.block.axes[0].values, [500.]);
         assert_eq!(pressure.block.axes[0].units, "hPa");
         assert_eq!(pressure.block.values, [Some(12.), Some(14.)]);
         let mut all = request();
         all.pressure_levels.clear();
-        all.variables = vec!["t".into()];
+        all.variables = vec!["temperature_air".into()];
         let mut all_batches = vec![];
         import_file(&all, dir.path(), &mut |b| {
             all_batches.push(b);
             Ok(())
         })?;
-        assert_eq!(all_batches[0].block.axes[0].values, [1000., 500.]);
-        assert_ne!(all_batches[0].dataset.id, pressure.dataset.id);
+        let pressure_all = all_batches
+            .iter()
+            .find(|b| b.dataset.product == "pressure-spatial")
+            .unwrap();
+        assert_eq!(pressure_all.block.axes[0].values, [1000., 500.]);
+        assert_ne!(pressure_all.dataset.id, pressure.dataset.id);
+        all.variables = vec!["t2m".into()];
+        assert!(validate(&all).is_err());
         Ok(())
     }
     #[test]
@@ -324,7 +346,7 @@ mod tests {
         // Stop after one frame per field to keep the live check small.
         for variable in ["t2m", "t"] {
             let mut request = request();
-            request.variables = vec![variable.into()];
+            request.variables = vec![super::super::variable(variable).unwrap().into()];
             request.bbox = Some([-0.1, 89.9, 0.1, 90.]);
             let mut first = None;
             let result = fetch(&request, Path::new("."), &mut |b| {

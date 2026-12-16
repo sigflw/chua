@@ -16,68 +16,89 @@ const MAX_MEMBER: u64 = 32 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 struct Group {
     name: &'static str,
-    columns: &'static [&'static str],
+    columns: &'static [(&'static str, &'static str)],
 }
 const GROUPS: &[Group] = &[
     Group {
         name: "02_CAMELS_BR_streamflow_all_catchments",
-        columns: &["streamflow_m3s", "qual_control_by_ana", "qual_flag"],
+        columns: &[
+            ("streamflow_m3s", "discharge"),
+            ("qual_control_by_ana", "quality_control"),
+            ("qual_flag", "quality_flag"),
+        ],
     },
     Group {
         name: "03_CAMELS_BR_streamflow_selected_catchments",
         columns: &[
-            "streamflow_m3s",
-            "streamflow_mm",
-            "qual_control_by_ana",
-            "qual_flag",
+            ("streamflow_m3s", "discharge"),
+            ("streamflow_mm", "runoff_depth"),
+            ("qual_control_by_ana", "quality_control"),
+            ("qual_flag", "quality_flag"),
         ],
     },
     Group {
         name: "04_CAMELS_BR_streamflow_simulated",
-        columns: &["simulated_streamflow_m3s"],
+        columns: &[("simulated_streamflow_m3s", "discharge_simulated")],
     },
     Group {
         name: "05_CAMELS_BR_precipitation",
-        columns: &["p_brdwgd", "p_chirps", "p_cpc", "p_era5land", "p_mswep"],
+        columns: &[
+            ("p_brdwgd", "precipitation"),
+            ("p_chirps", "precipitation"),
+            ("p_cpc", "precipitation"),
+            ("p_era5land", "precipitation"),
+            ("p_mswep", "precipitation"),
+        ],
     },
     Group {
         name: "06_CAMELS_BR_actual_evapotransp",
-        columns: &["aet_gleam", "aet_era5land", "aet_mgb"],
+        columns: &[
+            ("aet_gleam", "evapotranspiration_actual"),
+            ("aet_era5land", "evapotranspiration_actual"),
+            ("aet_mgb", "evapotranspiration_actual"),
+        ],
     },
     Group {
         name: "07_CAMELS_BR_potential_evapotransp",
-        columns: &["pet_gleam", "pet_era5land"],
+        columns: &[
+            ("pet_gleam", "evapotranspiration_potential"),
+            ("pet_era5land", "evapotranspiration_potential"),
+        ],
     },
     Group {
         name: "08_CAMELS_BR_reference_evapotransp",
-        columns: &["eto_brdwgd"],
+        columns: &[("eto_brdwgd", "evapotranspiration_reference")],
     },
     Group {
         name: "09_CAMELS_BR_temperature",
         columns: &[
-            "tmax_cpc",
-            "tmax_era5land",
-            "tmax_brdwgd",
-            "tmean_era5land",
-            "tmin_cpc",
-            "tmin_era5land",
-            "tmin_brdwgd",
+            ("tmax_cpc", "temperature_air_max"),
+            ("tmax_era5land", "temperature_air_max"),
+            ("tmax_brdwgd", "temperature_air_max"),
+            ("tmean_era5land", "temperature_air_mean"),
+            ("tmin_cpc", "temperature_air_min"),
+            ("tmin_era5land", "temperature_air_min"),
+            ("tmin_brdwgd", "temperature_air_min"),
         ],
     },
     Group {
         name: "10_CAMELS_BR_soil_moisture",
         columns: &[
-            "sm_surface_gleam",
-            "sm_rootzone_gleam",
-            "sm_layer1_era5land",
-            "sm_layer2_era5land",
-            "sm_layer3_era5land",
-            "sm_layer4_era5land",
+            ("sm_surface_gleam", "soil_moisture_surface"),
+            ("sm_rootzone_gleam", "soil_moisture_root_zone"),
+            ("sm_layer1_era5land", "soil_moisture_layer_1"),
+            ("sm_layer2_era5land", "soil_moisture_layer_2"),
+            ("sm_layer3_era5land", "soil_moisture_layer_3"),
+            ("sm_layer4_era5land", "soil_moisture_layer_4"),
         ],
     },
     Group {
         name: "11_CAMELS_BR_precipitation_ana_gauges",
-        columns: &["p_ana_gauge", "qual_control_by_ana", "qual_flag"],
+        columns: &[
+            ("p_ana_gauge", "precipitation"),
+            ("qual_control_by_ana", "quality_control"),
+            ("qual_flag", "quality_flag"),
+        ],
     },
 ];
 type Stations = BTreeMap<String, Station>;
@@ -94,7 +115,9 @@ pub(crate) fn validate(r: &Request) -> Result<()> {
     );
     for v in &r.variables {
         ensure!(
-            GROUPS.iter().any(|g| g.columns.contains(&v.as_str())),
+            GROUPS
+                .iter()
+                .any(|g| g.columns.iter().any(|(_, code)| code == v)),
             "unsupported CAMELS-BR variable {v:?}"
         );
     }
@@ -122,20 +145,46 @@ fn units(v: &str) -> &'static str {
         "mm/day"
     }
 }
-fn builder(g: &Group, station: &str, v: &str, metadata: &Stations) -> SeriesBuilder {
+fn builder(
+    g: &Group,
+    station: &str,
+    (native, code): (&str, &str),
+    metadata: &Stations,
+) -> SeriesBuilder {
     let product = g.name.split_once("CAMELS_BR_").unwrap().1.replace('_', "-");
+    let mut id = format!("camels-br/{product}/{station}/{code}");
+    let source = (g
+        .columns
+        .iter()
+        .filter(|(_, candidate)| *candidate == code)
+        .count()
+        > 1)
+    .then(|| native.split_once('_').unwrap().1);
+    if let Some(source) = source {
+        id.push('/');
+        id.push_str(source);
+    }
     let mut b = SeriesBuilder::new(
-        &format!("camels-br/{product}/{station}/{v}"),
+        &id,
         "camels-br",
         &product,
         station,
-        v,
-        units(v),
+        code,
+        units(native),
         "as_published",
         TimeBasis::CalendarDate {
             observation_day: None,
         },
-    );
+    )
+    .with_cadence(86_400);
+    b.dataset
+        .attributes
+        .insert("source_variable".into(), native.into());
+    if let Some(source) = source {
+        b.dataset
+            .attributes
+            .insert("source_product".into(), source.into());
+    }
     if let Some(s) = metadata.get(station) {
         b.dataset.station = Some(s.clone());
     }
@@ -178,17 +227,25 @@ fn table(
             columns.len() == g.columns.len() + 3
                 && g.columns
                     .iter()
-                    .all(|v| columns[3..].iter().filter(|c| *c == v).count() == 1)
+                    .all(|(native, _)| columns[3..].iter().filter(|c| *c == native).count() == 1)
         })
         .context("unsupported CAMELS-BR 1.2 table schema")?;
     let selected: Vec<_> = columns[3..]
         .iter()
         .enumerate()
-        .filter(|(_, v)| wanted(r, v))
+        .filter_map(|(i, native)| {
+            group
+                .columns
+                .iter()
+                .copied()
+                .find(|(key, _)| key == native)
+                .filter(|(_, code)| wanted(r, code))
+                .map(|column| (i, column))
+        })
         .collect();
     let mut builders: Vec<_> = selected
         .iter()
-        .map(|(_, v)| builder(group, station, v, metadata))
+        .map(|(_, v)| builder(group, station, *v, metadata))
         .collect();
     let mut count = 0;
     let mut previous = None;
@@ -229,7 +286,7 @@ fn table(
         count += 1;
         if count == CHUNK {
             for ((_, v), b) in selected.iter().zip(&mut builders) {
-                let full = std::mem::replace(b, builder(group, station, v, metadata));
+                let full = std::mem::replace(b, builder(group, station, *v, metadata));
                 emit(full.finish()?)?;
             }
             count = 0;
@@ -401,7 +458,7 @@ fn fetch_at(
         path,
     )?;
     for g in GROUPS {
-        if !g.columns.iter().any(|v| wanted(r, v)) {
+        if !g.columns.iter().any(|(_, code)| wanted(r, code)) {
             continue;
         }
         let file = download(&client, base, g.name, path)?;
@@ -481,7 +538,7 @@ mod tests {
     #[test]
     fn native_precision_missing_and_filters() -> Result<()> {
         let mut r = request();
-        r.variables = vec!["p_cpc".into(), "p_brdwgd".into()];
+        r.variables = vec!["precipitation".into()];
         r.range.start = "1980-01-02".parse()?;
         let mut batches = Vec::new();
         table(
@@ -494,18 +551,22 @@ mod tests {
                 Ok(())
             },
         )?;
-        assert_eq!(batches.len(), 2);
-        assert_eq!(batches[0].block.values, vec![None, None]);
-        assert_eq!(batches[1].block.values, vec![Some(23.102), Some(0.022)]);
+        assert_eq!(batches.len(), 5);
+        let by_source = |source: &str| {
+            batches
+                .iter()
+                .find(|batch| batch.dataset.attributes["source_product"] == source)
+                .unwrap()
+        };
+        assert_eq!(by_source("brdwgd").block.values, [None, None]);
+        let cpc = by_source("cpc");
+        assert_eq!(cpc.block.values, [Some(23.102), Some(0.022)]);
+        assert_eq!(cpc.dataset.variable, "precipitation");
+        assert_eq!(cpc.dataset.attributes["source_variable"], "p_cpc");
+        assert_eq!(cpc.dataset.time_basis, TimeBasis::calendar_dates());
         assert_eq!(
-            batches[1].dataset.time_basis,
-            TimeBasis::CalendarDate {
-                observation_day: None
-            }
-        );
-        assert_eq!(
-            batches[1].dataset.id,
-            "camels-br/precipitation/10500000/p_cpc"
+            cpc.dataset.id,
+            "camels-br/precipitation/10500000/precipitation/cpc"
         );
         r.stations = vec!["99999999".into()];
         table(
@@ -522,7 +583,11 @@ mod tests {
         for g in GROUPS {
             let input = format!(
                 "year month day {}\n1980 1 1 {}\n",
-                g.columns.join(" "),
+                g.columns
+                    .iter()
+                    .map(|(native, _)| *native)
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 vec!["-0.0123456789"; g.columns.len()].join(" ")
             );
             let mut batches = Vec::new();
@@ -635,8 +700,8 @@ mod tests {
         assert_eq!(report.batches, 6);
         assert_eq!(report.samples, 18);
         for id in [
-            "camels-br/streamflow-simulated/10500000/simulated_streamflow_m3s",
-            "camels-br/precipitation/10500000/p_cpc",
+            "camels-br/streamflow-simulated/10500000/discharge_simulated",
+            "camels-br/precipitation/10500000/precipitation/cpc",
         ] {
             let dataset = collection.dataset(id)?;
             assert_eq!(dataset.station.unwrap().name.as_deref(), Some("sample"));
@@ -663,7 +728,7 @@ mod tests {
             response("200 OK", &[], &series),
         ]);
         let mut r = request();
-        r.variables = vec!["simulated_streamflow_m3s".into()];
+        r.variables = vec!["discharge_simulated".into()];
         let mut batches = Vec::new();
         fetch_at(&r, dir.path(), &url, &mut |b| {
             batches.push(b);

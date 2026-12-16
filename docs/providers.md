@@ -4,7 +4,7 @@ The CLI uses the [regional bulk acquisition](regional-acquisition.md) options
 entry points: station/state/network/cadence selection, retained inputs, typed
 per-unit failures, and coverage/integrity reports. Existing `fetch` and
 `import_file` library functions remain strict/incremental. `ana-hidroweb` aliases
-`ana-telemetry`; source dataset identities are unchanged.
+`ana-telemetry`. Requests use the collection's canonical variable codes.
 
 `fetch --source SOURCE` downloads into a collection. `import --source SOURCE
 --file PATH` uses the same parsers on retained provider files. Both accept
@@ -33,18 +33,18 @@ for analysis conversion and observation-day requirements.
 
 | Source | Measurements | Representation |
 | --- | --- | --- |
-| `ana-conventional` | `rain`, `level`, `flow` | Daily native date or source-hour labels; distinct methods, measurement types and provider consistency levels remain distinct datasets |
-| `ana-telemetry` | `rain`, `level`, `flow` | HidroWeb JSON as published; public station code mapped to internal catalog ID |
-| `ana-xml` | `rain`, `level`, `flow` | Telemetry web service XML, with source time precision and fractional levels retained |
+| `ana-conventional` | `precipitation`, `water_level`, `discharge` | Daily native date or source-hour labels; distinct methods, measurement types and provider consistency levels remain distinct datasets |
+| `ana-telemetry` | `precipitation`, `water_level`, `discharge` | HidroWeb JSON as published; public station code mapped to internal catalog ID |
+| `ana-xml` | `precipitation`, `water_level`, `discharge` | Telemetry web service XML, with source time precision and fractional levels retained |
 | `inmet-automatic` | 17 automatic station measurements | Annual archives; native UTC hours, maxima/minima and other statistics remain distinct |
-| `bndmet` | `rain`, `wind_speed`, `wind_direction` | Original observation times; separate wind components, no hourly rain aggregation |
-| `ons` | `inflow`, `outflow` | Original reservoir records, including 23:59 labels and finite signed values |
-| `imerg` | `precipitation_rate` | Early V07 half-hour mean rates in mm/hr, cropped to the requested bbox |
-| `ecmwf`, `noaa` | `rain` | Native IFS/GFS surface accumulations in m / kg m^-2; no differencing, clipping or unit conversion |
+| `bndmet` | `precipitation`, `wind_speed`, `wind_direction` | Original observation times; separate wind components, no hourly rain aggregation |
+| `ons` | `discharge_inflow`, `discharge_outflow` | Original reservoir records, including 23:59 labels and finite signed values |
+| `imerg` | `precipitation` | Early V07 half-hour mean rates in mm/hr, cropped to the requested bbox |
+| `ecmwf`, `noaa` | `precipitation` | Native IFS/GFS surface accumulations in m / kg m^-2; no differencing, clipping or unit conversion |
 | [`camels-br`](camels-br.md) | Published discharge, meteorological and quality columns | Daily original measurement products; gauge metadata from native GeoPackages |
 | [`cabra`](cabra.md) | Discharge and ENS/ERA5/REF climate columns | Daily published series and outlet metadata; unavailable REF tables produce warnings |
-| [`uniplu-br`](uniplu-br.md) | `rain_mm` | Original ZIP/Parquet publication; native clocks, network/cadence distinctions and fixed UTC metadata |
-| [`era5-icechunk`](era5-icechunk.md) | Native time-varying surface/pressure array names | Public Earthmover ERA5 spatial groups, native values and coordinates |
+| [`uniplu-br`](uniplu-br.md) | `precipitation` | Original ZIP/Parquet publication; native clocks, network/cadence distinctions and fixed UTC metadata |
+| [`era5-icechunk`](era5-icechunk.md) | Supported surface and pressure fields | Public Earthmover ERA5 spatial groups, native values and coordinates |
 | [`era5t`](era5t.md) | Documented CDS surface/pressure catalog | Native GRIB1/2; experiment versions and forecast references remain distinct |
 | [`ifs-analysis`](ifs-analysis.md) | Documented operational surface/pressure catalog | Authenticated MARS analyses on requested 0.1° grid; forecasts are rejected |
 | [`pardig-nrt`, `pardig-lr`](pardig.md) | `precipitation` | Instantaneous native m/h rates at 15-minute cadence; NRT historical/live and LR remain distinct |

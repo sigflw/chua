@@ -595,7 +595,8 @@ mod tests {
                     .as_nanos()
             ));
         let mut collection = Collection::create(root).unwrap();
-        for (station, variable, units) in [("1", "rain", "mm"), ("2", "flow", "m3/s")] {
+        for (station, variable, units) in [("1", "precipitation", "mm"), ("2", "discharge", "m3/s")]
+        {
             let dataset = Dataset {
                 id: format!("ana/{station}/{variable}"),
                 provider: "ana".into(),
@@ -624,7 +625,7 @@ mod tests {
             "--stations",
             "1,2",
             "--variables",
-            "rain,flow",
+            "precipitation,discharge",
             "--start",
             "latest",
             "--end",
@@ -634,7 +635,7 @@ mod tests {
             both.request(&collection)
                 .unwrap_err()
                 .to_string()
-                .contains("1/flow")
+                .contains("1/discharge")
         );
         let one = intake(&[
             "--source",
@@ -642,7 +643,7 @@ mod tests {
             "--stations",
             "1",
             "--variables",
-            "rain",
+            "precipitation",
             "--start",
             "latest",
             "--end",

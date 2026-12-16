@@ -1,8 +1,8 @@
 # ANA support and limits
 
 Implemented sources are `ana-conventional` (HidroWeb CSV), `ana-telemetry`
-(HidroWeb JSON) and `ana-xml` (telemetry web service XML). They supply `rain`,
-`level` and `flow` in mm, cm and m3/s.
+(HidroWeb JSON) and `ana-xml` (telemetry web service XML). They supply `precipitation`,
+`water_level` and `discharge` in mm, cm and m3/s.
 
 Conventional imports read daily fields from Chuvas, Cotas and Vazoes. Provider
 consistency level, measurement type/method, daily mode and source hour separate

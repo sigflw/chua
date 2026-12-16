@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::prelude::*;
 
+#[path = "../../src/dataset_labels.rs"]
+mod dataset_labels;
 #[path = "../../src/analysis/declared.rs"]
 mod declared;
 
@@ -40,10 +42,11 @@ struct Dataset {
     provider: String,
     product: String,
     variable: String,
-    variable_label: String,
+    published_name: Option<String>,
     units: String,
     code: Option<String>,
     name: Option<String>,
+    grid_reference: Option<String>,
     time_kind: String,
     timezone_name: Option<String>,
     utc_offset_seconds: Option<i32>,
@@ -55,13 +58,31 @@ struct Dataset {
     overview: Vec<MetadataField>,
 }
 impl Dataset {
+    fn display_label(&self) -> String {
+        let spatial = match (&self.code, &self.name) {
+            (Some(code), Some(name)) => format!("{code} ({name})"),
+            (Some(code), None) => code.clone(),
+            _ => self.grid_reference.clone().unwrap_or_else(|| "Grid".into()),
+        };
+        let pressure = self
+            .levels
+            .iter()
+            .find(|axis| axis.units.eq_ignore_ascii_case("hPa"));
+        let mut label = format!(
+            "{} / {} / {} / {spatial}",
+            self.variable, self.provider, self.product
+        );
+        for qualifier in
+            dataset_labels::qualifiers(&self.attributes, pressure.map(|a| a.values.as_slice()))
+        {
+            label.push_str(" · ");
+            label.push_str(&qualifier);
+        }
+        label
+    }
+
     fn cadence(&self) -> Option<u32> {
-        declared::seconds(
-            &self.provider,
-            &self.product,
-            self.time_kind == "calendar_date",
-            &self.attributes,
-        )
+        declared::seconds(&self.attributes)
     }
     fn clock(&self) -> String {
         match self.time_kind.as_str() {
@@ -105,12 +126,13 @@ impl Explorer {
                     && (self.variable.is_empty() || d.variable == self.variable)
                     && (search.trim().is_empty() || {
                         let label = format!(
-                            "{} {} {} {} {} {} {} {}",
+                            "{} {} {} {} {} {} {} {} {}",
                             d.id,
                             d.provider,
                             d.product,
                             d.variable,
-                            d.variable_label,
+                            d.published_name.as_deref().unwrap_or_default(),
+                            d.grid_reference.as_deref().unwrap_or_default(),
                             d.units,
                             d.code.as_deref().unwrap_or_default(),
                             d.name.as_deref().unwrap_or_default()
@@ -372,11 +394,7 @@ fn App() -> Element {
                         for d in &visible {
                             option {
                                 value: "{d.id}",
-                                if let Some(name) = &d.name {
-                                    "{name} · {d.id}"
-                                } else {
-                                    "{d.variable_label} · {d.id}"
-                                }
+                                {d.display_label()}
                             }
                         }
                     }

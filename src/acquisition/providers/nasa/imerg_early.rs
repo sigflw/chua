@@ -264,9 +264,10 @@ fn require_local_data(array: &H5Dataset) -> Result<(), String> {
 pub fn parse_file(path: &Path, time: DateTime<Utc>, bbox: [f64; 4]) -> AnyResult<Batch> {
     validate_bbox(bbox)?;
     let field = read_imerg_granule(path, bbox).map_err(anyhow::Error::msg)?;
-    let id = format!("nasa/imerg-early/precipitation_rate/{}", bbox_key(bbox));
+    let id = format!("nasa/imerg-early/precipitation/{}", bbox_key(bbox));
     let mut attributes = BTreeMap::new();
     attributes.insert("interval_seconds".into(), "1800".into());
+    attributes.insert("cadence_seconds".into(), "1800".into());
     attributes.insert("timestamp_position".into(), "interval_start".into());
     Ok(Batch {
         dataset: Dataset {
@@ -274,7 +275,7 @@ pub fn parse_file(path: &Path, time: DateTime<Utc>, bbox: [f64; 4]) -> AnyResult
             provider: "nasa".into(),
             product: "imerg-early-v07".into(),
             station: None,
-            variable: "precipitation_rate".into(),
+            variable: "precipitation".into(),
             units: "mm/hr".into(),
             statistic: "mean".into(),
             time_basis: crate::store::TimeBasis::OffsetTimestamps,
@@ -418,7 +419,7 @@ fn download_imerg(
 
 pub(crate) fn validate(request: &crate::acquisition::Request) -> anyhow::Result<()> {
     request.reject_source_timezone()?;
-    request.variables(&["precipitation_rate"])
+    request.variables(&["precipitation"])
 }
 
 pub(crate) fn visit_native(

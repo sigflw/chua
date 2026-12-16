@@ -4,9 +4,8 @@ CHUA retrieves provider data into a collection of NetCDF artifacts, indexed by
 `registry.sqlite`. Rust consumers can discover datasets, append observations,
 read time and spatial slices, compute summaries, normalize temporal data on
 demand, and export selections as CSV.
-The CLI uses the same library. Artifacts are organized by semantic dataset ID,
-for example `data/inmet/automatic/A001/rain/2025-01-01T000000Z--2025-01-01T010000Z.nc`.
-Published names contain no random suffix or checksum.
+The CLI uses the same library. New collections group files by provider and
+route, for example `data/inmet-automatic/precipitation--A001--2025-01-01T000000Z--2025-01-01T010000Z.nc`.
 
 Source values and time labels are retained. Acquisition does not shift data
 into an operation timezone, aggregate observations into hourly bins, round water
@@ -34,16 +33,16 @@ An offline example using a retained provider fixture:
 cargo run -- import --source inmet-automatic \
   --file tests/fixtures/inmet-2025-a001.csv \
   --stations A001 --start 2025-01-01 --end 2025-01-01 \
-  --collection runs/example-v3
+  --collection runs/flat-example
 
-cargo run -- list --collection runs/example-v3
+cargo run -- list --collection runs/flat-example
 
-cargo run -- export --collection runs/example-v3 \
-  --dataset inmet/automatic/A001/rain \
+cargo run -- export --collection runs/flat-example \
+  --dataset inmet/automatic/A001/precipitation \
   --start 2025-01-01T01:00:00Z --format csv
 
-cargo run -- summary --collection runs/example-v3 \
-  --dataset inmet/automatic/A001/rain
+cargo run -- summary --collection runs/flat-example \
+  --dataset inmet/automatic/A001/precipitation
 ```
 
 Live acquisition uses `fetch` with the same source, station, variable and date
@@ -52,7 +51,7 @@ one when needed. `status` aliases `list`, and `slice` aliases `export`.
 
 ```sh
 cargo run -- fetch --source ana-telemetry --stations 65310001 \
-  --variables rain,level,flow --start 2026-10-20 --end 2026-10-20 \
+  --variables precipitation,water_level,discharge --start 2026-10-20 --end 2026-10-20 \
   --collection runs/ana
 ```
 
@@ -79,8 +78,8 @@ data into fixed time steps. The Rust library exposes the same calculations.
 Native collections stay unchanged; QC and operator corrections remain downstream.
 
 ```sh
-chua normalize --collection runs/example-v3 \
-  --dataset inmet/automatic/A001/rain --method sum \
+chua normalize --collection runs/flat-example \
+  --dataset inmet/automatic/A001/precipitation --method sum \
   --start 2025-01-01T00:00:00Z --end 2025-01-01T03:00:00Z \
   --step 1h --timezone America/Sao_Paulo --output runs/hourly.csv
 ```
@@ -141,11 +140,10 @@ Model workflows, operational corrections, run management and integration of
 `mgb-ops` callers remain outside this library. The sibling `mgb-ops` checkout
 has not been changed.
 
-Use a new collection. Registry schema 3 stores typed station and time metadata
-and individual dataset fields in relational tables. Schema 1/2 collections and previous
-observation SQLite databases are rejected with re-import guidance; they are not
-migrated or rewritten. `scratch/history.sqlite` remains a read-only reference. Repository
-examples, downloaded files and diagnostic outputs belong under ignored `runs/`.
+Create a fresh collection and import the source files to use the
+[flat layout](docs/collections.md).
+`scratch/history.sqlite` remains a read-only reference. Repository examples,
+downloads and diagnostic outputs belong under ignored `runs/`.
 
 ```sh
 cargo build --locked

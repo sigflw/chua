@@ -1,5 +1,4 @@
 PRAGMA foreign_keys=ON;
-PRAGMA user_version=3;
 
 CREATE TABLE station (
     provider TEXT NOT NULL,
@@ -27,7 +26,8 @@ CREATE TABLE dataset (
     timezone_name TEXT,
     day_start TEXT,
     day_label TEXT CHECK(day_label IN ('start_date','end_date')),
-    directory TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    file_stem TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    grid_reference TEXT,
     CHECK(utc_offset_seconds IS NULL OR timezone_name IS NULL),
     CHECK(
       (time_kind='offset_timestamps' AND utc_offset_seconds IS NULL AND timezone_name IS NULL AND day_start IS NULL AND day_label IS NULL) OR

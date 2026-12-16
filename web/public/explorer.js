@@ -123,7 +123,7 @@ function plot(points, description, window) {
         x: scale,
         y:
           dataset.provider === "ana" &&
-          ["level", "flow"].includes(dataset.variable)
+          ["water_level", "discharge"].includes(dataset.variable)
             ? {
                 range: (_, min, max) => {
                   const gaugeValues = visibleMarkers(plotStart, plotEnd).map(
@@ -382,7 +382,7 @@ function connect(listener) {
     anaInspection = module.createAnaInspection($("ana-inspection"), () => {
       if (
         active?.provider === "ana" &&
-        ["level", "flow"].includes(active.variable)
+        ["water_level", "discharge"].includes(active.variable)
       )
         chart?.setData(chart.data);
     });

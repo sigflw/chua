@@ -20,7 +20,7 @@ fn validate_parameter(values: &[i64], ids: &str) -> Result<()> {
 }
 pub(crate) fn validate(request: &Request) -> Result<()> {
     request.reject_source_timezone()?;
-    request.variables(&["rain"])
+    request.variables(&["precipitation"])
 }
 pub(crate) fn import_file(
     request: &crate::acquisition::Request,

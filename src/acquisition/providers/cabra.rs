@@ -14,8 +14,19 @@ const BASE: &str = "https://zenodo.org/api/records/7612350/files";
 const CHUNK: usize = 366;
 const MAX_MEMBER: u64 = 8 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
-const PREFIXES: &[&str] = &["p", "tmin", "tmax", "rh", "wnd", "srad", "et"];
-const PRODUCTS: &[&str] = &["ens", "era5", "ref"];
+const STREAMFLOW: &[(&str, &str)] = &[("Streamflow", "discharge"), ("Quality", "quality_flag")];
+const CLIMATE: &[(&str, &str)] = &[
+    ("p", "precipitation"),
+    ("tmin", "temperature_air_min"),
+    ("tmax", "temperature_air_max"),
+    ("rh", "humidity_relative"),
+    ("wnd", "wind_speed"),
+    ("srad", "radiation_solar_surface_downward"),
+    ("et", "evapotranspiration_actual"),
+    ("pet_pm", "evapotranspiration_potential_penman_monteith"),
+    ("pet_pt", "evapotranspiration_potential_priestley_taylor"),
+    ("pet_hg", "evapotranspiration_potential_hargreaves"),
+];
 type Stations = BTreeMap<String, Station>;
 
 pub(crate) fn validate(r: &Request) -> Result<()> {
@@ -25,16 +36,13 @@ pub(crate) fn validate(r: &Request) -> Result<()> {
         r.cycle.is_none() && r.bbox.is_none(),
         "CABra accepts station selection, not cycle or bbox"
     );
-    for v in &r.variables {
-        ensure!(
-            ["Streamflow", "Quality", "pet_pm", "pet_pt", "pet_hg"].contains(&v.as_str())
-                || PRODUCTS
-                    .iter()
-                    .any(|p| PREFIXES.iter().any(|prefix| v == &format!("{prefix}_{p}"))),
-            "unsupported CABra variable {v:?}"
-        );
-    }
-    Ok(())
+    r.variables(
+        &STREAMFLOW
+            .iter()
+            .chain(CLIMATE)
+            .map(|(_, code)| *code)
+            .collect::<Vec<_>>(),
+    )
 }
 fn wanted(r: &Request, v: &str) -> bool {
     r.variables.is_empty() || r.variables.iter().any(|x| x == v)
@@ -62,6 +70,7 @@ fn builder(
     product: &str,
     station: &Station,
     v: &str,
+    native: &str,
     units: &str,
     attrs: &BTreeMap<String, String>,
 ) -> SeriesBuilder {
@@ -78,7 +87,11 @@ fn builder(
         },
     );
     b.dataset.station = Some(station.clone());
-    b.dataset.attributes = attrs.clone();
+    b.dataset.attributes.clone_from(attrs);
+    b.dataset
+        .attributes
+        .insert("source_variable".into(), native.into());
+    b = b.with_cadence(86_400);
     if units.is_empty() {
         b.dataset
             .attributes
@@ -166,17 +179,26 @@ fn table(
                 .is_some_and(|v| v.is_finite() && (-180.0..=180.0).contains(&v)),
         "invalid CABra station coordinates/elevation"
     );
-    let expected: Vec<String> = if product == "streamflow" {
-        vec!["Streamflow".into(), "Quality".into()]
+    let (variables, suffix) = if product == "streamflow" {
+        (STREAMFLOW, None)
     } else {
-        let suffix = product.strip_prefix("climate-").unwrap();
-        PREFIXES
-            .iter()
-            .map(|v| format!("{v}_{suffix}"))
-            .chain(["pet_pm", "pet_pt", "pet_hg"].map(str::to_owned))
-            .collect()
+        (CLIMATE, product.strip_prefix("climate-"))
     };
-    ensure!(columns[3..] == expected, "unsupported CABra table schema");
+    ensure!(
+        columns.len() == variables.len() + 3
+            && columns[3..]
+                .iter()
+                .zip(variables)
+                .all(|(column, (native, _))| {
+                    match suffix {
+                        Some(suffix) if !native.starts_with("pet_") => {
+                            *column == format!("{native}_{suffix}")
+                        }
+                        _ => column == native,
+                    }
+                }),
+        "unsupported CABra table schema"
+    );
     let unit_line = lines.next().context("missing CABra units row")??;
     let units: Vec<_> = unit_line.split('\t').map(str::trim).collect();
     ensure!(
@@ -192,14 +214,15 @@ fn table(
         "missing CABra measurement unit"
     );
     attrs.insert("source_description".into(), description.join("\n"));
-    let selected: Vec<_> = columns
+    let selected: Vec<_> = variables
         .iter()
         .enumerate()
-        .skip(3)
-        .filter(|(_, v)| wanted(r, v))
+        .map(|(i, (_, code))| (i + 3, *code))
+        .filter(|(_, code)| wanted(r, code))
         .collect();
-    let make = |i: usize, v: &str| builder(product, &station, v, units[i], &attrs);
-    let mut builders: Vec<_> = selected.iter().map(|(i, v)| make(*i, v)).collect();
+    let make =
+        |i: usize, code: &str| builder(product, &station, code, &columns[i], units[i], &attrs);
+    let mut builders: Vec<_> = selected.iter().map(|(i, code)| make(*i, code)).collect();
     let mut count = 0;
     let mut previous = None;
     for line in lines {
@@ -416,14 +439,14 @@ fn fetch_at(
             r.variables.is_empty()
                 || r.variables
                     .iter()
-                    .any(|v| ["Streamflow", "Quality"].contains(&v.as_str())),
+                    .any(|v| STREAMFLOW.iter().any(|(_, code)| code == v)),
         ),
         (
             "CABra_climate_daily_series.zip",
             r.variables.is_empty()
                 || r.variables
                     .iter()
-                    .any(|v| !["Streamflow", "Quality"].contains(&v.as_str())),
+                    .any(|v| !STREAMFLOW.iter().any(|(_, code)| code == v)),
         ),
     ] {
         if needed {
@@ -488,7 +511,7 @@ mod tests {
         assert_eq!(batches.len(), 34);
         let b = batches
             .iter()
-            .find(|b| b.dataset.id == "cabra/climate-era5/100/p_era5")
+            .find(|b| b.dataset.id == "cabra/climate-era5/100/precipitation")
             .unwrap();
         assert_eq!(b.block.values[0], Some(2.451));
         assert_eq!(b.dataset.units, "mm");
@@ -507,13 +530,13 @@ mod tests {
         );
         let temp = batches
             .iter()
-            .find(|b| b.dataset.variable == "tmin_ref")
+            .find(|b| b.dataset.variable == "temperature_air_min")
             .unwrap();
         assert_eq!(temp.dataset.units, "°C");
         assert_eq!(
             batches
                 .iter()
-                .find(|b| b.dataset.variable == "wnd_ref")
+                .find(|b| b.dataset.variable == "wind_speed")
                 .unwrap()
                 .dataset
                 .units,
@@ -522,7 +545,7 @@ mod tests {
         assert_eq!(
             batches
                 .iter()
-                .find(|b| b.dataset.variable == "srad_ref")
+                .find(|b| b.dataset.variable == "radiation_solar_surface_downward")
                 .unwrap()
                 .dataset
                 .units,
@@ -530,19 +553,19 @@ mod tests {
         );
         let pet: Vec<_> = batches
             .iter()
-            .filter(|b| b.dataset.variable == "pet_pm")
+            .filter(|b| b.dataset.variable == "evapotranspiration_potential_penman_monteith")
             .collect();
         assert_eq!(pet.len(), 3);
         assert_ne!(pet[0].dataset.id, pet[1].dataset.id);
         let flow = batches
             .iter()
-            .find(|b| b.dataset.id == "cabra/streamflow/106/Streamflow")
+            .find(|b| b.dataset.id == "cabra/streamflow/106/discharge")
             .unwrap();
         assert_eq!(flow.dataset.units, "(m³s¯¹)");
         assert_eq!(flow.block.values[31], None);
         let quality = batches
             .iter()
-            .find(|b| b.dataset.id == "cabra/streamflow/106/Quality")
+            .find(|b| b.dataset.id == "cabra/streamflow/106/quality_flag")
             .unwrap();
         assert_eq!(quality.block.values[31], Some(2.0)); // No QC applied to values.
     }
@@ -560,7 +583,7 @@ mod tests {
             ));
         }
         let mut r = request();
-        r.variables = vec!["p_ref".into()];
+        r.variables = vec!["precipitation".into()];
         r.stations = vec!["100".into()];
         r.range.end = NaiveDate::from_ymd_opt(1980, 1, 3).unwrap();
         let mut b = Vec::new();
@@ -600,7 +623,7 @@ mod tests {
         ]);
         let dir = scratch();
         let mut r = request();
-        r.variables = vec!["Streamflow".into()];
+        r.variables = vec!["discharge".into()];
         let mut b = Vec::new();
         fetch_at(&r, dir.path(), &url, &mut |v| {
             b.push(v);
@@ -650,14 +673,14 @@ mod tests {
         );
         let quality = list
             .iter()
-            .find(|e| e.dataset.variable == "Quality")
+            .find(|e| e.dataset.variable == "quality_flag")
             .unwrap();
         assert_eq!(quality.dataset.units, "1");
         assert_eq!(quality.dataset.attributes["native_units"], "");
         let mut csv = Vec::new();
         collection
             .export_csv(
-                "cabra/streamflow/106/Streamflow",
+                "cabra/streamflow/106/discharge",
                 &crate::store::Selection::default(),
                 &mut csv,
             )

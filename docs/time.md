@@ -38,8 +38,8 @@ use chua::{
 };
 
 # fn main() -> anyhow::Result<()> {
-let collection = Collection::open("runs/example-v3")?;
-let dataset = collection.dataset("inmet/automatic/A001/rain")?;
+let collection = Collection::open("runs/flat-example")?;
+let dataset = collection.dataset("inmet/automatic/A001/precipitation")?;
 let mut options = AlignmentOptions::new("America/Sao_Paulo".parse()?);
 options.selection = TimeSelection {
     start: Some("2024-12-31T21:00:00-03:00".parse()?),
@@ -108,9 +108,7 @@ DST may last 23 or 25 hours; an ambiguous or nonexistent boundary fails.
 `source_times`. It does not invent an observation instant or redistribute the
 measurement across hours.
 
-These are library APIs. The CLI continues to export and summarize native time
-selections; it does not currently expose an alignment command. Registry schema 3
-requires a fresh collection and re-import of earlier schema 1/2 data.
+These are library APIs. The CLI exports and summarizes native time selections.
 
 ## Temporal normalization
 
@@ -128,7 +126,7 @@ use chua::{
     store::{Collection, Selection},
 };
 # fn main() -> anyhow::Result<()> {
-let collection = Collection::open("runs/example-v3")?;
+let collection = Collection::open("runs/flat-example")?;
 let mut options = TemporalOptions::new(
     TimeInterval {
         start: "2025-01-01T00:00:00Z".parse()?,
@@ -139,7 +137,7 @@ let mut options = TemporalOptions::new(
 options.target_timezone = "America/Sao_Paulo".parse()?;
 visit_normalized(
     &collection,
-    &["inmet/automatic/A001/rain".into()],
+    &["inmet/automatic/A001/precipitation".into()],
     &Selection::default(),
     &options,
     |normalized| {
@@ -224,8 +222,8 @@ under a shared collection read lease and must not write to that same collection.
 ### CLI
 
 ```sh
-chua normalize --collection runs/example-v3 \
-  --dataset inmet/automatic/A001/rain --method sum \
+chua normalize --collection runs/flat-example \
+  --dataset inmet/automatic/A001/precipitation --method sum \
   --start 2025-01-01T00:00:00Z --end 2025-01-01T03:00:00Z \
   --step 1h --timezone America/Sao_Paulo --output runs/hourly.csv
 ```

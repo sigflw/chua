@@ -6,7 +6,7 @@ test("grid metadata describes native variable, interval, crop and stored range",
   const result = datasetOverview({
     provider: "era5-icechunk",
     product: "single-spatial",
-    variable: "tp",
+    variable: "precipitation",
     units: "m",
     statistic: "published",
     attributes: {
@@ -18,8 +18,9 @@ test("grid metadata describes native variable, interval, crop and stored range",
   }, [{ first_label: "2024-05-01T00:00:00Z", last_label: "2024-05-01T01:00:00Z", samples: 2 }],
   { values: [306, 306.25, 306.5] }, { values: [-27.5, -27.75] });
   const overview = Object.fromEntries(result.fields.map(({ label, value }) => [label, value]));
-  assert.equal(result.variableLabel, "Total precipitation");
-  assert.equal(overview.Variable, "Total precipitation (tp)");
+  assert.equal(result.publishedName, "Total precipitation");
+  assert.equal(overview.Variable, "precipitation");
+  assert.equal(overview["Published name"], "Total precipitation");
   assert.equal(overview["Value type"], "Accumulation");
   assert.equal(overview["Source interval"], "3600 s · timestamp at end");
   assert.equal(overview.Grid, "3 longitude × 2 latitude cells");
@@ -33,7 +34,7 @@ test("station metadata identifies a source without inventing absent coordinates 
   const result = datasetOverview({
     provider: "ana",
     product: "telemetry-json",
-    variable: "flow",
+    variable: "discharge",
     units: "m3/s",
     statistic: "as_published",
     attributes: {},
@@ -42,7 +43,8 @@ test("station metadata identifies a source without inventing absent coordinates 
   }, [{ first_label: "2024-05-01", last_label: "2024-05-01", samples: 1 }]);
   const overview = Object.fromEntries(result.fields.map(({ label, value }) => [label, value]));
   assert.equal(overview.Station, "87160000 · NOVA PALMIRA");
-  assert.equal(overview.Variable, "River discharge (flow)");
+  assert.equal(overview.Variable, "discharge");
+  assert.equal(overview["Published name"], undefined);
   assert.equal(overview.Coordinates, undefined);
   assert.equal(overview["Source interval"], undefined);
 });

@@ -44,13 +44,12 @@ test("irregular series count distinct days with valid observations", () => {
   assert.deepEqual(coverage([], null, window)[0].annual, { valid: 0, expected: 4 });
 });
 test("rainfall products use bars without matching similarly named measurements", () => {
-  for (const variable of ["rain", "rain_mm", "precipitation_rate", "tp"]) {
+  for (const variable of ["precipitation", "precipitation_rate", "precipitation_convective", "precipitation_large_scale"]) {
     assert.equal(isPrecipitation({ variable }), true);
   }
-  assert.equal(isPrecipitation({ provider: "camels-br", variable: "p_chirps" }), true);
-  assert.equal(isPrecipitation({ provider: "cabra", variable: "p_era5" }), true);
-  assert.equal(isPrecipitation({ provider: "camels-br", variable: "qual_flag" }), false);
-  assert.equal(isPrecipitation({ variable: "air_temperature" }), false);
+  for (const variable of ["p_chirps", "tp", "quality_flag", "temperature_air"]) {
+    assert.equal(isPrecipitation({ variable }), false);
+  }
 });
 test("native clocks and calendar dates retain their labels' day and nanoseconds", () => {
   assert.equal(

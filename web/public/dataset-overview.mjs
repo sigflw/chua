@@ -1,11 +1,3 @@
-const variableNames = {
-  rain: "Precipitation",
-  rain_mm: "Precipitation",
-  flow: "River discharge",
-  level: "Water level (stage)",
-  tp: "Total precipitation",
-  t2m: "Air temperature at 2 m",
-};
 const statistics = {
   as_published: "As published by the source",
   published: "As published by the source",
@@ -59,8 +51,7 @@ function gridSpacing(axis) {
 
 export function datasetOverview(dataset, paths, longitude, latitude) {
   const { attributes, variable, statistic } = dataset;
-  const variableLabel = metadata(attributes, "source_long_name", "long_name", "source_GRIB_name")
-    ?? variableNames[variable] ?? words(variable);
+  const publishedName = metadata(attributes, "long_name", "source_long_name", "source_GRIB_name");
   const sourceStep = metadata(attributes, "step_type", "source_step_type", "source_GRIB_stepType");
   const interval = metadata(attributes, "interval_seconds");
   const position = metadata(attributes, "timestamp_position");
@@ -70,7 +61,8 @@ export function datasetOverview(dataset, paths, longitude, latitude) {
   const fields = [];
   const add = (label, value) => { if (value != null && value !== "") fields.push({ label, value }); };
 
-  add("Variable", `${variableLabel} (${variable})`);
+  add("Variable", variable);
+  add("Published name", publishedName);
   add("Units", dataset.units);
   add("Provider", dataset.provider);
   add("Product", dataset.product);
@@ -102,5 +94,5 @@ export function datasetOverview(dataset, paths, longitude, latitude) {
     const x = gridSpacing(longitude), y = gridSpacing(latitude);
     if (x && y) add("Grid spacing", `${x} longitude × ${y} latitude`);
   }
-  return { variableLabel, fields };
+  return { publishedName, fields };
 }

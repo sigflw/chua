@@ -169,7 +169,7 @@ pub(crate) fn read(
                 provider: name.into(),
                 product: model.into(),
                 station: None,
-                variable: "rain".into(),
+                variable: "precipitation".into(),
                 units: units.into(),
                 statistic: "accumulation".into(),
                 time_basis: crate::store::TimeBasis::OffsetTimestamps,
