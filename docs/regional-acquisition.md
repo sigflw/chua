@@ -2,9 +2,9 @@
 
 CHUA writes independently readable NetCDF-4 files under `COLLECTION/data/`.
 `registry.sqlite` indexes those files; it does not hold the observation arrays.
-New collections use the [flat schema-4 layout](collections.md). Dataset IDs
-remain stable. Use `list --files` to discover relative NetCDF paths, and
-prepend the collection root when opening them.
+Collections use the [flat layout](collections.md). Use `list --files` to
+discover relative NetCDF paths, and prepend the collection root when opening
+them.
 
 ## Acquire with the CLI
 

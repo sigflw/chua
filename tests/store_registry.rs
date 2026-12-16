@@ -187,14 +187,12 @@ fn unsafe_dataset_components_are_escaped_or_rejected() {
 }
 
 #[test]
-fn old_registry_is_rejected_without_modification() {
+fn opening_an_unrelated_database_does_not_modify_it() {
     let dir = directory();
     let path = dir.path().join("registry.sqlite");
     let db = Connection::open(&path).unwrap();
-    db.execute_batch(
-        "PRAGMA user_version=1;CREATE TABLE dataset(id TEXT PRIMARY KEY,definition TEXT);",
-    )
-    .unwrap();
+    db.execute_batch("CREATE TABLE observations(value REAL);")
+        .unwrap();
     drop(db);
     let before = std::fs::read(&path).unwrap();
     for result in [
@@ -256,67 +254,6 @@ fn flat_grid_reference_distinguishes_crops_and_reuses_the_same_geometry() {
         assert_eq!(file.path.components().count(), 3);
         assert!(file.path.file_name().unwrap().len() < 255);
     }
-}
-
-#[test]
-fn schema_three_stays_writable_and_migration_copies_without_changing_source() {
-    let run = directory();
-    let source = run.path().join("legacy");
-    let destination = run.path().join("flat");
-    drop(Collection::create(&source).unwrap());
-    let db = Connection::open(source.join("registry.sqlite")).unwrap();
-    db.execute_batch(
-        "ALTER TABLE dataset DROP COLUMN grid_reference;
-         ALTER TABLE dataset RENAME COLUMN file_stem TO directory;
-         PRAGMA user_version=3;",
-    )
-    .unwrap();
-    drop(db);
-
-    let mut legacy = Collection::open_writable(&source).unwrap();
-    let d = definition("ana/conventional/0001/rain");
-    let first = block("2025-01-01", Some(3.0));
-    legacy.append(&d, &first).unwrap();
-    let original = legacy.files(Some(&d.id)).unwrap()[0].path.clone();
-    assert_eq!(
-        original.to_str().unwrap(),
-        "data/ana/conventional/0001/rain/2025-01-01--2025-01-01.nc"
-    );
-    let original_bytes = std::fs::read(source.join(&original)).unwrap();
-    let original_db = std::fs::read(source.join("registry.sqlite")).unwrap();
-    assert_eq!(legacy.migrate_flat(&destination).unwrap(), 1);
-    let mut flat = Collection::open_writable(&destination).unwrap();
-    let migrated = flat.files(Some(&d.id)).unwrap()[0].path.clone();
-    assert_eq!(
-        migrated.to_str().unwrap(),
-        "data/ana-conventional/rain--0001--c1--2025-01-01--2025-01-01.nc"
-    );
-    assert_eq!(flat.dataset(&d.id).unwrap(), d);
-    assert_eq!(flat.read(&d.id, &Selection::default()).unwrap(), first);
-    assert_eq!(
-        std::fs::read(destination.join(&migrated)).unwrap(),
-        original_bytes
-    );
-    assert_eq!(
-        std::fs::read(source.join(&original)).unwrap(),
-        original_bytes
-    );
-    assert_eq!(
-        std::fs::read(source.join("registry.sqlite")).unwrap(),
-        original_db
-    );
-    assert!(legacy.migrate_flat(&destination).is_err());
-    flat.append(&d, &block("2025-01-01", None)).unwrap();
-    assert_eq!(
-        flat.read(&d.id, &Selection::default()).unwrap().values,
-        [None]
-    );
-    assert!(flat.check().unwrap().errors.is_empty());
-
-    std::fs::remove_file(source.join(original)).unwrap();
-    let incomplete = run.path().join("failed");
-    assert!(legacy.migrate_flat(&incomplete).is_err());
-    assert!(!incomplete.exists());
 }
 
 #[test]

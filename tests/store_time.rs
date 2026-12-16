@@ -206,28 +206,6 @@ fn registry_and_netcdf_roundtrip_time_declarations_without_fake_utc_coordinates(
 }
 
 #[test]
-fn version_two_registry_requires_reimport_and_is_left_unchanged() {
-    let dir = directory();
-    let path = dir.path().join("registry.sqlite");
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(
-        "PRAGMA user_version=2;CREATE TABLE dataset(id TEXT PRIMARY KEY,time_basis TEXT);",
-    )
-    .unwrap();
-    drop(db);
-    let before = std::fs::read(&path).unwrap();
-    assert!(
-        Collection::open(dir.path())
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("re-import")
-    );
-    assert!(Collection::open_writable(dir.path()).is_err());
-    assert_eq!(std::fs::read(path).unwrap(), before);
-}
-
-#[test]
 fn appends_cannot_reinterpret_existing_time_intervals() {
     let dir = directory();
     let mut c = Collection::create(dir.path()).unwrap();

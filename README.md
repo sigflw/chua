@@ -33,15 +33,15 @@ An offline example using a retained provider fixture:
 cargo run -- import --source inmet-automatic \
   --file tests/fixtures/inmet-2025-a001.csv \
   --stations A001 --start 2025-01-01 --end 2025-01-01 \
-  --collection runs/example-v3
+  --collection runs/flat-example
 
-cargo run -- list --collection runs/example-v3
+cargo run -- list --collection runs/flat-example
 
-cargo run -- export --collection runs/example-v3 \
+cargo run -- export --collection runs/flat-example \
   --dataset inmet/automatic/A001/rain \
   --start 2025-01-01T01:00:00Z --format csv
 
-cargo run -- summary --collection runs/example-v3 \
+cargo run -- summary --collection runs/flat-example \
   --dataset inmet/automatic/A001/rain
 ```
 
@@ -78,7 +78,7 @@ data into fixed time steps. The Rust library exposes the same calculations.
 Native collections stay unchanged; QC and operator corrections remain downstream.
 
 ```sh
-chua normalize --collection runs/example-v3 \
+chua normalize --collection runs/flat-example \
   --dataset inmet/automatic/A001/rain --method sum \
   --start 2025-01-01T00:00:00Z --end 2025-01-01T03:00:00Z \
   --step 1h --timezone America/Sao_Paulo --output runs/hourly.csv
@@ -140,10 +140,8 @@ Model workflows, operational corrections, run management and integration of
 `mgb-ops` callers remain outside this library. The sibling `mgb-ops` checkout
 has not been changed.
 
-New collections use registry schema 4. Schema-3 collections remain readable
-and writable. Use `chua migrate-layout` to copy an existing schema-3
-collection into the [flat layout](docs/collections.md#copy-an-existing-collection-to-the-flat-layout).
-Schema 1 and 2 collections and previous observation databases require re-import.
+Create a fresh collection and import the source files to use the
+[flat layout](docs/collections.md).
 `scratch/history.sqlite` remains a read-only reference. Repository examples,
 downloads and diagnostic outputs belong under ignored `runs/`.
 

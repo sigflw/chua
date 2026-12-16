@@ -11,7 +11,7 @@ collection/
       rain--A001--2025-01-01T000000Z--2025-01-01T010000Z.nc
 ```
 
-New collections use registry schema 4:
+The registry uses these tables:
 
 | Table | Fields and role |
 | --- | --- |
@@ -29,7 +29,6 @@ A collection with imported [ANA station inspection records](ana-inspection.md)
 also contains `ana-inspection.sqlite`. Keep this file alongside
 `registry.sqlite` and `data/` when moving or backing up the collection, and
 finish active writes before copying it. The inspection file is optional.
-Schema 3 and 4 collections can accept an inspection import.
 `Collection::ana_inspection` reads a station's records by native source date,
 and `Collection::ana_survey_points` reads an individual profile's points.
 
@@ -48,22 +47,6 @@ prefix and a deterministic digest. Case-insensitive conflicts use suffixes
 such as `--set-2` for a dataset stem and `-2` for a file. Replacement
 installs a new file before the registry transaction commits, then removes
 superseded files. Files outside the registry are preserved.
-
-## Copy an existing collection to the flat layout
-
-Schema-3 collections still open and accept writes with their original paths.
-Create a flat copy in a new directory when ready to switch:
-
-```sh
-chua migrate-layout --collection runs/old --destination runs/flat
-chua check --collection runs/flat
-```
-
-The destination's parent must exist, and the destination must be outside
-the source collection. The copy preserves dataset IDs, source metadata,
-indexed NetCDF contents and the optional ANA inspection database. It needs
-space for a second copy of the indexed files. The source collection remains
-usable at its existing path. Schema 1 and 2 still require re-import.
 
 ## Inspection and batched publication
 
@@ -87,7 +70,7 @@ bounded source blocks before invoking this writer.
 use chua::store::{Collection, Filter, Selection};
 
 # fn main() -> anyhow::Result<()> {
-let collection = Collection::open("runs/example-v3")?;
+let collection = Collection::open("runs/flat-example")?;
 let datasets = collection.find(&Filter {
     provider: Some("inmet"),
     station: Some("A001"),
@@ -173,11 +156,9 @@ files to the dataset, not extending a published NetCDF file in place. A simple
 collection lock serializes writers and protects readers while files are replaced.
 Array files are installed before a SQLite transaction selects them.
 
-`create` requires a new registry. `open` is read-only; `open_writable` opens an
-existing collection. No migration or import of the old observation database is
-provided. Schema 1 and 2 registries are also rejected with fresh-collection/re-import
-guidance and are left unchanged. Use fresh collections. `scratch/history.sqlite` is never opened by
-these APIs.
+`create` requires a new registry. `open` is read-only and `open_writable`
+opens an existing collection for appends. To switch from an earlier layout,
+create a fresh collection and import the source files.
 
 NetCDF artifacts contain coordinates, f64 values, a validity mask, source labels
 and dataset metadata. They are readable independently with NetCDF4 and xarray.

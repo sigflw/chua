@@ -1,6 +1,6 @@
 # Local collection dashboard
 
-Run the dashboard against an existing schema-3 or schema-4 Chua collection:
+Run the dashboard against a Chua collection:
 
 ```sh
 chua dashboard --collection collection
@@ -44,7 +44,7 @@ cd web
 npm ci --ignore-scripts --no-bin-links
 npm run build
 cd ..
-target/release/chua dashboard --collection runs/example-v3
+target/release/chua dashboard --collection runs/flat-example
 ```
 
 For development, the CLI finds `web/dist/` in its checkout. For distribution,

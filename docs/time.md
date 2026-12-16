@@ -38,7 +38,7 @@ use chua::{
 };
 
 # fn main() -> anyhow::Result<()> {
-let collection = Collection::open("runs/example-v3")?;
+let collection = Collection::open("runs/flat-example")?;
 let dataset = collection.dataset("inmet/automatic/A001/rain")?;
 let mut options = AlignmentOptions::new("America/Sao_Paulo".parse()?);
 options.selection = TimeSelection {
@@ -108,9 +108,7 @@ DST may last 23 or 25 hours; an ambiguous or nonexistent boundary fails.
 `source_times`. It does not invent an observation instant or redistribute the
 measurement across hours.
 
-These are library APIs. The CLI continues to export and summarize native time
-selections. Open registry schema 3 or 4. Earlier schema 1 and 2 data
-require re-import.
+These are library APIs. The CLI exports and summarizes native time selections.
 
 ## Temporal normalization
 
@@ -128,7 +126,7 @@ use chua::{
     store::{Collection, Selection},
 };
 # fn main() -> anyhow::Result<()> {
-let collection = Collection::open("runs/example-v3")?;
+let collection = Collection::open("runs/flat-example")?;
 let mut options = TemporalOptions::new(
     TimeInterval {
         start: "2025-01-01T00:00:00Z".parse()?,
@@ -224,7 +222,7 @@ under a shared collection read lease and must not write to that same collection.
 ### CLI
 
 ```sh
-chua normalize --collection runs/example-v3 \
+chua normalize --collection runs/flat-example \
   --dataset inmet/automatic/A001/rain --method sum \
   --start 2025-01-01T00:00:00Z --end 2025-01-01T03:00:00Z \
   --step 1h --timezone America/Sao_Paulo --output runs/hourly.csv

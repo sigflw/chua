@@ -1,5 +1,4 @@
 PRAGMA foreign_keys=ON;
-PRAGMA user_version=4;
 
 CREATE TABLE station (
     provider TEXT NOT NULL,
