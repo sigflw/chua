@@ -4,6 +4,7 @@ import {
   curveGaugings,
   curvePrediction,
   groupCurves,
+  ratingResidual,
   segmentTrace,
 } from "../public/ana-inspection.mjs";
 
@@ -67,4 +68,11 @@ test("predictions match stage-bounded segments and leave ambiguous stages blank"
   assert.equal(curvePrediction([curve], 500), null);
   assert.equal(curvePrediction([curve, { ...lower, stage_max_cm: 300 }], 260), null);
   assert.equal(curvePrediction([{ ...curve, equation_type: "3" }], 300), null);
+});
+
+test("the reference residual is rated minus observed, relative to positive observed discharge", () => {
+  assert.equal(ratingResidual(100, 115), 15);
+  assert.equal(ratingResidual(100, 80), -20);
+  assert.equal(ratingResidual(0, 5), null);
+  assert.equal(ratingResidual(100, undefined), null);
 });

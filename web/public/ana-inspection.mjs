@@ -1,7 +1,7 @@
 // The native server supplies typed, source-windowed records for one ANA station.
 import { nativeTime } from "./analysis.mjs";
+import { ratingFigure, surveyFigure } from "./ana-plots.mjs";
 
-const colors = ["#a83e16", "#215b99", "#714b9c", "#97650b", "#1c7969"];
 const spotColor = "#a83e16";
 const number = new Intl.NumberFormat(undefined, {
   maximumSignificantDigits: 6,
@@ -140,6 +140,12 @@ export function curvePrediction(segments, stage) {
   return Number.isFinite(value) ? { value, segment: row.number } : null;
 }
 
+export function ratingResidual(observed, predicted) {
+  return observed > 0 && Number.isFinite(predicted)
+    ? ((predicted - observed) / observed) * 100
+    : null;
+}
+
 export function curveGaugings(rows, segment) {
   return rows.filter(
     (row) =>
@@ -149,223 +155,6 @@ export function curveGaugings(rows, segment) {
       Number.isFinite(row.stage_cm) &&
       Number.isFinite(row.discharge_m3_s),
   );
-}
-
-function ticks(lo, hi, intervals) {
-  const spacing = (hi - lo) / intervals;
-  const magnitude = 10 ** Math.floor(Math.log10(spacing));
-  const step =
-    magnitude * [1, 2, 2.5, 5, 10].find((n) => n * magnitude >= spacing);
-  const first = Math.ceil(lo / step);
-  const count = Math.floor(hi / step) - first + 1;
-  return Array.from(
-    { length: Math.min(intervals + 1, count) },
-    (_, i) => (first + i) * step,
-  );
-}
-
-function plotBounds(points) {
-  const usable = points.filter(
-    ([x, y]) => Number.isFinite(x) && Number.isFinite(y),
-  );
-  if (!usable.length) return null;
-  const [xmin, xmax, ymin, ymax] = usable.reduce(
-    ([loX, hiX, loY, hiY], [x, y]) => [
-      Math.min(loX, x),
-      Math.max(hiX, x),
-      Math.min(loY, y),
-      Math.max(hiY, y),
-    ],
-    [Infinity, -Infinity, Infinity, -Infinity],
-  );
-  const dx = xmax - xmin || Math.max(1, Math.abs(xmin) * 0.1);
-  const dy = ymax - ymin || Math.max(1, Math.abs(ymin) * 0.1);
-  return [xmin - dx * 0.045, xmax + dx * 0.045, ymin - dy * 0.06, ymax + dy * 0.06];
-}
-
-function plot(title, xAxis, yAxis, lines, dots = [], dotColor = spotColor, options = {}) {
-  const full = plotBounds([...lines.flatMap((line) => line.points), ...dots]);
-  if (!full) return null;
-  const canvas = element("canvas");
-  canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", title + " · " + xAxis + " · " + yAxis);
-  canvas.className = "ana-plot";
-  let domain = full, projection, drag, selected;
-  const readout = message("Hover over a gauging or curve. Drag over an area to zoom.");
-  const reset = element("button", "Reset zoom");
-  reset.type = "button";
-  reset.disabled = true;
-  const focus = element("button", "Focus on gaugings");
-  focus.type = "button";
-  const draw = () => {
-    const width = canvas.clientWidth;
-    if (width < 1) return;
-    const height = canvas.clientHeight;
-    const scale = devicePixelRatio || 1;
-    if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
-    if (canvas.height !== Math.round(height * scale)) canvas.height = Math.round(height * scale);
-    const ctx = canvas.getContext("2d");
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    const [loX, hiX, loY, hiY] = domain;
-    const left = Math.min(width / 3, 101),
-      right = width - 18;
-    const top = 14,
-      bottom = height - 46;
-    const posX = (x) => left + ((right - left) * (x - loX)) / (hiX - loX);
-    const posY = (y) => bottom - ((bottom - top) * (y - loY)) / (hiY - loY);
-    projection = { left, right, top, bottom, posX, posY };
-    ctx.font = "11px system-ui, sans-serif";
-    ctx.fillStyle = "#455856";
-    ctx.strokeStyle = "#e4eae7";
-    ctx.beginPath();
-    ctx.textAlign = "right";
-    for (const value of ticks(loY, hiY, 4)) {
-      const y = posY(value);
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
-      ctx.fillText(number.format(value), left - 8, y + 4);
-    }
-    ctx.textAlign = "center";
-    for (const value of ticks(loX, hiX, width < 360 ? 3 : 5)) {
-      const label = (options.xFormat ?? number.format)(value);
-      const half = ctx.measureText(label).width / 2;
-      const x = Math.max(half + 2, Math.min(width - half - 2, posX(value)));
-      ctx.fillText(label, x, bottom + 17);
-    }
-    ctx.stroke();
-    ctx.strokeStyle = "#455856";
-    ctx.beginPath();
-    ctx.moveTo(left, top);
-    ctx.lineTo(left, bottom);
-    ctx.lineTo(right, bottom);
-    ctx.stroke();
-    ctx.fillText(xAxis, (left + right) / 2, height - 10);
-    ctx.save();
-    ctx.translate(12, (top + bottom) / 2);
-    ctx.rotate(-Math.PI / 2);
-    ctx.fillText(yAxis, 0, 0);
-    ctx.restore();
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(left, top, right - left, bottom - top);
-    ctx.clip();
-    if (options.zero && loY < 0 && hiY > 0) {
-      ctx.strokeStyle = "#687b75";
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(left, posY(0));
-      ctx.lineTo(right, posY(0));
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    for (const { color, points } of lines) {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      let previous = false;
-      for (const [x, y] of points) {
-        if (!Number.isFinite(x) || !Number.isFinite(y)) {
-          previous = false;
-          continue;
-        }
-        if (previous) ctx.lineTo(posX(x), posY(y));
-        else ctx.moveTo(posX(x), posY(y));
-        previous = true;
-      }
-      ctx.stroke();
-    }
-    ctx.fillStyle = dotColor;
-    for (const [x, y] of dots) {
-      ctx.beginPath();
-      ctx.arc(posX(x), posY(y), 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (selected) {
-      ctx.strokeStyle = "#233b36";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(posX(selected[0]), posY(selected[1]), 6, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    if (drag) {
-      const [x, y] = drag.start, [endX, endY] = drag.end;
-      ctx.fillStyle = "#116c6033";
-      ctx.fillRect(x, y, endX - x, endY - y);
-    }
-    ctx.restore();
-  };
-  if (options.interactive) {
-    canvas.classList.add("ana-plot-interactive");
-    const dotBounds = plotBounds(dots);
-    focus.hidden = !dotBounds || !lines.some((line) => line.points.length);
-    const pointAt = (event) => {
-      const { left, top } = canvas.getBoundingClientRect();
-      const { left: x, right, top: y, bottom } = projection;
-      return [
-        Math.max(x, Math.min(right, event.clientX - left)),
-        Math.max(y, Math.min(bottom, event.clientY - top)),
-      ];
-    };
-    const inspect = (event) => {
-      const [x, y] = pointAt(event);
-      const { posX, posY } = projection;
-      const nearest = (points) => {
-        let result, distance = 14 ** 2;
-        for (const point of points) {
-          const [px, py] = point;
-          if (px < domain[0] || px > domain[1] || py < domain[2] || py > domain[3]) continue;
-          const d = (posX(px) - x) ** 2 + (posY(py) - y) ** 2;
-          if (d < distance) { result = point; distance = d; }
-        }
-        return result;
-      };
-      selected = nearest(dots);
-      if (!selected) {
-        for (const line of lines) {
-          const match = nearest(line.points);
-          if (!match) continue;
-          selected = [...match, `Segment ${line.name} · ${number.format(match[0])} cm · ${number.format(match[1])} m³/s`];
-          break;
-        }
-      }
-      readout.textContent = selected?.[2] ?? "Hover over a gauging or curve. Drag over an area to zoom.";
-      draw();
-    };
-    canvas.onpointermove = (event) => {
-      if (!projection) return;
-      if (drag) {
-        drag.end = pointAt(event);
-        draw();
-      } else inspect(event);
-    };
-    canvas.onpointerdown = (event) => {
-      if (!projection || event.button !== 0) return;
-      const point = pointAt(event);
-      drag = { start: point, end: point };
-      canvas.setPointerCapture(event.pointerId);
-    };
-    canvas.onpointerup = (event) => {
-      if (!drag) return;
-      const [x0, y0] = drag.start, [x1, y1] = pointAt(event);
-      drag = null;
-      if (Math.abs(x1 - x0) >= 8 && Math.abs(y1 - y0) >= 8) {
-        const { left, right, top, bottom } = projection;
-        const [loX, hiX, loY, hiY] = domain;
-        const x = (pixel) => loX + (hiX - loX) * (pixel - left) / (right - left);
-        const y = (pixel) => hiY - (hiY - loY) * (pixel - top) / (bottom - top);
-        domain = [x(Math.min(x0, x1)), x(Math.max(x0, x1)), y(Math.max(y0, y1)), y(Math.min(y0, y1))];
-        reset.disabled = false;
-      }
-      inspect(event);
-    };
-    canvas.onpointercancel = () => { drag = null; draw(); };
-    focus.onclick = () => { domain = dotBounds; selected = null; reset.disabled = false; draw(); };
-    reset.onclick = () => { domain = full; selected = null; reset.disabled = true; draw(); };
-  }
-  const resize = new ResizeObserver(draw);
-  resize.observe(canvas);
-  return { canvas, readout, focus, reset, destroy: () => resize.disconnect() };
 }
 
 function gaugingTable(rows) {
@@ -404,7 +193,7 @@ function gaugingTable(rows) {
   );
 }
 
-function ratingTable(rows, lines) {
+function ratingTable(segments) {
   return table(
     [
       "Segment",
@@ -421,17 +210,7 @@ function ratingTable(rows, lines) {
       "Plot",
       "",
     ],
-    rows.map((row, i) => {
-      const { color, points } = lines[i];
-      const key = element(
-        "span",
-        points.length ? "Power equation" : "Source record",
-      );
-      if (points.length) {
-        key.className = "ana-curve-key";
-        key.style.setProperty("--curve-color", color);
-      }
-      return [
+    segments.map(({ row, points }) => [
         row.number,
         row.stage_min_cm,
         row.stage_max_cm,
@@ -440,10 +219,9 @@ function ratingTable(rows, lines) {
         row.h0,
         row.n,
         ...row.polynomial,
-        key,
+        points.length ? "Power equation" : "Source record",
         sourceFields(row.fields),
-      ];
-    }),
+    ]),
   );
 }
 
@@ -504,6 +282,9 @@ export function drawGaugings(chart, markers) {
 
 export function createAnaInspection(host, refreshSeries) {
   const shortcut = document.getElementById("ana-curve-shortcut");
+  const collectionButton = document.getElementById("collection-view");
+  const viewNav = document.getElementById("dashboard-views");
+  const collectionPanels = document.querySelectorAll(".collection-panel");
   let endpoint,
     stations,
     dataset,
@@ -511,23 +292,37 @@ export function createAnaInspection(host, refreshSeries) {
     station,
     fallback,
     data;
-  let request, surveyRequest, curveRequest, inventoryRequest, activePlot;
-  let tab = "Spot gaugings",
+  let request, surveyRequest, curveRequest, inventoryRequest, activePlot, body;
+  let tab = "Rating curves",
     current = "",
-    allCurveDates = true;
+    allCurveDates = true,
+    activeView = false;
   shortcut.onclick = () => {
     tab = "Rating curves";
-    const button = host.querySelector('[data-ana-tab="Rating curves"]');
-    button?.click();
-    host.scrollIntoView({ block: "start" });
+    showView(true);
   };
+  collectionButton.onclick = () => showView(false);
 
-  function reset() {
-    request?.abort();
+  function showView(inspection) {
+    activeView = inspection;
+    host.hidden = !inspection;
+    for (const panel of collectionPanels) panel.hidden = inspection;
+    shortcut.setAttribute("aria-pressed", String(inspection));
+    collectionButton.setAttribute("aria-pressed", String(!inspection));
+    if (inspection && data) render(body);
+    if (!inspection) clearPlot();
+  }
+
+  function clearPlot() {
     surveyRequest?.abort();
     curveRequest?.abort();
     activePlot?.destroy();
     activePlot = null;
+  }
+
+  function reset() {
+    request?.abort();
+    clearPlot();
     data = null;
     host.replaceChildren();
   }
@@ -548,8 +343,8 @@ export function createAnaInspection(host, refreshSeries) {
     current = "";
     fallback = null;
     allCurveDates = true;
-    host.hidden = true;
-    shortcut.hidden = true;
+    showView(false);
+    viewNav.hidden = true;
     inventoryRequest?.abort();
     if (!endpoint) return;
     inventoryRequest = new AbortController();
@@ -558,12 +353,12 @@ export function createAnaInspection(host, refreshSeries) {
       .then((codes) => {
         if (signal.aborted) return;
         stations = codes;
-        shortcut.hidden = !codes.length;
+        viewNav.hidden = !codes.length;
         select();
       })
       .catch((error) => {
         if (signal.aborted || error.name === "AbortError") return;
-        host.hidden = false;
+        viewNav.hidden = false;
         host.replaceChildren(
           element("h2", "ANA station inspection"),
           message(error.message),
@@ -585,7 +380,6 @@ export function createAnaInspection(host, refreshSeries) {
     if (current === signature) return;
     current = signature;
     reset();
-    host.hidden = !station;
     refreshSeries();
     if (!station) return;
     const heading = element("h2", "ANA station inspection");
@@ -600,7 +394,7 @@ export function createAnaInspection(host, refreshSeries) {
       picker.select.value = String(stations.indexOf(station));
       host.append(picker.label);
     }
-    const body = element("div");
+    body = element("div");
     host.append(body);
     if (window.start && window.end && window.start > window.end) {
       body.replaceChildren(message("Start date follows end date."));
@@ -616,7 +410,7 @@ export function createAnaInspection(host, refreshSeries) {
       .then((result) => {
         if (signal.aborted) return;
         data = result;
-        render(body);
+        if (activeView) render(body);
         refreshSeries();
       })
       .catch((error) => {
@@ -628,7 +422,7 @@ export function createAnaInspection(host, refreshSeries) {
   function render(body) {
     const labels = [
       ["Spot gaugings", `Spot gaugings (${data.gaugings.length})`],
-      ["Rating curves", "Rating curves"],
+      ["Rating curves", "Curves"],
       ["Cross sections", `Cross sections (${data.surveys.length})`],
     ];
     const nav = element("div");
@@ -647,10 +441,7 @@ export function createAnaInspection(host, refreshSeries) {
       nav.append(button);
     }
     body.replaceChildren(nav, content);
-    activePlot?.destroy();
-    activePlot = null;
-    surveyRequest?.abort();
-    curveRequest?.abort();
+    clearPlot();
     if (tab === "Spot gaugings") content.append(gaugingTable(data.gaugings));
     if (tab === "Rating curves") renderCurves(content);
     if (tab === "Cross sections") renderSurveys(content);
@@ -658,8 +449,6 @@ export function createAnaInspection(host, refreshSeries) {
 
   function renderCurves(content) {
     const details = element("div");
-    const controls = element("div");
-    controls.className = "ana-curve-controls";
     const panel = element("div");
     const scope = dropdown("Curve dates", ["All available dates", "Dashboard date window"], (index) => {
       allCurveDates = index === 0;
@@ -694,78 +483,57 @@ export function createAnaInspection(host, refreshSeries) {
         segments.some((row) => segmentTrace(row).length) &&
         curveGaugings(records.gaugings, segments[0]).length,
       );
-      let index = Math.max(0, preferred), mode = 0;
-      const picker = dropdown("Published validity", groups.map(({ label }) => label), (value) => {
+      let index = Math.max(0, preferred);
+      const choices = [...groups.map(({ label }) => label), "All published periods"];
+      const picker = dropdown("Published validity", choices, (value) => {
         index = value;
         draw();
       });
       picker.select.value = String(index);
-      const view = dropdown("Chart", ["Stage–discharge", "Residual vs stage", "Residual over time"], (value) => {
-        mode = value;
-        draw();
-      });
-      controls.replaceChildren(picker.label, view.label);
-      panel.replaceChildren(controls, details);
+      panel.replaceChildren(picker.label, details);
 
       function draw() {
         activePlot?.destroy();
-        activePlot = null;
-        const { segments } = groups[index];
-        const observations = curveGaugings(records.gaugings, segments[0]).map((row) => {
-          const prediction = curvePrediction(segments, row.stage_cm);
-          const error = prediction == null ? null : row.discharge_m3_s - prediction.value;
-          return { row, prediction, error };
+        const selected = index === groups.length
+          ? groups.map((_, i) => i)
+          : [index];
+        const periods = selected.map((index) => {
+          const { label, segments } = groups[index];
+          const observations = curveGaugings(records.gaugings, segments[0]).map((row) => {
+            const prediction = curvePrediction(segments, row.stage_cm);
+            const residual = ratingResidual(row.discharge_m3_s, prediction?.value);
+            return { row, prediction, residual };
+          });
+          return {
+            index, label, observations,
+            segments: segments.map((row) => ({ row, points: segmentTrace(row) })),
+          };
         });
-        const lines = segments.map((row, i) => ({
-          name: row.number, color: colors[i % colors.length], points: segmentTrace(row),
-        }));
-        const dots = observations.flatMap(({ row, prediction, error }) => {
-          if (mode && error == null) return [];
-          const when = [row.date, row.time].filter(Boolean).join(" ");
-          const detail = `${when} · ${number.format(row.stage_cm)} cm · Measured ${number.format(row.discharge_m3_s)} m³/s`
-            + (prediction ? ` · Segment ${prediction.segment} · Curve ${number.format(prediction.value)} m³/s · Residual ${number.format(error)} m³/s` : "");
-          const x = mode === 2 ? Date.parse(row.date + "T00:00:00Z") / 86400000 : row.stage_cm;
-          return [[x, mode ? error : row.discharge_m3_s, detail]];
-        });
-        const xFormat = mode === 2
-          ? (day) => new Date(Math.round(day) * 86400000).toISOString().slice(0, 10)
-          : undefined;
-        activePlot = plot(
-          mode ? "Discharge residuals" : "Stage–discharge scatter and published segments",
-          mode === 2 ? "Source date" : "Stage (cm)",
-          mode ? "Observed − curve (m³/s)" : "Discharge (m³/s)",
-          mode ? [] : lines,
-          dots,
-          spotColor,
-          { interactive: true, zero: mode !== 0, xFormat },
-        );
+        activePlot = ratingFigure(periods);
         details.replaceChildren();
-        if (activePlot) {
-          const actions = element("div");
-          actions.className = "actions";
-          actions.append(activePlot.focus, activePlot.reset);
-          details.append(actions, activePlot.canvas, activePlot.readout);
+        if (activePlot) details.append(activePlot.element);
+        for (const { label, segments, observations } of periods) {
+          const section = element("section");
+          if (periods.length > 1) section.append(element("h3", label));
+          const matches = observations.filter(({ prediction }) => prediction).length;
+          section.append(message(observations.length + " spot gaugings · " + matches + " matched to plotted segments"));
+          section.append(ratingTable(segments));
+          const readings = element("details");
+          readings.append(element("summary", "Measurements and residuals"));
+          readings.addEventListener("toggle", () => {
+            if (!readings.open || readings.childElementCount > 1) return;
+            readings.append(table(
+              ["Date", "Time", "Stage (cm)", "Observed (m³/s)", "Segment", "Curve (m³/s)", "Residual (%)"],
+              observations.map(({ row, prediction, residual }) => [
+                row.date, row.time, row.stage_cm, row.discharge_m3_s, prediction?.segment,
+                prediction ? number.format(prediction.value) : null,
+                residual == null ? null : number.format(residual),
+              ]),
+            ));
+          });
+          section.append(readings);
+          details.append(section);
         }
-        else if (mode) details.append(message("No gaugings match a plottable segment in this validity period."));
-        details.append(message(`${observations.length} spot gaugings · ${observations.filter(({ prediction }) => prediction).length} matched to plotted segments`));
-        if (lines.some((line) => line.points.length)) {
-          details.append(message("Power equations use stage and H₀ in metres."));
-        }
-        details.append(ratingTable(segments, lines));
-        const readings = element("details");
-        readings.append(element("summary", "Measurements and residuals"));
-        readings.addEventListener("toggle", () => {
-          if (!readings.open || readings.childElementCount > 1) return;
-          readings.append(table(
-            ["Date", "Time", "Stage (cm)", "Observed (m³/s)", "Segment", "Curve (m³/s)", "Residual (m³/s)"],
-            observations.map(({ row, prediction, error }) => [
-              row.date, row.time, row.stage_cm, row.discharge_m3_s, prediction?.segment,
-              prediction ? number.format(prediction.value) : null,
-              error == null ? null : number.format(error),
-            ]),
-          ));
-        });
-        details.append(readings);
       }
       draw();
     }
@@ -807,15 +575,8 @@ export function createAnaInspection(host, refreshSeries) {
           .filter((point) => Number.isFinite(point.distance_m))
           .toSorted((a, b) => a.distance_m - b.distance_m)
           .map((point) => [point.distance_m, point.elevation_cm]);
-        activePlot = plot(
-          "Survey cross section",
-          "Distance (m)",
-          "Elevation (cm)",
-          [{ color: "#116c60", points: profile }],
-          profile.filter(([, y]) => Number.isFinite(y)),
-          "#116c60",
-        );
-        if (activePlot) details.append(activePlot.canvas);
+        activePlot = surveyFigure(profile);
+        if (activePlot) details.append(activePlot.element);
         details.append(
           table(
             ["Source order", "Distance (m)", "Elevation (cm)", ""],

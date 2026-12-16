@@ -1,5 +1,5 @@
 import { GridLayer } from "./grid-layer.mjs";
-import { calendarDate } from "./analysis.mjs";
+import { calendarDate, isPrecipitation } from "./analysis.mjs";
 
 // Leaflet and uPlot own only their DOM containers. Dioxus owns selection controls and results.
 let emit,
@@ -26,6 +26,7 @@ let selection = {},
 let seriesPoints = [],
   frameLabel,
   framePoint;
+let fitOnOpen = false;
 const $ = (id) => document.getElementById(id);
 const textNode = (text) =>
   Object.assign(document.createElement("span"), { textContent: text });
@@ -92,13 +93,19 @@ function plot(points, description, window) {
   }
   const format = (sec) =>
     calendarDate(origin + BigInt(Math.round(sec * 1e9))).toISOString();
+  const dataset = active;
+  const precipitation = isPrecipitation(dataset);
   const dateAxis = active.time_kind === "calendar_date";
-  const pad = dateAxis ? 43200 : 1;
+  const spacing = xs.length > 1 ? xs[1] - xs[0] : null;
+  const pad = precipitation
+    ? (cadence ?? spacing ?? (dateAxis ? 86400 : 2)) / 2
+    : dateAxis ? 43200 : 1;
   const scale =
-    xs.length === 1
+    precipitation
+      ? { time: false, range: (_, min, max) => [min - pad, max + pad] }
+      : xs.length === 1
       ? { time: false, range: () => [-pad, pad] }
       : { time: false };
-  const dataset = active;
   const markers = () => anaInspection?.markers(dataset, origin) ?? [];
   const visibleMarkers = (min, max) =>
     markers().filter(({ x }) => x >= min && x <= max);
@@ -129,20 +136,25 @@ function plot(points, description, window) {
                     : [null, null];
                 },
               }
-            : {},
+            : precipitation
+              ? { range: (_, min, max) => uPlot.rangeNum(Math.min(0, min), Math.max(0, max), 0.1, true) }
+              : {},
       },
       series: [
         {},
         {
           label: description,
-          stroke: "#116c60",
-          width: 1.6,
+          ...(precipitation
+            ? { fill: "#176ca3", paths: uPlot.paths.bars({ size: [0.82, 38] }), fillTo: () => 0 }
+            : { stroke: "#116c60" }),
+          width: precipitation ? 0 : 1.6,
           spanGaps: false,
           points: {
+            show: precipitation ? false : undefined,
             size: 5,
             fill: "#116c60",
             filter: (u, series, show) =>
-              show
+              precipitation || show
                 ? null
                 : isolated.filter(
                     (i) => xs[i] >= u.scales.x.min && xs[i] <= u.scales.x.max,
@@ -423,7 +435,8 @@ function connect(listener) {
     }).addTo(map);
   });
   new ResizeObserver(() => {
-    map.invalidateSize();
+    if (!map.getContainer().clientWidth) return;
+    map.invalidateSize({ pan: false });
     if (chart)
       chart.setSize({
         width: Math.max(220, $("chart").clientWidth),
@@ -454,6 +467,7 @@ function openCollection(input) {
   frameLabel = null;
   selection = {};
   latestView = "";
+  fitOnOpen = true;
   redrawMark();
   drawLayers();
   note("");
@@ -502,6 +516,7 @@ function openCollection(input) {
         type: "result",
         analysis: {
           years: data.years,
+          coverage_by_day: cadence == null,
           samples: data.points.length,
           missing: data.points.filter((p) => p.value === null).length,
           description: data.description,
@@ -547,7 +562,6 @@ window.chua = {
     if (signature === latestView) return;
     latestView = signature;
     const previous = active,
-      first = !active,
       oldLevels = JSON.stringify(levels),
       oldWindow = JSON.stringify(timeWindow);
     active = registry.get(id);
@@ -557,9 +571,12 @@ window.chua = {
     levels = selectedLevels;
     anaInspection?.update(active, timeWindow);
     drawLayers();
+    if (fitOnOpen && active) {
+      fitOnOpen = false;
+      fit();
+    }
     if (
-      active === previous &&
-      !first &&
+      active && active === previous &&
       oldWindow === JSON.stringify(timeWindow) &&
       oldLevels === JSON.stringify(levels)
     )
@@ -579,7 +596,6 @@ window.chua = {
             : "",
       );
     }
-    if (first || active !== previous) fit();
     if (active) request();
     else {
       ++sequence;

@@ -140,6 +140,7 @@ struct Year {
 #[derive(Clone, Default, Deserialize, PartialEq)]
 struct Analysis {
     years: Vec<Year>,
+    coverage_by_day: bool,
     samples: usize,
     missing: usize,
     description: String,
@@ -450,7 +451,6 @@ fn App() -> Element {
                         }
                     }
                 }
-                button { id: "ana-curve-shortcut", r#type: "button", hidden: true, "Inspect rating curves" }
                 p {
                     class: if is_error { "message error" } else { "message" },
                     role: "status",
@@ -458,7 +458,11 @@ fn App() -> Element {
                 }
             }
             div { class: "views",
-                section { class: "card",
+                nav { id: "dashboard-views", class: "actions", aria_label: "Dashboard views", hidden: true,
+                    button { id: "collection-view", r#type: "button", aria_pressed: "true", "Data explorer" }
+                    button { id: "ana-curve-shortcut", r#type: "button", aria_pressed: "false", "Rating curves" }
+                }
+                section { class: "card collection-panel",
                     div { class: "section-head",
                         h2 { "Spatial coverage" }
                         div { class: "actions",
@@ -500,7 +504,7 @@ fn App() -> Element {
                     div { id: "frame-detail", aria_live: "polite" }
                     p { id: "frame-readout", class: "map-note" }
                 }
-                section { class: "card",
+                section { class: "card collection-panel",
                     div { class: "section-head",
                         h2 { "Time series" }
                         if let Some(a) = &data {
@@ -521,18 +525,23 @@ fn App() -> Element {
                     p { id: "readout", class: "map-note", aria_live: "off" }
                     p { id: "gauging-key", class: "map-note", hidden: true, "Orange points mark ANA spot gaugings." }
                 }
-                section { class: "card",
+                section { class: "card collection-panel",
                     div { class: "section-head",
                         h2 { "Temporal coverage" }
-                        span { class: "detail", "Valid / expected slots" }
+                        if let Some(a) = &data {
+                            span { class: "detail",
+                                if a.coverage_by_day { "Days with observations / calendar days" }
+                                else { "Valid / expected slots" }
+                            }
+                        }
                     }
                     if let Some(a) = &data {
                         if a.years.is_empty() {
                             p { class: "empty",
-                                "Coverage unavailable without a declared cadence and samples."
+                                "No samples or complete date window for this selection."
                             }
                         } else {
-                            Heatmap { years: a.years.clone() }
+                            Heatmap { years: a.years.clone(), by_day: a.coverage_by_day }
                             div { class: "legend",
                                 "0%"
                                 span {}
@@ -549,7 +558,7 @@ fn App() -> Element {
     }
 }
 #[component]
-fn Heatmap(years: Vec<Year>) -> Element {
+fn Heatmap(years: Vec<Year>, by_day: bool) -> Element {
     rsx! {
         div { class: "table-scroll",
             table {
@@ -581,7 +590,7 @@ fn Heatmap(years: Vec<Year>) -> Element {
                         tr {
                             th { scope: "row", "{row.year}" }
                             for count in row.months.into_iter().chain([row.annual]) {
-                                CoverageCell { count }
+                                CoverageCell { count, by_day }
                             }
                         }
                     }
@@ -591,7 +600,7 @@ fn Heatmap(years: Vec<Year>) -> Element {
     }
 }
 #[component]
-fn CoverageCell(count: Count) -> Element {
+fn CoverageCell(count: Count, by_day: bool) -> Element {
     if count.expected == 0 {
         return rsx! { td { title: "Outside the date window", "—" } };
     }
@@ -607,10 +616,17 @@ fn CoverageCell(count: Count) -> Element {
     } else {
         format!("{pct:.1}%")
     };
-    let title = format!(
-        "{:.4} valid slot equivalents / {} expected ({pct:.4}%)",
-        count.valid, count.expected
-    );
+    let title = if by_day {
+        format!(
+            "{:.0} of {} calendar days with observations ({pct:.1}%)",
+            count.valid, count.expected
+        )
+    } else {
+        format!(
+            "{:.4} valid slot equivalents / {} expected ({pct:.4}%)",
+            count.valid, count.expected
+        )
+    };
     rsx! {
         td {
             style,

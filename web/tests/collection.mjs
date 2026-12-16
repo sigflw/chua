@@ -50,6 +50,13 @@ export default async function setup() {
     "74100000",
   );
   ingest(
+    "ana-telemetry",
+    join(fixtures, "ana-telemetry-65310001.json"),
+    "2026-10-20",
+    "--stations", "65310001",
+    "--variables", "level",
+  );
+  ingest(
     "ecmwf",
     join(fixtures, "forecast/ecmwf.grib2"),
     "2026-07-20",

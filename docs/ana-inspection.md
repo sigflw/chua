@@ -53,8 +53,8 @@ Each audit covers points in the whole collection for the imported format.
 
 ## Dashboard
 
-Run `chua dashboard --collection runs/ana-example` and use **Inspect rating
-curves** in the collection sidebar. The ANA panel follows the selected station
+Run `chua dashboard --collection runs/ana-example` and open the **Rating curves**
+tab alongside **Data explorer**. The ANA panel follows the selected station
 when it has inspection records. The station picker is available when the
 selection has no inspection records. The shared **Start date** and **End date**
 include gaugings and surveys at either date boundary. A blank curve end means
@@ -65,17 +65,20 @@ open validity.
   series chart marks spot values on matching ANA level or discharge series
   with source dates or source-clock labels. The labelled timestamps in the
   table retain their original precision.
-- **Rating curves** groups segments by source, validity, consistency and
+- **Curves** groups segments by source, validity, consistency and
   available publication or revision timestamps. **All available dates** keeps
   historical curves and measurements accessible while the dashboard shows a
   short time window. Choose **Dashboard date window** to limit the inspection.
-  Select a validity period and hover over a curve or measured point for its
-  values. Drag in the plot to zoom or choose **Focus on gaugings**. Residual
-  plots show observed minus rated discharge against stage or source date.
-  **Measurements and residuals** lists the observations, matched segment and
-  calculated values. Type 1 power equations are evaluated within their
-  published stage bounds. Other equation and table types remain available as
-  source rows.
+  Select a validity period or compare all published periods. As in
+  `rating_curve_explorer`, Plotly puts discharge on the horizontal axis and
+  stage on the vertical axis, colors periods, and distinguishes segments
+  with marker shapes and line styles. Its toolbar controls pan and zoom.
+  Residual panels show `100 × (rated − observed) / observed` against stage and
+  date for positive observed discharge. **Measurements and residuals** lists
+  the observations, matched segment and calculated values. Type 1 power
+  equations are evaluated within their published stage bounds. Other
+  equation and table types remain available as source rows.
+  [Plotly documentation](https://plotly.com/javascript/)
 - **Cross sections** lists the surveys by source date. Opening one shows its
   profile and the underlying points in source order. The plot connects
   elevations by horizontal distance. Headers remain visible when points are

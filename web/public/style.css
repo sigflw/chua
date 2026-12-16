@@ -136,6 +136,14 @@ dd {
   gap: 16px;
   min-width: 0;
 }
+.views > [hidden] {
+  display: none;
+}
+#dashboard-views [aria-pressed="true"] {
+  background: #116c60;
+  color: white;
+  border-color: #116c60;
+}
 .card {
   min-width: 0;
   overflow: hidden;
@@ -333,33 +341,8 @@ td:focus-visible {
 #ana-inspection .ana-plot {
   display: block;
   width: 100%;
-  height: 246px;
-}
-#ana-inspection .ana-plot-interactive {
-  height: clamp(290px, 46vh, 480px);
-  cursor: crosshair;
-  touch-action: none;
-}
-.ana-curve-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.ana-curve-controls select {
-  max-width: 100%;
+  min-height: 240px;
 }
 #ana-inspection details > summary {
   cursor: pointer;
-}
-#ana-curve-shortcut {
-  width: 100%;
-}
-
-.ana-curve-key::before {
-  content: "";
-  display: inline-block;
-  width: 12px;
-  height: 2px;
-  margin: 0 5px 3px 0;
-  background: var(--curve-color);
 }

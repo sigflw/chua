@@ -63,11 +63,21 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     const end = page.getByLabel("End date");
     const year = page.getByRole("combobox", { name: "Year", exact: true });
     await expect(picker.locator("option")).toHaveCount(inventory.length);
+    await picker.selectOption("ana/telemetry-json/65310001/level");
+    await expect(page.getByText("Days with observations / calendar days")).toBeVisible();
+    await expect(page.locator("td").nth(9)).toHaveAttribute("title", /1 of 31 calendar days with observations/);
+    const mapPane = page.locator("#map .leaflet-map-pane");
+    const positionBeforePan = await mapPane.getAttribute("style");
+    await page.locator("#map").press("ArrowRight");
+    await expect(mapPane).not.toHaveAttribute("style", positionBeforePan);
+    await expect(mapPane).not.toHaveClass(/leaflet-pan-anim/);
+    const panned = await mapPane.getAttribute("style");
     await search.fill("bras");
     await expect(picker.locator("option")).toHaveCount(2);
     await expect(picker.locator("option").first()).toContainText("BRASILIA");
     await picker.selectOption("inmet/automatic/A001/rain");
     await expect(page.locator("#readout")).toContainText("0 mm");
+    await expect(mapPane).toHaveAttribute("style", panned);
     await expect(page.locator("td").first()).toHaveAttribute(
       "title",
       /2.0000 valid slot equivalents \/ 744 expected/,
@@ -114,6 +124,7 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     await expect(page.getByText("Grid cell · 2 samples")).toBeVisible();
     await start.fill("2026-07-20");
     await end.fill("2026-07-20");
+    await page.getByRole("button", { name: "Fit extent" }).click();
     const frame = page.getByRole("slider", { name: "Grid frame" });
     await expect(frame).toHaveAttribute("aria-valuetext", records[0][0]);
     await frame.press("End");

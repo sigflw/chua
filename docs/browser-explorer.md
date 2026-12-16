@@ -72,7 +72,8 @@ permission lasts for the session. Choose the folder again after changing it.
 - Filter by provider, product, and variable. Use **Station search** to find a
   station by code or name, including stations without coordinates. Select a
   dataset or click its station or footprint on the map. **Fit extent** shows
-  all filtered locations. The map uses bundled Natural Earth boundaries.
+  all filtered locations. Dataset selection preserves the current pan and zoom.
+  The map uses bundled Natural Earth boundaries.
 - Set **Start date** and **End date** to limit the chart and grid frames to
   the same inclusive days. Either date can be left blank. The **Year** picker
   fills both dates, and **All years** clears them. Days use UTC for offset
@@ -92,6 +93,7 @@ permission lasts for the session. Choose the folder again after changing it.
   legend shows the range of visible values in the provider's units. Hover over
   a cell to read its value. Gray cells have a recorded missing value.
 - Hover over the series to inspect the original timestamp, value and units.
+  Precipitation uses bars, including native rate products. Other series use lines.
   Drag across the chart to zoom and double-click to reset. A recorded zero is
   shown as zero. Missing values and gaps along the declared cadence break
   the line. The readout identifies a missing value as **Missing** and a gap
@@ -104,11 +106,12 @@ permission lasts for the session. Choose the folder again after changing it.
   valid-area fraction. Multiple samples in a slot contribute the greatest valid
   fraction observed. Missing timestamps contribute zero. Annual percentages
   use the sum of the monthly numerators and denominators.
-- The explorer uses the native analysis module's declared cadence rules. An
-  unknown cadence leaves the time series available and the percentage
-  unavailable. Offset timestamps use UTC calendar periods. Local clocks use
-  nominal source-clock periods and calendar dates retain their published date.
-  The browser's display timezone does not change the result.
+- The explorer uses the native analysis module's declared cadence rules. For
+  irregular series such as ANA telemetry, the table shows calendar days
+  containing at least one valid observation out of calendar days in the
+  window. Offset timestamps use UTC calendar periods. Local clocks use nominal
+  source-clock periods and calendar dates retain their published date. The
+  browser's display timezone does not change the result.
 
 The registry and the selected scalar time series must fit in browser memory.
 Grid values and masks are read from individual indexed artifacts in bounded

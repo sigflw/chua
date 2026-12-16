@@ -131,14 +131,15 @@ export function calendarDate(key) {
   return new Date(Number(ms));
 }
 export function coverage(points, cadence, { start, end } = {}) {
-  if (!cadence || (!points.length && (start == null || end == null))) return [];
+  if (!points.length && (start == null || end == null)) return [];
   const years = [];
   const lookup = new Map();
   const firstYear = calendarDate(start ?? points[0].key).getUTCFullYear();
   const lastYear = calendarDate(
     end != null ? end - 1n : points.at(-1).key,
   ).getUTCFullYear();
-  const step = BigInt(cadence) * billion;
+  // Irregular telemetry can establish daily presence without an expected schedule.
+  const step = cadence ? BigInt(cadence) * billion : day;
   const expected = (y, m) => {
     const origin = BigInt(monthStart(y, m)) * billion;
     const next = BigInt(monthStart(y, m + 1)) * billion;
@@ -169,7 +170,7 @@ export function coverage(points, cadence, { start, end } = {}) {
     const origin = BigInt(monthStart(y, m)) * billion;
     const bucket = origin + ((p.key - origin) / step) * step;
     if (previousBucket !== bucket) best = 0;
-    const next = Math.max(best, p.fraction);
+    const next = Math.max(best, cadence ? p.fraction : Number(p.fraction > 0));
     lookup.get(y)[m].valid += next - best;
     best = next;
     previousBucket = bucket;
@@ -180,4 +181,10 @@ export function coverage(points, cadence, { start, end } = {}) {
       row.annual.expected += month.expected;
     }
   return years;
+}
+
+export function isPrecipitation(dataset) {
+  const variable = dataset.variable.toLowerCase();
+  return /^(rain(?:_mm|fall|_rate)?|precipitation(?:_rate)?|total_precipitation|tp|cp|lsp|mtpr)$/.test(variable)
+    || (["cabra", "camels-br"].includes(dataset.provider) && variable.startsWith("p_"));
 }
