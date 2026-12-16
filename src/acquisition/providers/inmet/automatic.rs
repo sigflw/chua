@@ -555,6 +555,10 @@ pub fn parse_csv(
         builder
             .dataset
             .attributes
+            .insert("long_name".into(), v.description.into());
+        builder
+            .dataset
+            .attributes
             .insert("cadence_seconds".into(), "3600".into());
         builder.dataset.station = Some(station.clone());
 

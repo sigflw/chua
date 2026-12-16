@@ -40,11 +40,8 @@ fn grid_reference(dataset: &Dataset, axes: &[Axis]) -> Result<String> {
     let axis = |name, unit| axes.iter().find(|a| a.name == name || a.units == unit);
     let xy = axis("longitude", "degrees_east").zip(axis("latitude", "degrees_north"));
     if let Some((x, y)) = xy {
-        let spacing = ["longitude_spacing_degrees", "latitude_spacing_degrees"].map(|key| {
-            dataset
-                .attributes
-                .get(key)
-                .and_then(|v| v.parse::<f64>().ok())
+        let spacing = dataset.geographic_spacing()?.map_or([None; 2], |s| {
+            [Some(s.longitude_degrees), Some(s.latitude_degrees)]
         });
         let key = fingerprint(serde_json::to_vec(&(x, y, spacing))?);
         Ok(format!("grid-{}x{}-{key}", x.values.len(), y.values.len()))

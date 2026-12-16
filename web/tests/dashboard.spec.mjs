@@ -65,6 +65,10 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     await expect(picker.locator("option")).toHaveCount(inventory.length);
     await expect(picker.locator('option[value="inmet/automatic/A001/rain"]'))
       .toHaveText(/Precipitation \/ inmet \/ automatic \/ A001 \(BRASILIA\)/);
+    await expect(picker.locator('option[value="inmet/automatic/A001/global_radiation"]'))
+      .toHaveText("Global solar radiation / inmet / automatic / A001 (BRASILIA)");
+    await expect(picker.locator("option").filter({ hasText: /^t \/ ecmwf \/ ifs-analysis \/ grid-/ }))
+      .toHaveCount(1);
     await expect(picker.locator("option").filter({ hasText: /ecmwf.*grid-\d+x\d+-[a-f0-9]{16}/ }).first())
       .toBeAttached();
     await search.fill("bras");

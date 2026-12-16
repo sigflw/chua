@@ -53,18 +53,12 @@ struct Dataset {
 impl Dataset {
     fn display_label(&self) -> String {
         let route = dataset_labels::route(&self.product);
-        let variable = self
-            .attributes
-            .get("source_long_name")
+        let variable = ["long_name", "source_long_name"]
+            .into_iter()
+            .filter_map(|key| self.attributes.get(key))
             .map(|name| name.trim_matches('"'))
-            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("unknown"))
-            .unwrap_or(match self.variable.as_str() {
-                "flow" => "River discharge",
-                "level" => "Water level",
-                "rain" | "rain_mm" | "precipitation" => "Precipitation",
-                "air_temperature" | "t2m" => "Air temperature",
-                _ => &self.variable,
-            });
+            .find(|name| !name.is_empty() && !name.eq_ignore_ascii_case("unknown"))
+            .unwrap_or(&self.variable);
         let spatial = match (&self.code, &self.name) {
             (Some(code), Some(name)) => format!("{code} ({name})"),
             (Some(code), None) => code.clone(),
