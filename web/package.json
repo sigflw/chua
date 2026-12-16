@@ -10,6 +10,7 @@
   "dependencies": {
     "h5wasm": "0.8.11",
     "leaflet": "1.9.4",
+    "plotly.js-basic-dist-min": "4.3.1",
     "sql.js": "1.17.0",
     "topojson-client": "3.1.0",
     "uplot": "1.6.32",

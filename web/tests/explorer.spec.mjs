@@ -50,6 +50,14 @@ test("open a native collection, navigate spatial and temporal coverage, and read
   const grid = inventory.find((x) => x.dataset.product === "ifs").dataset.id;
   await expect(picker).toHaveValue(grid);
   await expect(page.getByText("Grid cell · 2 samples")).toBeVisible();
+  await expect.poll(() => page.locator("#chart canvas").evaluate((canvas) => {
+    const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+    let pixels = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] === 23 && data[i + 1] === 108 && data[i + 2] === 163) pixels++;
+    }
+    return pixels;
+  })).toBeGreaterThan(500);
   const frame = exports[grid]
     .trim()
     .split("\n")
@@ -83,7 +91,7 @@ test("open a native collection, navigate spatial and temporal coverage, and read
   });
   await expect(page.getByText("Grid cell · 2 samples")).toBeVisible();
   await expect(
-    page.getByText(/Coverage unavailable without a declared cadence/),
+    page.getByText("Days with observations / calendar days"),
   ).toBeVisible();
   await page
     .getByRole("combobox", { name: "Product", exact: true })
@@ -94,6 +102,7 @@ test("open a native collection, navigate spatial and temporal coverage, and read
   });
   await level.selectOption({ label: "850" });
   await expect(page.getByText("Grid cell · 1 sample")).toBeVisible();
+  await page.getByRole("button", { name: "Fit extent" }).click();
   await expect(page.locator("canvas.grid-frame")).toBeVisible();
   const pressure = exports[await picker.inputValue()].split("\n")[1].split(",");
   expect(Number(pressure[1])).toBe(850);

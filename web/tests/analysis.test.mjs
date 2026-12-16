@@ -7,6 +7,7 @@ import {
   coverage,
   dateWindow,
   footprint,
+  isPrecipitation,
   nativeTime,
   visibleCells,
 } from "../public/analysis.mjs";
@@ -29,7 +30,26 @@ test("monthly and annual coverage count expected slots, including absent leap da
   assert.deepEqual(rows[0].months[0], { valid: 1, expected: 31 });
   assert.deepEqual(rows[0].months[1], { valid: 1.75, expected: 29 });
   assert.deepEqual(rows[0].annual, { valid: 2.75, expected: 366 });
-  assert.deepEqual(coverage([make("2024-02-01T00:00:00Z", 1)], null), []);
+});
+test("irregular series count distinct days with valid observations", () => {
+  const window = dateWindow({ start: "2024-02-01", end: "2024-02-04" });
+  const make = (day, hour, fraction) => ({
+    key: nativeTime(`2024-02-0${day}T${hour}:00:00Z`, "offset_timestamps"),
+    fraction,
+  });
+  const [row] = coverage([
+    make(1, "02", 0.2), make(1, "06", 1), make(2, "03", 0), make(4, "12", 1),
+  ], null, window);
+  assert.deepEqual(row.months[1], { valid: 2, expected: 4 });
+  assert.deepEqual(coverage([], null, window)[0].annual, { valid: 0, expected: 4 });
+});
+test("rainfall products use bars without matching similarly named measurements", () => {
+  for (const variable of ["precipitation", "precipitation_rate", "precipitation_convective", "precipitation_large_scale"]) {
+    assert.equal(isPrecipitation({ variable }), true);
+  }
+  for (const variable of ["p_chirps", "tp", "quality_flag", "temperature_air"]) {
+    assert.equal(isPrecipitation({ variable }), false);
+  }
 });
 test("native clocks and calendar dates retain their labels' day and nanoseconds", () => {
   assert.equal(

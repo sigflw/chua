@@ -33,6 +33,7 @@ for (const path of [
   "h5wasm/dist/iife/h5wasm.js",
   "sql.js/dist/sql-wasm-browser.js",
   "sql.js/dist/sql-wasm-browser.wasm",
+  "plotly.js-basic-dist-min/plotly-basic.min.js",
 ]) {
   await cp("node_modules/" + path, "dist/vendor/" + path.split("/").at(-1));
 }
@@ -43,6 +44,7 @@ for (const name of [
   "sql.js",
   "world-atlas",
   "topojson-client",
+  "plotly.js-basic-dist-min",
 ]) {
   await cp(
     "node_modules/" + name + (name === "h5wasm" ? "/LICENSE.txt" : "/LICENSE"),

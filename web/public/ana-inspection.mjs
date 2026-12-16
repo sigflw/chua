@@ -1,7 +1,7 @@
 // The native server supplies typed, source-windowed records for one ANA station.
 import { nativeTime } from "./analysis.mjs";
+import { ratingFigure, surveyFigure } from "./ana-plots.mjs";
 
-const colors = ["#a83e16", "#215b99", "#714b9c", "#97650b", "#1c7969"];
 const spotColor = "#a83e16";
 const number = new Intl.NumberFormat(undefined, {
   maximumSignificantDigits: 6,
@@ -93,6 +93,7 @@ export function groupCurves(segments) {
       const publication = revised || inserted;
       const version = publication ? " · " + publication : "";
       groups.set(key, {
+        validity: dates,
         label: dates + " · " + sourceLabel(row.source) + consistency + version,
         segments: [],
       });
@@ -105,6 +106,15 @@ export function groupCurves(segments) {
     );
     return group;
   });
+}
+
+export function curvePeriods(groups) {
+  const periods = new Map();
+  for (const group of groups) {
+    if (!periods.has(group.validity)) periods.set(group.validity, []);
+    periods.get(group.validity).push(group);
+  }
+  return [...periods].map(([validity, versions]) => ({ validity, versions }));
 }
 
 export function segmentTrace(row) {
@@ -140,232 +150,23 @@ export function curvePrediction(segments, stage) {
   return Number.isFinite(value) ? { value, segment: row.number } : null;
 }
 
+export function ratingResidual(observed, predicted) {
+  return observed > 0 && Number.isFinite(predicted)
+    ? ((predicted - observed) / observed) * 100
+    : null;
+}
+
 export function curveGaugings(rows, segment) {
   return rows.filter(
     (row) =>
-      (!segment ||
-        (row.date >= segment.start &&
-          (!segment.end || row.date <= segment.end))) &&
+      withinValidity(row.date, segment) &&
       Number.isFinite(row.stage_cm) &&
       Number.isFinite(row.discharge_m3_s),
   );
 }
 
-function ticks(lo, hi, intervals) {
-  const spacing = (hi - lo) / intervals;
-  const magnitude = 10 ** Math.floor(Math.log10(spacing));
-  const step =
-    magnitude * [1, 2, 2.5, 5, 10].find((n) => n * magnitude >= spacing);
-  const first = Math.ceil(lo / step);
-  const count = Math.floor(hi / step) - first + 1;
-  return Array.from(
-    { length: Math.min(intervals + 1, count) },
-    (_, i) => (first + i) * step,
-  );
-}
-
-function plotBounds(points) {
-  const usable = points.filter(
-    ([x, y]) => Number.isFinite(x) && Number.isFinite(y),
-  );
-  if (!usable.length) return null;
-  const [xmin, xmax, ymin, ymax] = usable.reduce(
-    ([loX, hiX, loY, hiY], [x, y]) => [
-      Math.min(loX, x),
-      Math.max(hiX, x),
-      Math.min(loY, y),
-      Math.max(hiY, y),
-    ],
-    [Infinity, -Infinity, Infinity, -Infinity],
-  );
-  const dx = xmax - xmin || Math.max(1, Math.abs(xmin) * 0.1);
-  const dy = ymax - ymin || Math.max(1, Math.abs(ymin) * 0.1);
-  return [xmin - dx * 0.045, xmax + dx * 0.045, ymin - dy * 0.06, ymax + dy * 0.06];
-}
-
-function plot(title, xAxis, yAxis, lines, dots = [], dotColor = spotColor, options = {}) {
-  const full = plotBounds([...lines.flatMap((line) => line.points), ...dots]);
-  if (!full) return null;
-  const canvas = element("canvas");
-  canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", title + " · " + xAxis + " · " + yAxis);
-  canvas.className = "ana-plot";
-  let domain = full, projection, drag, selected;
-  const readout = message("Hover over a gauging or curve. Drag over an area to zoom.");
-  const reset = element("button", "Reset zoom");
-  reset.type = "button";
-  reset.disabled = true;
-  const focus = element("button", "Focus on gaugings");
-  focus.type = "button";
-  const draw = () => {
-    const width = canvas.clientWidth;
-    if (width < 1) return;
-    const height = canvas.clientHeight;
-    const scale = devicePixelRatio || 1;
-    if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
-    if (canvas.height !== Math.round(height * scale)) canvas.height = Math.round(height * scale);
-    const ctx = canvas.getContext("2d");
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    const [loX, hiX, loY, hiY] = domain;
-    const left = Math.min(width / 3, 101),
-      right = width - 18;
-    const top = 14,
-      bottom = height - 46;
-    const posX = (x) => left + ((right - left) * (x - loX)) / (hiX - loX);
-    const posY = (y) => bottom - ((bottom - top) * (y - loY)) / (hiY - loY);
-    projection = { left, right, top, bottom, posX, posY };
-    ctx.font = "11px system-ui, sans-serif";
-    ctx.fillStyle = "#455856";
-    ctx.strokeStyle = "#e4eae7";
-    ctx.beginPath();
-    ctx.textAlign = "right";
-    for (const value of ticks(loY, hiY, 4)) {
-      const y = posY(value);
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
-      ctx.fillText(number.format(value), left - 8, y + 4);
-    }
-    ctx.textAlign = "center";
-    for (const value of ticks(loX, hiX, width < 360 ? 3 : 5)) {
-      const label = (options.xFormat ?? number.format)(value);
-      const half = ctx.measureText(label).width / 2;
-      const x = Math.max(half + 2, Math.min(width - half - 2, posX(value)));
-      ctx.fillText(label, x, bottom + 17);
-    }
-    ctx.stroke();
-    ctx.strokeStyle = "#455856";
-    ctx.beginPath();
-    ctx.moveTo(left, top);
-    ctx.lineTo(left, bottom);
-    ctx.lineTo(right, bottom);
-    ctx.stroke();
-    ctx.fillText(xAxis, (left + right) / 2, height - 10);
-    ctx.save();
-    ctx.translate(12, (top + bottom) / 2);
-    ctx.rotate(-Math.PI / 2);
-    ctx.fillText(yAxis, 0, 0);
-    ctx.restore();
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(left, top, right - left, bottom - top);
-    ctx.clip();
-    if (options.zero && loY < 0 && hiY > 0) {
-      ctx.strokeStyle = "#687b75";
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(left, posY(0));
-      ctx.lineTo(right, posY(0));
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    for (const { color, points } of lines) {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      let previous = false;
-      for (const [x, y] of points) {
-        if (!Number.isFinite(x) || !Number.isFinite(y)) {
-          previous = false;
-          continue;
-        }
-        if (previous) ctx.lineTo(posX(x), posY(y));
-        else ctx.moveTo(posX(x), posY(y));
-        previous = true;
-      }
-      ctx.stroke();
-    }
-    ctx.fillStyle = dotColor;
-    for (const [x, y] of dots) {
-      ctx.beginPath();
-      ctx.arc(posX(x), posY(y), 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (selected) {
-      ctx.strokeStyle = "#233b36";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(posX(selected[0]), posY(selected[1]), 6, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    if (drag) {
-      const [x, y] = drag.start, [endX, endY] = drag.end;
-      ctx.fillStyle = "#116c6033";
-      ctx.fillRect(x, y, endX - x, endY - y);
-    }
-    ctx.restore();
-  };
-  if (options.interactive) {
-    canvas.classList.add("ana-plot-interactive");
-    const dotBounds = plotBounds(dots);
-    focus.hidden = !dotBounds || !lines.some((line) => line.points.length);
-    const pointAt = (event) => {
-      const { left, top } = canvas.getBoundingClientRect();
-      const { left: x, right, top: y, bottom } = projection;
-      return [
-        Math.max(x, Math.min(right, event.clientX - left)),
-        Math.max(y, Math.min(bottom, event.clientY - top)),
-      ];
-    };
-    const inspect = (event) => {
-      const [x, y] = pointAt(event);
-      const { posX, posY } = projection;
-      const nearest = (points) => {
-        let result, distance = 14 ** 2;
-        for (const point of points) {
-          const [px, py] = point;
-          if (px < domain[0] || px > domain[1] || py < domain[2] || py > domain[3]) continue;
-          const d = (posX(px) - x) ** 2 + (posY(py) - y) ** 2;
-          if (d < distance) { result = point; distance = d; }
-        }
-        return result;
-      };
-      selected = nearest(dots);
-      if (!selected) {
-        for (const line of lines) {
-          const match = nearest(line.points);
-          if (!match) continue;
-          selected = [...match, `Segment ${line.name} · ${number.format(match[0])} cm · ${number.format(match[1])} m³/s`];
-          break;
-        }
-      }
-      readout.textContent = selected?.[2] ?? "Hover over a gauging or curve. Drag over an area to zoom.";
-      draw();
-    };
-    canvas.onpointermove = (event) => {
-      if (!projection) return;
-      if (drag) {
-        drag.end = pointAt(event);
-        draw();
-      } else inspect(event);
-    };
-    canvas.onpointerdown = (event) => {
-      if (!projection || event.button !== 0) return;
-      const point = pointAt(event);
-      drag = { start: point, end: point };
-      canvas.setPointerCapture(event.pointerId);
-    };
-    canvas.onpointerup = (event) => {
-      if (!drag) return;
-      const [x0, y0] = drag.start, [x1, y1] = pointAt(event);
-      drag = null;
-      if (Math.abs(x1 - x0) >= 8 && Math.abs(y1 - y0) >= 8) {
-        const { left, right, top, bottom } = projection;
-        const [loX, hiX, loY, hiY] = domain;
-        const x = (pixel) => loX + (hiX - loX) * (pixel - left) / (right - left);
-        const y = (pixel) => hiY - (hiY - loY) * (pixel - top) / (bottom - top);
-        domain = [x(Math.min(x0, x1)), x(Math.max(x0, x1)), y(Math.max(y0, y1)), y(Math.min(y0, y1))];
-        reset.disabled = false;
-      }
-      inspect(event);
-    };
-    canvas.onpointercancel = () => { drag = null; draw(); };
-    focus.onclick = () => { domain = dotBounds; selected = null; reset.disabled = false; draw(); };
-    reset.onclick = () => { domain = full; selected = null; reset.disabled = true; draw(); };
-  }
-  const resize = new ResizeObserver(draw);
-  resize.observe(canvas);
-  return { canvas, readout, focus, reset, destroy: () => resize.disconnect() };
+export function withinValidity(date, segment) {
+  return !segment || (date >= segment.start && (!segment.end || date <= segment.end));
 }
 
 function gaugingTable(rows) {
@@ -404,7 +205,7 @@ function gaugingTable(rows) {
   );
 }
 
-function ratingTable(rows, lines) {
+function ratingTable(segments) {
   return table(
     [
       "Segment",
@@ -421,17 +222,7 @@ function ratingTable(rows, lines) {
       "Plot",
       "",
     ],
-    rows.map((row, i) => {
-      const { color, points } = lines[i];
-      const key = element(
-        "span",
-        points.length ? "Power equation" : "Source record",
-      );
-      if (points.length) {
-        key.className = "ana-curve-key";
-        key.style.setProperty("--curve-color", color);
-      }
-      return [
+    segments.map(({ row, points }) => [
         row.number,
         row.stage_min_cm,
         row.stage_max_cm,
@@ -440,16 +231,15 @@ function ratingTable(rows, lines) {
         row.h0,
         row.n,
         ...row.polynomial,
-        key,
+        points.length ? "Power equation" : "Source record",
         sourceFields(row.fields),
-      ];
-    }),
+    ]),
   );
 }
 
 function surveyLabel(row) {
   const ref = row.number || row.fields.RegistroID || row.id;
-  return row.date + " · Survey " + ref + " · " + sourceLabel(row.source);
+  return row.date + " · Survey " + ref;
 }
 
 function chartMarkers(rows, dataset, origin) {
@@ -504,30 +294,48 @@ export function drawGaugings(chart, markers) {
 
 export function createAnaInspection(host, refreshSeries) {
   const shortcut = document.getElementById("ana-curve-shortcut");
+  const collectionButton = document.getElementById("collection-view");
+  const viewNav = document.getElementById("dashboard-views");
+  const sidebar = document.getElementById("explorer-sidebar");
+  const collectionPanels = document.querySelectorAll(".collection-panel");
   let endpoint,
     stations,
     dataset,
     window = {},
     station,
-    fallback,
     data;
-  let request, surveyRequest, curveRequest, inventoryRequest, activePlot;
-  let tab = "Spot gaugings",
+  let explorerWindow = {}, inspectionWindow = {}, inspectionStation;
+  let stationNames = new Map();
+  const surveyOffsets = new Map();
+  let request, surveyRequest, curveRequest, inventoryRequest, activePlot, body;
+  let tab = "Rating curves",
     current = "",
-    allCurveDates = true;
-  shortcut.onclick = () => {
-    tab = "Rating curves";
-    const button = host.querySelector('[data-ana-tab="Rating curves"]');
-    button?.click();
-    host.scrollIntoView({ block: "start" });
-  };
+    allCurveDates = true,
+    activeView = false;
+  shortcut.onclick = () => showView(true);
+  collectionButton.onclick = () => showView(false);
 
-  function reset() {
-    request?.abort();
+  function showView(inspection) {
+    activeView = inspection;
+    host.hidden = !inspection;
+    sidebar.hidden = inspection;
+    sidebar.parentElement.classList.toggle("inspection-view", inspection);
+    for (const panel of collectionPanels) panel.hidden = inspection;
+    shortcut.setAttribute("aria-pressed", String(inspection));
+    collectionButton.setAttribute("aria-pressed", String(!inspection));
+    select();
+  }
+
+  function clearPlot() {
     surveyRequest?.abort();
     curveRequest?.abort();
     activePlot?.destroy();
     activePlot = null;
+  }
+
+  function reset() {
+    request?.abort();
+    clearPlot();
     data = null;
     host.replaceChildren();
   }
@@ -546,10 +354,14 @@ export function createAnaInspection(host, refreshSeries) {
     stations = null;
     dataset = null;
     current = "";
-    fallback = null;
+    inspectionStation = null;
+    inspectionWindow = {};
+    tab = "Rating curves";
+    stationNames = new Map();
+    surveyOffsets.clear();
     allCurveDates = true;
-    host.hidden = true;
-    shortcut.hidden = true;
+    showView(false);
+    viewNav.hidden = true;
     inventoryRequest?.abort();
     if (!endpoint) return;
     inventoryRequest = new AbortController();
@@ -558,12 +370,12 @@ export function createAnaInspection(host, refreshSeries) {
       .then((codes) => {
         if (signal.aborted) return;
         stations = codes;
-        shortcut.hidden = !codes.length;
+        viewNav.hidden = !codes.length;
         select();
       })
       .catch((error) => {
         if (signal.aborted || error.name === "AbortError") return;
-        host.hidden = false;
+        viewNav.hidden = false;
         host.replaceChildren(
           element("h2", "ANA station inspection"),
           message(error.message),
@@ -572,41 +384,68 @@ export function createAnaInspection(host, refreshSeries) {
   }
 
   function update(active, bounds) {
+    if (!activeView && dataset?.code !== active?.code) inspectionStation = null;
     dataset = active;
-    window = bounds ?? {};
+    explorerWindow = bounds ?? {};
     select();
+  }
+
+  function stationLabel(code) {
+    return [code, stationNames.get(code)].filter(Boolean).join(" · ");
+  }
+
+  function catalog(datasets) {
+    stationNames = new Map(datasets.filter((d) => d.provider === "ana" && d.name)
+      .map((d) => [d.code, d.name]));
+    const picker = host.querySelector("#ana-station-picker");
+    if (picker) {
+      for (const option of picker.options)
+        option.textContent = stationLabel(stations[Number(option.value)]);
+    }
   }
 
   function select() {
     if (!stations) return;
     const attached = dataset?.provider === "ana" && stations.includes(dataset.code) && dataset.code;
-    station = attached || fallback || stations[0];
-    const signature = JSON.stringify([attached, station, window]);
+    station = activeView ? inspectionStation || attached || stations[0] : attached;
+    window = activeView ? inspectionWindow : explorerWindow;
+    const signature = JSON.stringify([activeView, station, window]);
     if (current === signature) return;
     current = signature;
     reset();
-    host.hidden = !station;
     refreshSeries();
     if (!station) return;
-    const heading = element("h2", "ANA station inspection");
-    host.append(heading);
-    if (attached) {
-      host.append(message([station, dataset.name].filter(Boolean).join(" · ")));
-    } else {
-      const picker = dropdown("ANA station", stations, (index) => {
-        fallback = stations[index];
+    body = null;
+    if (activeView) {
+      const controls = element("div");
+      controls.className = "inspection-controls";
+      const picker = dropdown("ANA station", stations.map(stationLabel), (index) => {
+        inspectionStation = stations[index];
         select();
       });
+      picker.select.id = "ana-station-picker";
       picker.select.value = String(stations.indexOf(station));
-      host.append(picker.label);
+      controls.append(picker.label);
+      for (const [key, title] of [["start", "Inspection start date"], ["end", "Inspection end date"]]) {
+        const label = element("label", title);
+        const input = element("input");
+        input.type = "date";
+        input.value = inspectionWindow[key] ?? "";
+        input.onchange = () => {
+          inspectionWindow = { ...inspectionWindow, [key]: input.value };
+          select();
+        };
+        label.append(input);
+        controls.append(label);
+      }
+      body = element("div");
+      host.append(element("h2", "ANA station inspection"), controls, body);
     }
-    const body = element("div");
-    host.append(body);
     if (window.start && window.end && window.start > window.end) {
-      body.replaceChildren(message("Start date follows end date."));
+      body?.replaceChildren(message("Start date follows end date."));
       return;
     }
-    body.replaceChildren(message("Loading ANA records…"));
+    body?.replaceChildren(message("Loading ANA records…"));
     request = new AbortController();
     const params = { station };
     if (window.start) params.start = window.start;
@@ -616,19 +455,19 @@ export function createAnaInspection(host, refreshSeries) {
       .then((result) => {
         if (signal.aborted) return;
         data = result;
-        render(body);
+        if (activeView) render(body);
         refreshSeries();
       })
       .catch((error) => {
         if (!signal.aborted && error.name !== "AbortError")
-          body.replaceChildren(message(error.message));
+          body?.replaceChildren(message(error.message));
       });
   }
 
   function render(body) {
     const labels = [
       ["Spot gaugings", `Spot gaugings (${data.gaugings.length})`],
-      ["Rating curves", "Rating curves"],
+      ["Rating curves", "Rating Curves"],
       ["Cross sections", `Cross sections (${data.surveys.length})`],
     ];
     const nav = element("div");
@@ -647,10 +486,7 @@ export function createAnaInspection(host, refreshSeries) {
       nav.append(button);
     }
     body.replaceChildren(nav, content);
-    activePlot?.destroy();
-    activePlot = null;
-    surveyRequest?.abort();
-    curveRequest?.abort();
+    clearPlot();
     if (tab === "Spot gaugings") content.append(gaugingTable(data.gaugings));
     if (tab === "Rating curves") renderCurves(content);
     if (tab === "Cross sections") renderSurveys(content);
@@ -658,10 +494,8 @@ export function createAnaInspection(host, refreshSeries) {
 
   function renderCurves(content) {
     const details = element("div");
-    const controls = element("div");
-    controls.className = "ana-curve-controls";
     const panel = element("div");
-    const scope = dropdown("Curve dates", ["All available dates", "Dashboard date window"], (index) => {
+    const scope = dropdown("Curve dates", ["All available dates", "Inspection date window"], (index) => {
       allCurveDates = index === 0;
       load();
     });
@@ -694,78 +528,56 @@ export function createAnaInspection(host, refreshSeries) {
         segments.some((row) => segmentTrace(row).length) &&
         curveGaugings(records.gaugings, segments[0]).length,
       );
-      let index = Math.max(0, preferred), mode = 0;
-      const picker = dropdown("Published validity", groups.map(({ label }) => label), (value) => {
+      const validityPeriods = curvePeriods(groups);
+      let index = Math.max(0, validityPeriods.findIndex(({ versions }) => versions.includes(groups[preferred])));
+      const choices = [...validityPeriods.map(({ validity }) => validity), "All published periods"];
+      const picker = dropdown("Published validity", choices, (value) => {
         index = value;
         draw();
       });
       picker.select.value = String(index);
-      const view = dropdown("Chart", ["Stage–discharge", "Residual vs stage", "Residual over time"], (value) => {
-        mode = value;
-        draw();
-      });
-      controls.replaceChildren(picker.label, view.label);
-      panel.replaceChildren(controls, details);
+      panel.replaceChildren(picker.label, details);
 
       function draw() {
         activePlot?.destroy();
-        activePlot = null;
-        const { segments } = groups[index];
-        const observations = curveGaugings(records.gaugings, segments[0]).map((row) => {
-          const prediction = curvePrediction(segments, row.stage_cm);
-          const error = prediction == null ? null : row.discharge_m3_s - prediction.value;
-          return { row, prediction, error };
+        const selected = validityPeriods[index]?.versions ?? groups;
+        const periods = selected.map((group) => {
+          const { label, segments } = group;
+          const observations = curveGaugings(records.gaugings, segments[0]).map((row) => {
+            const prediction = curvePrediction(segments, row.stage_cm);
+            const residual = ratingResidual(row.discharge_m3_s, prediction?.value);
+            return { row, prediction, residual };
+          });
+          return {
+            index: groups.indexOf(group), label, observations,
+            segments: segments.map((row) => ({ row, points: segmentTrace(row) })),
+          };
         });
-        const lines = segments.map((row, i) => ({
-          name: row.number, color: colors[i % colors.length], points: segmentTrace(row),
-        }));
-        const dots = observations.flatMap(({ row, prediction, error }) => {
-          if (mode && error == null) return [];
-          const when = [row.date, row.time].filter(Boolean).join(" ");
-          const detail = `${when} · ${number.format(row.stage_cm)} cm · Measured ${number.format(row.discharge_m3_s)} m³/s`
-            + (prediction ? ` · Segment ${prediction.segment} · Curve ${number.format(prediction.value)} m³/s · Residual ${number.format(error)} m³/s` : "");
-          const x = mode === 2 ? Date.parse(row.date + "T00:00:00Z") / 86400000 : row.stage_cm;
-          return [[x, mode ? error : row.discharge_m3_s, detail]];
-        });
-        const xFormat = mode === 2
-          ? (day) => new Date(Math.round(day) * 86400000).toISOString().slice(0, 10)
-          : undefined;
-        activePlot = plot(
-          mode ? "Discharge residuals" : "Stage–discharge scatter and published segments",
-          mode === 2 ? "Source date" : "Stage (cm)",
-          mode ? "Observed − curve (m³/s)" : "Discharge (m³/s)",
-          mode ? [] : lines,
-          dots,
-          spotColor,
-          { interactive: true, zero: mode !== 0, xFormat },
-        );
+        activePlot = ratingFigure(periods);
         details.replaceChildren();
-        if (activePlot) {
-          const actions = element("div");
-          actions.className = "actions";
-          actions.append(activePlot.focus, activePlot.reset);
-          details.append(actions, activePlot.canvas, activePlot.readout);
+        if (activePlot) details.append(activePlot.element);
+        for (const { label, segments, observations } of periods) {
+          const section = element("section");
+          if (periods.length > 1) section.append(element("h3", label));
+          const matches = observations.filter(({ prediction }) => prediction).length;
+          section.append(message(observations.length + " spot gaugings · " + matches + " matched to plotted segments"));
+          section.append(ratingTable(segments));
+          const readings = element("details");
+          readings.append(element("summary", "Measurements and residuals"));
+          readings.addEventListener("toggle", () => {
+            if (!readings.open || readings.childElementCount > 1) return;
+            readings.append(table(
+              ["Date", "Time", "Stage (cm)", "Observed (m³/s)", "Segment", "Curve (m³/s)", "Residual (%)"],
+              observations.map(({ row, prediction, residual }) => [
+                row.date, row.time, row.stage_cm, row.discharge_m3_s, prediction?.segment,
+                prediction ? number.format(prediction.value) : null,
+                residual == null ? null : number.format(residual),
+              ]),
+            ));
+          });
+          section.append(readings);
+          details.append(section);
         }
-        else if (mode) details.append(message("No gaugings match a plottable segment in this validity period."));
-        details.append(message(`${observations.length} spot gaugings · ${observations.filter(({ prediction }) => prediction).length} matched to plotted segments`));
-        if (lines.some((line) => line.points.length)) {
-          details.append(message("Power equations use stage and H₀ in metres."));
-        }
-        details.append(ratingTable(segments, lines));
-        const readings = element("details");
-        readings.append(element("summary", "Measurements and residuals"));
-        readings.addEventListener("toggle", () => {
-          if (!readings.open || readings.childElementCount > 1) return;
-          readings.append(table(
-            ["Date", "Time", "Stage (cm)", "Observed (m³/s)", "Segment", "Curve (m³/s)", "Residual (m³/s)"],
-            observations.map(({ row, prediction, error }) => [
-              row.date, row.time, row.stage_cm, row.discharge_m3_s, prediction?.segment,
-              prediction ? number.format(prediction.value) : null,
-              error == null ? null : number.format(error),
-            ]),
-          ));
-        });
-        details.append(readings);
       }
       draw();
     }
@@ -777,73 +589,206 @@ export function createAnaInspection(host, refreshSeries) {
       content.append(message("No surveys in the selected window."));
       return;
     }
+    const periods = curvePeriods(groupCurves(data.rating_segments));
+    const pointsBySurvey = new Map();
+    const controls = element("div");
+    controls.className = "survey-controls";
+    const checklist = element("fieldset");
+    checklist.className = "survey-list";
     const details = element("div");
-    const showSurvey = async (index) => {
+    let period, available, selected;
+    const picker = dropdown("Rating curve period", ["All survey dates", ...periods.map(({ validity }) => validity)], (index) => {
+      period = periods[index - 1];
+      filterSurveys();
+    });
+    if (periods.length) content.append(picker.label);
+    let alignBanks = true;
+    const elevationLabel = element("label", "Bank reference elevation (cm)");
+    const elevation = element("input");
+    elevation.type = "number";
+    elevation.step = "any";
+    elevation.placeholder = "Auto";
+    elevation.onchange = () => { if (!elevation.validity.badInput) draw(); };
+    elevationLabel.append(elevation);
+    const alignment = dropdown("Align profiles", ["Banks", "Lowest point"], (index) => {
+      alignBanks = index === 0;
+      elevationLabel.hidden = !alignBanks;
+      draw();
+    });
+    content.append(
+      controls,
+      message("Horizontal distances use each survey’s own local origin, so geographic positions are unknown. Bank alignment centres the two crossings at a shared elevation. Clear the elevation field to use the automatic value. Apply offsets after alignment for visual comparison."),
+      checklist,
+      details,
+    );
+
+    function checkbox(text, checked, onChange) {
+      const label = element("label", text);
+      const input = element("input");
+      input.type = "checkbox";
+      input.checked = checked;
+      input.onchange = () => onChange(input.checked);
+      label.prepend(input);
+      return label;
+    }
+    let showBounds = true, showStages = true;
+    const bounds = checkbox("Curve segment upper stages", true, (checked) => {
+      showBounds = checked;
+      draw();
+    });
+    const stages = checkbox("Gauging stages", true, (checked) => {
+      showStages = checked;
+      draw();
+    });
+
+    function filterSurveys() {
+      available = data.surveys.filter((survey) => withinValidity(survey.date, period?.versions[0].segments[0]));
+      selected = new Set(available.slice(-2));
+      controls.replaceChildren(alignment.label, elevationLabel);
+      if (period) controls.append(bounds, stages);
+      renderChoices();
+    }
+
+    function renderChoices() {
+      const title = element("legend", `${available.length} available surveys`);
+      const box = element("div");
+      box.className = "survey-options";
+      const all = element("button", "Select all");
+      all.type = "button";
+      all.disabled = !available.length;
+      all.onclick = () => {
+        selected = new Set(available);
+        renderChoices();
+      };
+      const clear = element("button", "Clear selection");
+      clear.type = "button";
+      clear.disabled = !available.length;
+      clear.onclick = () => {
+        selected.clear();
+        renderChoices();
+      };
+      const actions = element("div");
+      actions.className = "actions";
+      actions.append(all, clear);
+      for (const survey of available) {
+        const label = surveyLabel(survey);
+        const key = JSON.stringify([station, survey.source, survey.id]);
+        const row = element("div");
+        row.className = "survey-choice";
+        const offsetLabel = element("label", "Offset (m)");
+        offsetLabel.className = "survey-offset";
+        const offset = element("input");
+        offset.type = "number";
+        offset.step = "any";
+        offset.value = String(surveyOffsets.get(key) ?? 0);
+        offset.disabled = !selected.has(survey);
+        offset.setAttribute("aria-label", "Horizontal offset (m) for " + label);
+        offset.onchange = () => {
+          if (offset.validity.badInput) return;
+          const metres = offset.valueAsNumber;
+          if (Number.isFinite(metres)) surveyOffsets.set(key, metres);
+          else {
+            surveyOffsets.delete(key);
+            offset.value = "0";
+          }
+          draw();
+        };
+        offsetLabel.append(offset);
+        row.append(checkbox(label, selected.has(survey), (checked) => {
+          if (checked) selected.add(survey);
+          else selected.delete(survey);
+          offset.disabled = !checked;
+          draw();
+        }), offsetLabel);
+        box.append(row);
+      }
+      checklist.replaceChildren(title, actions, box);
+      draw();
+    }
+
+    async function draw() {
       surveyRequest?.abort();
       activePlot?.destroy();
       activePlot = null;
-      const survey = data.surveys[index];
+      const surveys = available.filter((survey) => selected.has(survey));
+      if (!surveys.length) {
+        details.replaceChildren(message(available.length
+          ? "Select surveys to compare their cross sections."
+          : "No surveys match this rating curve period."));
+        return;
+      }
       surveyRequest = new AbortController();
       const { signal } = surveyRequest;
-      details.replaceChildren(
-        sourceFields(survey.fields),
-        message("Loading survey points…"),
-      );
-      try {
-        const points = await get(
-          "points",
-          { station, source: survey.source, survey: survey.id },
-          signal,
-        );
-        if (signal.aborted) return;
-        details.lastChild.remove();
-        if (!points.length) {
-          details.append(
-            message("No vertical points are stored for this survey."),
-          );
-          return;
+      const plots = [];
+      const issues = [];
+      details.replaceChildren(message("Loading survey points…"));
+      for (const survey of surveys) {
+        const label = surveyLabel(survey);
+        try {
+          let points = pointsBySurvey.get(survey);
+          if (!points) {
+            points = await get("points", { station, source: survey.source, survey: survey.id }, signal);
+            if (signal.aborted) return;
+            pointsBySurvey.set(survey, points);
+          }
+          const offset = surveyOffsets.get(JSON.stringify([station, survey.source, survey.id])) ?? 0;
+          plots.push({ survey, label, points, offset });
+        } catch (error) {
+          if (signal.aborted) return;
+          issues.push(message(label + " · " + error.message));
         }
-        const profile = points
-          .filter((point) => Number.isFinite(point.distance_m))
-          .toSorted((a, b) => a.distance_m - b.distance_m)
-          .map((point) => [point.distance_m, point.elevation_cm]);
-        activePlot = plot(
-          "Survey cross section",
-          "Distance (m)",
-          "Elevation (cm)",
-          [{ color: "#116c60", points: profile }],
-          profile.filter(([, y]) => Number.isFinite(y)),
-          "#116c60",
-        );
-        if (activePlot) details.append(activePlot.canvas);
-        details.append(
-          table(
-            ["Source order", "Distance (m)", "Elevation (cm)", ""],
-            points.map((point) => [
-              point.order,
-              point.distance_m,
-              point.elevation_cm,
-              sourceFields(point.fields),
-            ]),
-          ),
-        );
-      } catch (error) {
-        if (!signal.aborted && error.name !== "AbortError")
-          details.replaceChildren(message(error.message));
       }
-    };
-    const picker = dropdown(
-      "Cross-section survey",
-      data.surveys.map(surveyLabel),
-      showSurvey,
-    );
-    content.append(picker.label, details);
-    showSurvey(0);
+      const gaugings = period && showStages
+        ? data.gaugings.filter((row) => withinValidity(row.date, period.versions[0].segments[0]) && Number.isFinite(row.stage_cm))
+        : [];
+      activePlot = surveyFigure(plots, {
+        bounds: showBounds ? period?.versions.flatMap(({ segments }) => segments) ?? [] : [],
+        gaugings,
+        banks: alignBanks,
+        elevation: elevation.valueAsNumber,
+      });
+      details.replaceChildren();
+      if (activePlot) details.append(activePlot.element);
+      else details.append(message("No plottable vertical points for the selected surveys."));
+      if (activePlot && alignBanks) {
+        if (activePlot.bankMatches)
+          details.append(message(`Teal dotted line · Bank reference elevation ${number.format(activePlot.bankStage)} cm`));
+        const unmatched = activePlot.profiles - activePlot.bankMatches;
+        if (unmatched)
+          details.append(message(unmatched === 1
+            ? "One profile uses its lowest point because two bank crossings could not be estimated."
+            : `${unmatched} profiles use their lowest points because two bank crossings could not be estimated.`));
+      }
+      if (activePlot && gaugings.length)
+        details.append(message(`${gaugings.length} gauging stages shown at the plot midpoint for reference.`));
+      details.append(...issues);
+      for (const { survey, label, points } of plots) {
+        const record = element("details");
+        record.append(element("summary", label + " · " + points.length + " points"));
+        record.addEventListener("toggle", () => {
+          if (!record.open || record.childElementCount > 1) return;
+          record.append(message("Source format · " + sourceLabel(survey.source)), sourceFields(survey.fields));
+          if (!points.length) {
+            record.append(message("No vertical points are stored for this survey."));
+          } else {
+            record.append(table(
+              ["Source order", "Source distance (m)", "Elevation (cm)", ""],
+              points.map((point) => [
+                point.order, point.distance_m, point.elevation_cm, sourceFields(point.fields),
+              ]),
+            ));
+          }
+        });
+        details.append(record);
+      }
+    }
+    filterSurveys();
   }
 
   return {
     open,
     update,
+    catalog,
     markers: (active, origin) =>
       chartMarkers(
         station === active?.code ? (data?.gaugings ?? []) : [],

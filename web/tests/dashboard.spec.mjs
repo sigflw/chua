@@ -58,7 +58,7 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     );
     await page.goto(url);
     const picker = page.getByRole("combobox", { name: "Dataset", exact: true });
-    const search = page.getByRole("searchbox", { name: "Station search" });
+    const search = page.getByRole("searchbox", { name: "Dataset search" });
     const start = page.getByLabel("Start date");
     const end = page.getByLabel("End date");
     const year = page.getByRole("combobox", { name: "Year", exact: true });
@@ -71,11 +71,24 @@ test("CLI dashboard opens its collection and reads station and grid selections l
       .toHaveCount(1);
     await expect(picker.locator("option").filter({ hasText: /ecmwf.*grid-\d+x\d+-[a-f0-9]{16}/ }).first())
       .toBeAttached();
+    await picker.selectOption("ana/telemetry-json/65310001/water_level");
+    const overview = page.locator(".dataset-overview");
+    await expect(overview).toContainText("water_level");
+    await expect(overview).toContainText("telemetry-json");
+    await expect(page.getByText("Days with observations / calendar days")).toBeVisible();
+    await expect(page.locator("td").nth(9)).toHaveAttribute("title", /1 of 31 calendar days with observations/);
+    const mapPane = page.locator("#map .leaflet-map-pane");
+    const positionBeforePan = await mapPane.getAttribute("style");
+    await page.locator("#map").press("ArrowRight");
+    await expect(mapPane).not.toHaveAttribute("style", positionBeforePan);
+    await expect(mapPane).not.toHaveClass(/leaflet-pan-anim/);
+    const panned = await mapPane.getAttribute("style");
     await search.fill("bras");
     await expect(picker.locator("option")).toHaveCount(2);
     await expect(picker.locator("option").first()).toContainText("BRASILIA");
     await picker.selectOption("inmet/automatic/A001/precipitation");
     await expect(page.locator("#readout")).toContainText("0 mm");
+    await expect(mapPane).toHaveAttribute("style", panned);
     await expect(page.locator("td").first()).toHaveAttribute(
       "title",
       /2.0000 valid slot equivalents \/ 744 expected/,
@@ -109,6 +122,10 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     await expect(page.locator("#readout")).toHaveText("1965-01-01 · 154 cm");
     await expect(page.locator("td").first()).toHaveText("100.0%");
     await year.selectOption("");
+    await search.fill("ecmwf ifs precipitation");
+    await expect(picker.locator("option")).toHaveCount(1);
+    await expect(overview).toContainText("latitude cells");
+    await expect(overview).toContainText("Forecast cycle");
     await search.fill("");
     await page
       .getByRole("combobox", { name: "Product", exact: true })
@@ -122,6 +139,7 @@ test("CLI dashboard opens its collection and reads station and grid selections l
     await expect(page.getByText("Grid cell · 2 samples")).toBeVisible();
     await start.fill("2026-07-20");
     await end.fill("2026-07-20");
+    await page.getByRole("button", { name: "Fit extent" }).click();
     const frame = page.getByRole("slider", { name: "Grid frame" });
     await expect(frame).toHaveAttribute("aria-valuetext", records[0][0]);
     await frame.press("End");
